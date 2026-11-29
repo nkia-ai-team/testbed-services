@@ -16,7 +16,7 @@ set -Eeuo pipefail
 usage() {
   cat <<'EOF'
 Usage:
-  dump-normal-segment.sh --domain <commerce|food-delivery|core-banking> \
+  dump-normal-segment.sh --domain <commerce|food-delivery|core-banking|civil-petition|civil-petition-sms> \
     [--date <YYYY-MM-DD KST, default today>] \
     [--baseline-rps <n>] [--loadgen-seed <n>] [--testbed-commit <sha>] \
     [--output-root <normal-segments dir>] [--dry-run] [--skip-freshness]
@@ -70,8 +70,11 @@ done
 require_command date
 require_command jq
 
-[[ "$domain" =~ ^(commerce|food-delivery|core-banking)$ ]] ||
-  die '--domain must be one of: commerce, food-delivery, core-banking'
+# The VM domains (docs/spec-testbed-vm-3tier.md, docs/spec-testbed-sms-only.md) use the same daily
+# window and stores: the dump is time based and the domain only names the output folder. Their keys
+# are the "domain" values of civil-petition/deploy/inventory/t.json and s.json.
+[[ "$domain" =~ ^(commerce|food-delivery|core-banking|civil-petition|civil-petition-sms)$ ]] ||
+  die '--domain must be one of: commerce, food-delivery, core-banking, civil-petition, civil-petition-sms'
 [[ -z "$date_kst" ]] && date_kst=$(TZ='Asia/Seoul' date +'%Y-%m-%d')
 [[ "$date_kst" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || die "--date must be YYYY-MM-DD: $date_kst"
 

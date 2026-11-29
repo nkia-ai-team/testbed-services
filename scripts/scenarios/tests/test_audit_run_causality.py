@@ -37,7 +37,7 @@ def tick(elapsed: int, at: str, streaks: dict[str, int], signals: dict | None = 
 class SignalClassificationTests(unittest.TestCase):
     def test_failure_rate_family_is_recognised(self) -> None:
         for signal in ("checkout_5xx_rate", "order_create_5xx_rate", "payment_error_rate",
-                       "transfer_2xx_rate", "order_error_rate"):
+                       "transfer_2xx_rate", "order_error_rate", "lookup_nonok_rate"):
             self.assertTrue(audit.is_failure_rate(signal), signal)
 
     def test_latency_and_resource_signals_are_not_failure_rate(self) -> None:
@@ -312,6 +312,72 @@ class DecidingGateTests(unittest.TestCase):
         # 타임아웃·사다리 소진은 게이트가 만든 판정이 아니다 → 인과를 물을 대상이 아니다.
         self.assertIsNone(audit.deciding_gate(run("failed", "calibration_levels_exhausted")))
         self.assertIsNone(audit.deciding_gate(run("failed", "evaluation_level_timeout")))
+
+
+class TracelessDomainTests(unittest.TestCase):
+    """VM 도메인(T civil-petition, S civil-petition-sms)은 설계상 트레이스가 없다.
+
+    앞서는 진입 서비스가 비어 "미상"이 되거나, `lookup_nonok_rate` 를 실패율로 못 읽어
+    "지연, 자원 계열"이라는 틀린 까닭이 적혔다. 트레이스 질의를 보내지 않고 까닭을 밝힌다.
+    """
+
+    INVENTORY = ROOT.parents[1] / "civil-petition" / "deploy" / "inventory"
+
+    def _run_dir(self, tmp: Path, scenario_id: str) -> Path:
+        run_dir = tmp / f"{scenario_id}-run-0000"
+        run_dir.mkdir()
+        ticks = [
+            tick(0, "2026-11-28T02:09:30Z", {"success": 0}, {"lookup_nonok_rate": {"value": 0.0}}),
+            tick(15, "2026-11-28T02:09:45Z", {"success": 1}, {"lookup_nonok_rate": {"value": 1.0}}),
+            tick(30, "2026-11-28T02:10:00Z", {"success": 2}, {"lookup_nonok_rate": {"value": 1.0}}),
+            tick(45, "2026-11-28T02:10:15Z", {"success": 3}, {"lookup_nonok_rate": {"value": 1.0}}),
+        ]
+        (run_dir / "ticks.jsonl").write_text("".join(json.dumps(t) + "\n" for t in ticks))
+        (run_dir / "result.json").write_text(json.dumps({
+            "scenario_id": scenario_id, "outcome": "succeeded",
+            "t1": "2026-11-28T02:09:04Z", "t2": "2026-11-28T02:20:04Z"}))
+        (run_dir / "state.json").write_text(json.dumps({
+            "scenario_id": scenario_id,
+            "spec": {"adaptive": {"success": {"consecutive_ticks": 3, "conditions": [
+                {"signal": "lookup_nonok_rate", "op": "gte", "value": 0.5}]}}}}))
+        (run_dir / "decisions.json").write_text(json.dumps({"controller_state": {"reason": "success"}}))
+        return run_dir
+
+    def _refuse(self, sql: str) -> list:
+        raise AssertionError(f"트레이스 없는 도메인에 질의를 보냈다: {sql[:80]}")
+
+    def test_vm_runs_are_not_applicable_with_the_reason_and_send_no_query(self) -> None:
+        import tempfile
+        metadata = audit.load_metadata()
+        known = audit.apm_services()
+        vm = sorted(sid for sid, m in metadata.items()
+                    if m.get("domain") in ("civil-petition", "civil-petition-sms"))
+        self.assertTrue({"civil-petition", "civil-petition-sms"}
+                        <= {metadata[sid]["domain"] for sid in vm}, vm)
+        with tempfile.TemporaryDirectory() as tmp:
+            for sid in vm:
+                with self.subTest(scenario=sid):
+                    report = audit.audit_run(self._run_dir(Path(tmp), sid), metadata, self._refuse, known)
+                    domain = metadata[sid]["domain"]
+                    for key in ("activity_shift", "causal_evidence"):
+                        self.assertEqual(report[key]["status"], "not_applicable")
+                        self.assertIn(domain, report[key]["reason"])
+                        self.assertIn("트레이스가 없다", report[key]["reason"])
+                    self.assertEqual(report["deciding_gate"], "success")
+                    self.assertEqual(report["failure_rate_signals"], ["lookup_nonok_rate"])
+                    self.assertEqual(report["verdict_window"],
+                                     {"from": "2026-11-28T02:09:45Z", "to": "2026-11-28T02:10:15Z", "ticks": 3})
+                    self.assertIn("인과 미입증", audit.VERDICT_LABEL["causality_absent"])
+                    self.assertNotIn("미입증", audit.render([report]))
+
+    def test_traceless_keys_are_the_inventory_domains(self) -> None:
+        domains = {json.loads((self.INVENTORY / name).read_text())["domain"] for name in ("t.json", "s.json")}
+        self.assertEqual(set(audit.TRACELESS_DOMAINS), domains)
+
+    def test_traced_domains_are_unchanged(self) -> None:
+        for domain in ("commerce", "food-delivery", "core-banking", None, ""):
+            self.assertIsNone(audit.traceless_reason(domain))
+        self.assertFalse(set(audit.TRACELESS_DOMAINS) & set(audit.DOMAIN_ENTRY_SERVICE))
 
 
 class RegistryDerivationTests(unittest.TestCase):

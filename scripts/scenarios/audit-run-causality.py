@@ -47,7 +47,8 @@ TRACE_TABLE = "lucida.otel_traces_local"
 
 # 실패율 계열 — "요청이 어떤 이유로든 실패했다"를 세는 신호. 원인을 안 묻기 때문에
 # 상류 고장을 흡수한다. 이 계열이 판정을 만들었을 때만 인과 검사를 돈다.
-FAILURE_RATE_MARKERS = ("5xx_rate", "_error_rate", "_fail", "error_rate")
+# `_nonok_rate` 는 부하기 요약의 여정 단계별 "2xx 아닌 응답 비율"이다(VM 도메인 `lookup_nonok_rate`).
+FAILURE_RATE_MARKERS = ("5xx_rate", "_error_rate", "_fail", "error_rate", "_nonok_rate")
 # 2xx 성공률은 반대 방향이지만 같은 함정이다(상류가 죽어도 2xx가 떨어진다).
 SUCCESS_RATE_MARKERS = ("_2xx_rate", "_success_rate")
 
@@ -71,6 +72,26 @@ SIGNAL_ENTRY_SERVICE = {
     "food_create_5xx_rate": "food-delivery-order",
     "transfer_2xx_rate": "core-banking-transfer",
 }
+
+
+# 트레이스가 없는 도메인. 설계가 APM 을 붙이지 않는다(docs/spec-testbed-vm-3tier.md Q1,
+# docs/spec-testbed-sms-only.md Q1: 그 도메인 대상의 `otel_traces_local` 행 0). 이 도구의 두 검사(실패
+# 트레이스의 대상 스팬 비율, 대상 스팬의 중단 시계열)가 셀 스팬이 처음부터 없으므로, 진입 서비스 미상이나
+# 지연, 자원 계열로 잘못 적지 않고 까닭을 밝혀 `not_applicable` 로 둔다. 키는 인벤토리
+# (civil-petition/deploy/inventory/t.json, s.json)의 `domain` 이다.
+TRACELESS_DOMAINS = {
+    "civil-petition": "T(전통 3계층 VM)",
+    "civil-petition-sms": "S(SMS 전용 VM)",
+}
+
+
+def traceless_reason(domain: str | None) -> str | None:
+    kind = TRACELESS_DOMAINS.get(domain or "")
+    if kind is None:
+        return None
+    return (f"{domain} 는 {kind} 도메인이라 설계상 트레이스가 없다(APM 미등록). 실패 트레이스 비율과 "
+            "대상 스팬 중단 시계열 둘 다 셀 스팬이 없다. 주입 흔적은 docs/ref-civil-petition-injection-traces.md "
+            "의 수단별 흔적(civil-petition/deploy/tools/trace_table.py)으로 본다")
 
 
 def entry_service_for(signals: Iterable[str], domain: str | None) -> str | None:
@@ -718,6 +739,12 @@ def audit_run(run_dir: Path, metadata: dict[str, Any],
     # 시나리오(2026-08-13 기준 35종 중 15종)도 "주입이 효과를 냈는가"는 물어야 한다 —
     # 그 15종이 통째로 미검증으로 남아 있었다.
     domain = (metadata.get(scenario_id) or {}).get("domain")
+    no_traces = traceless_reason(domain)
+    if no_traces is not None:
+        # 트레이스 질의를 보내지 않는다. 있는 것은 판정 구간, 대조 팔, 판정 신호까지다.
+        report["activity_shift"] = {"status": "not_applicable", "reason": no_traces}
+        report["causal_evidence"] = {"status": "not_applicable", "reason": no_traces}
+        return report
     entry = entry_service_for(signals, domain)
     try:
         targets, _ = injection_targets(scenario_id, metadata, known_services, entry)
