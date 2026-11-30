@@ -4516,6 +4516,8 @@ else:
             "F82-R",
             # 2026-11-28: 민원 포털(civil-petition) DB 서버 db01 에서 일회성 데이터 작업이 메모리를 거의 다 써 서버가 디스크 다시 읽기에 묶여 먹통(OOM 없음), 포털 503, 500, 66 하이퍼바이저 리셋으로 되살림(Wikimedia 2014-06-19 재구성, vmhost.job 새 모드 memload 와 첫 계약, 66 도우미 vm 동작). 새 후보, 설계 강도 1단 고정 evaluation.
             "F83-R",
+            # 2026-11-30: 민원 포털(civil-petition) DB 서버 db01 에서 운영자가 점검 중 sudo systemctl stop postgresql@16-main 으로 포털이 쓰는 PostgreSQL 서비스를 멈춰 5432 즉시 거부, 포털 거의 모든 요청 503, 500, 약 10분 뒤 운영자가 다시 켬(GitLab.com 2024-09-03 재구성, vm.service 기존 stop 동작에 첫 계약). 새 후보, 설계 강도 1단 고정 evaluation.
+            "F80-H",
         }
         catalog = json.loads((ROOT / "catalog.json").read_text())
         actual = {row["id"] for row in catalog["scenarios"] if compiler.compile_plan(row["slug"])["live_allowed"]}
@@ -5089,8 +5091,6 @@ exec {env['OPSJOB_SYSTEMCTL']} "$@"
         "vmhost.firewall": ("T4-GUARD", {"host": "192.168.127.21", "node": "web01", "table": "web-guard",
                                          "rules": [{"hook": "output", "proto": "tcp", "dst": "192.168.125.0/24",
                                                     "dport": 8080, "verdict": "drop"}], "log_prefix": ""}),
-        "vm.service": ("T4-GUARD", {"host": "192.168.127.31", "node": "was01", "unit": "tomcat10", "action": "stop",
-                                    "file": "-", "match": "-", "replace": "-", "release": "-", "release_sha256": "-"}),
         "vmdb.workload": ("T4-GUARD", {"host": "192.168.127.41", "node": "db01", "unit": "monthly-report",
                                        "description": "Monthly report", "app_name": "report",
                                        "statement": "petition-title-scan", "sessions": 4, "runtime_seconds": 300}),
@@ -5138,6 +5138,10 @@ exec {env['OPSJOB_SYSTEMCTL']} "$@"
                                       "burst_kb": 32, "latency_ms": 50}),
         # vmlink.state: F72-H since 2026-11-27 (the router's DB side NIC); the VM executor tests still vary this sample.
         "vmlink.state": ("T4-GUARD", {"host": "192.168.122.1", "node": "pve66", "vmid": 202, "net": "net0"}),
+        # vm.service: F80-H since 2026-11-30 (stop of postgresql@16-main on db01); the VM executor tests still vary this
+        # was01 tomcat10 sample.
+        "vm.service": ("T4-GUARD", {"host": "192.168.127.31", "node": "was01", "unit": "tomcat10", "action": "stop",
+                                    "file": "-", "match": "-", "replace": "-", "release": "-", "release_sha256": "-"}),
         # vmhost.job: F83-R since 2026-11-28 (memload on db01); the VM executor tests still vary this archive sample.
         "vmhost.job": ("T4-GUARD", {"host": "192.168.127.41", "node": "db01", "unit": "nightly-archive",
                                     "description": "Nightly archive", "source_dir": "/var/log",
@@ -5188,8 +5192,10 @@ exec {env['OPSJOB_SYSTEMCTL']} "$@"
         # 2026-11-27: vmdb.lock(F81-R, civil-petition-sms dbsvr01, mode drop-index) joins.
         # 2026-11-27: router.qdisc(F82-R, civil-petition rt-core01, mode operator-rate) joins.
         # 2026-11-28: vmhost.job(F83-R, civil-petition db01, mode memload, reset from the 66 helper) joins.
+        # 2026-11-30: vm.service(F80-H, civil-petition db01, action stop through the operator path) joins.
         self.assertEqual(set(on_node), {"host.firewall", "host.image", "host.job", "host.stress", "router.config",
-                                        "vmhost.stress", "vmlink.state", "vmdb.lock", "router.qdisc", "vmhost.job"})
+                                        "vmhost.stress", "vmlink.state", "vmdb.lock", "router.qdisc", "vmhost.job",
+                                        "vm.service"})
         # A node executor no scenario uses yet is checked with a contract of its own shape, as long as
         # the registry lets it run on a node. Once a scenario uses it, the catalog check above takes over.
         node_locations = {lid for lid, loc in self.LOCATIONS.items() if loc.get("node")}
@@ -7415,6 +7421,70 @@ kill $server
         self.refused("vm.service", dict(war_params, release="/var/lib/petition-deploy/releases/petition-1.4.3.war"))
 
     # ---------------------------------------------------------------- review rv-t4s fixes, Q35 operator path
+
+    def test_f80h_contract_stops_the_db_unit_through_the_operator_and_starts_it_back(self) -> None:
+        """F80-H (2026-11-30, GitLab.com 2024-09-03 rebuilt on db01): the contract itself, unpatched. The operator logs
+        in to db01 and types the stop of the portal's PostgreSQL unit; cleanup is the operator typing the start, root
+        starts the unit when the operator session cannot, and the guard starts it when cleanup never comes."""
+        svc = load("vm_service_executor")
+        params = dict(svc.CONTRACTS["F80-H"])
+        registry = json.loads((ROOT / "registry" / "profiles.json").read_text())["profiles"]["vm.service"]
+        self.assertEqual(registry["scenario_parameters"]["F80-H"], params)
+        self.assertEqual(registry["parameter_contract"]["allowed_scenarios"], ["F80-H"])
+        self.assertEqual(svc.check_parameters(params), ["postgresql@16-main", "stop", "-", "-", "-", "-", "-"])
+        units = self.tmp / "units"
+        units.mkdir(exist_ok=True)
+        unit = units / "postgresql@16-main.service-state"
+        unit.write_text("active\n")
+        vm_sandbox.master(self.tmp, "192.168.127.41")
+        root = str(self.tmp)
+
+        def call(action: str) -> tuple[int, str]:
+            argv, stdin = svc.build_invocation(vm_sandbox.plan("vm.service", "F80-H", params), action)
+            done = subprocess.run(argv, input=stdin, env=self.env, capture_output=True, timeout=120)
+            return done.returncode, done.stderr.decode()
+
+        def operator_lines(before: int) -> list[str]:
+            return [l.split(" ; COMMAND=")[1] for l in vm_sandbox.logged(self.tmp, "sudo-syslog")[before:]
+                    if l.startswith(f"sysop : TTY=pts/0 ; PWD={root}/home ")]
+
+        def count() -> int:
+            return len(vm_sandbox.logged(self.tmp, "sudo-syslog"))
+
+        n = count()
+        rc, err = call("run")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(unit.read_text().strip(), "inactive")
+        self.assertEqual(operator_lines(n), ["systemctl stop postgresql@16-main"])
+        login = [l for l in vm_sandbox.logged(self.tmp, "ssh-log") if l.startswith("login ")]
+        self.assertEqual(login[-1].split(" opts=")[0], "login sysop@192.168.127.41 bind=192.168.122.21 tty=yes")
+        # A second run while the change is held is refused (the unit is not active, the marker is there).
+        self.assertNotEqual(call("run")[0], 0)
+        n = count()
+        rc, err = call("cleanup")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(operator_lines(n), ["systemctl start postgresql@16-main"])
+        self.assertEqual(count(), n + 1)  # nothing left for root
+        self.assertEqual(unit.read_text().strip(), "active")
+        self.assertEqual(call("recovery")[0], 0)
+        # The operator session cannot open at cleanup: root starts the unit and takes the marker away.
+        self.assertEqual(call("run")[0], 0)
+        self.assertEqual(unit.read_text().strip(), "inactive")
+        (self.tmp / "operator-down").touch()
+        rc, err = call("cleanup")
+        (self.tmp / "operator-down").unlink()
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(unit.read_text().strip(), "active")
+        self.assertEqual(call("recovery")[0], 0)
+        # Cleanup never comes: the guard's undo (root) starts the unit.
+        self.assertEqual(call("run")[0], 0)
+        self.assertEqual(unit.read_text().strip(), "inactive")
+        self.assertEqual(self.fire("svc-postgresql").returncode, 0)
+        self.assertEqual(unit.read_text().strip(), "active")
+        # The contract is exact: another unit or action on db01 is refused.
+        self.refused("vm.service", dict(params, unit="tomcat10"))
+        with self.assertRaises(ExecutorError):
+            svc.validate("F80-H", dict(params, action="restart"), registry)
 
     def test_the_operator_path_is_a_real_login_and_its_lines_reach_119(self) -> None:
         """Q35 conditions ③ ④: the operator path leaves key authentication, a pty, a session that opens and closes

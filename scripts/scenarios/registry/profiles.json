@@ -6039,10 +6039,29 @@
         "petition-sms-wassvr02",
         "petition-sms-dbsvr01"
       ],
-      "live_supported": false,
+      "live_supported": true,
       "default_queries": [
         "http.entry_health"
-      ]
+      ],
+      "parameter_contract": {
+        "allowed_scenarios": [
+          "F80-H"
+        ]
+      },
+      "scenario_parameters": {
+        "F80-H": {
+          "host": "192.168.127.41",
+          "node": "db01",
+          "unit": "postgresql@16-main",
+          "action": "stop",
+          "file": "-",
+          "match": "-",
+          "replace": "-",
+          "release": "-",
+          "release_sha256": "-"
+        }
+      },
+      "scenario_levels": {}
     },
     "vmdb.lock": {
       "executor": "profiles/vmdb_lock_executor.py",

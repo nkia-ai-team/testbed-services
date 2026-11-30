@@ -94,6 +94,15 @@
       "requested_at": "2026-11-28",
       "attempts": 0,
       "status": "waiting"
+    },
+    {
+      "scenario_id": "F80-H",
+      "reason": "new",
+      "note": "새 테스트베드 첫 시나리오, 흔적 표 실측과 119 보강 뒤 녹화(지휘 세션 판단). 확인: ① 앱 DB 기다림 상한 3초(petition-context.xml)의 적용 여부를 기록한다(이 시나리오는 연결 거부라 3초 상한에 기대지 않는다) ② 녹화 시각은 db01 밤 작업(보관 배치 02:20~05:00, 논리 백업 03:30 KST)을 피한다 ③ 녹화 구간에 db01 의 다른 sudo systemctl stop, restart 줄(시험, 미끼)이 없을 것",
+      "requested_by": "testbed-scenario-create",
+      "requested_at": "2026-11-30",
+      "attempts": 0,
+      "status": "waiting"
     }
   ]
 }

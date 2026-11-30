@@ -25,7 +25,14 @@ swallow a cause trace of the same form).
 Self-recovery (U8): stop, config and war arm the guard before the change; its undo (root) starts the
 unit, copies the backup back or the previous WAR back, exactly when the backup is still there.
 
-The executor is the means only; until a scenario adds an exact contract every scenario is refused.
+The executor is the means only; a scenario without an exact contract below is refused.
+
+F80-H (GitLab.com 2024-09-03 rebuilt on db01): during routine work an operator logs in to the database VM to stop a job
+unit there (the rebuild assumes the table statistics snapshot pg-table-stats) and names the database unit instead:
+`sudo systemctl stop postgresql@16-main`, the database the portal runs on (GitLab's operator meant another cluster and
+named the production one). PostgreSQL shuts down fast (open connections end with 'terminating connection due to
+administrator command'), nothing listens on 5432 any more and both WAS answer 503 or 500 within milliseconds. Cleanup
+is the operator starting the unit again; root starts it when the operator session could not.
 """
 from __future__ import annotations
 
@@ -36,7 +43,10 @@ from executor_common import ExecutorError, cli, profile_instance
 import vm_executor_common as vm
 
 PROFILE_ID = "vm.service"
-CONTRACTS: dict[str, dict[str, Any]] = {}
+CONTRACTS: dict[str, dict[str, Any]] = {
+    "F80-H": {"host": "192.168.127.41", "node": "db01", "unit": "postgresql@16-main", "action": "stop",
+              "file": "-", "match": "-", "replace": "-", "release": "-", "release_sha256": "-"},
+}
 KEYS = {"host", "node", "unit", "action", "file", "match", "replace", "release", "release_sha256"}
 UNITS = {"web": {"apache2": ("/etc/apache2/",)},
          "was": {"tomcat10": ("/etc/tomcat10/", "/etc/default/tomcat10", "/var/lib/tomcat10/conf/")},

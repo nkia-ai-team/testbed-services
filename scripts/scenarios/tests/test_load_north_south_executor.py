@@ -95,6 +95,8 @@ class NorthSouthExecutorTests(unittest.TestCase):
                 "router.qdisc",
                 # 2026-11-28: F83-R — 민원 포털 DB 서버 db01 에서 이름 붙은 유닛으로 메모리 작업 시작, cleanup 은 66 도우미의 VM 리셋.
                 "vmhost.job",
+                # 2026-11-30: F80-H — 민원 포털 DB 서버 db01 에서 운영자가 sudo systemctl stop postgresql@16-main 과 cleanup 의 start(운영자 ssh, sudo).
+                "vm.service",
             },
         )
 
