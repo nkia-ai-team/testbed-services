@@ -50,6 +50,12 @@ CONTRACTS: dict[str, dict[str, Any]] = {
     # systemd stops the unit (OOMPolicy=stop, no Restart=), cleanup stops the job and starts PostgreSQL again.
     "F80-P": {"host": "192.168.133.31", "node": "dbsvr01", "mode": "memprocs", "processes": 12, "mib": 6144,
               "runtime_seconds": 1500, "revive_unit": "postgresql@16-main"},
+    # F85-R: db01's PostgreSQL data file system /pgdata (a separate 100 GB disk, about 92 GB free) is filled by a copy of
+    # the cluster left in its backup directory (GitLab.com 2026-11-04 rebuilt on the VM testbed), three minutes after the
+    # companion router change; kept full for at most 25 minutes, then the cleanup removes it and brings PostgreSQL back.
+    "F85-R": {"host": "192.168.127.41", "node": "db01", "mode": "diskfull", "mount": "/pgdata",
+              "path": "/pgdata/backup/main.bak-20260907.tar", "lead_seconds": 180, "keep_full_seconds": 2,
+              "runtime_seconds": 1500, "revive_unit": "postgresql@16-main"},
 }
 KEYS = {"host", "node", "mode", "cpu_workers", "mib", "target_dir", "watermark_percent", "reserve_mib", "runtime_seconds"}
 JOBS = {"cpu": "burnin", "memhog": "memhold", "io": "iobench", "fill": "bulkcopy", "memprocs": "extract"}
@@ -58,6 +64,26 @@ JOBS = {"cpu": "burnin", "memhog": "memhold", "io": "iobench", "fill": "bulkcopy
 PROC_KEYS = {"host", "node", "mode", "processes", "mib", "runtime_seconds", "revive_unit"}
 REVIVE_UNITS = {"db": "postgresql@16-main", "was": "tomcat10", "web": "apache2"}
 MIN_WORKER_MIB = 16
+# - diskfull (its own keys; fill keeps its keys and its reserve exactly): a database server's data file system (never the
+# root file system) is filled to the last block an unprivileged process may use. One file at the contract's path (a
+# copy left on the same volume, owned like its directory) takes the whole free space with fallocate (unwritten extents:
+# nothing is written to the disk below), and a small loop keeps it so for a bounded time: every few seconds it grows the
+# same file by whatever the file system has free again. The database's own cleanup after a crash (old WAL segments it
+# removes) would otherwise give it room again within seconds, while the volume in the real incident stayed full until
+# a person deleted the copy. The root reserve stays (root's processes and the system keep working); the database,
+# running as its own user, gets "No space left on device" on every new block: a write that needs a new page fails,
+# a checkpoint cannot write its small state file and the server PANICs and restarts (docker reproduction, design sheet
+# F85-R). The runner waits lead_seconds before the node is touched, so a companion change applied first stands a few
+# minutes before the disk fills. Cleanup stops the loop, removes the file and brings the role's service back if it is
+# not active (the same bounded bring-back as memprocs); the guard's undo does the same.
+# diskfull takes its own keys (fill keeps its keys and reserve exactly): the data mount it fills, the file, the runner's
+# lead before it touches the node, the keep-full period and bound, and the role's service. Only a database server's
+# data mount may be filled (the root file system never).
+DISK_KEYS = {"host", "node", "mode", "mount", "path", "lead_seconds", "keep_full_seconds", "runtime_seconds",
+             "revive_unit"}
+DATA_MOUNTS = {"db": ("/pgdata", "/pgdata/16/main")}
+import re  # noqa: E402 (below the contracts so their line numbers, which answer keys cite, stay put)
+DISK_FILE = re.compile(r"^[a-z][a-z0-9.-]{2,60}$")
 
 
 def check_proc_parameters(p: dict[str, Any]) -> list[str]:
@@ -74,9 +100,40 @@ def check_proc_parameters(p: dict[str, Any]) -> list[str]:
     return ["memprocs", str(processes), str(mib), "-", "0", "0", str(runtime), p["revive_unit"]]
 
 
+def check_disk_parameters(p: dict[str, Any]) -> list[str]:
+    vm.exact_keys(p, DISK_KEYS, PROFILE_ID)
+    node = vm.vm_named(p, tuple(DATA_MOUNTS))
+    role = vm.testbed_of(p).vms[node]["role"]
+    mount, data_dir = DATA_MOUNTS[role]
+    if p["mount"] != mount:
+        raise ExecutorError(f"mount must be the {role} server's data mount {mount}")
+    path = p["path"]
+    if (not isinstance(path, str) or not path.startswith(mount + "/") or ".." in path.split("/")
+            or any(c.isspace() for c in path) or path.startswith(data_dir + "/") or path == data_dir):
+        raise ExecutorError(f"path must be a file on {mount} outside the data directory {data_dir}")
+    name = path.rsplit("/", 1)[1]
+    if not DISK_FILE.fullmatch(name):
+        raise ExecutorError("path must end in a short lowercase file name")
+    for word in re.split(r"[-.]", name):
+        if word in vm.FORBIDDEN_WORDS:
+            raise ExecutorError(f"path must not carry the word {word}")
+    for word in vm.FORBIDDEN_WORDS:
+        if len(word) > 3 and word in path:
+            raise ExecutorError(f"path must not carry the word {word}")
+    lead = vm.integer(p["lead_seconds"], "lead_seconds", 0, 600)
+    period = vm.integer(p["keep_full_seconds"], "keep_full_seconds", 1, 30)
+    runtime = vm.integer(p["runtime_seconds"], "runtime_seconds", 60, 1800)
+    if p["revive_unit"] != REVIVE_UNITS[role]:
+        raise ExecutorError(f"revive_unit must be the {role} server's service {REVIVE_UNITS[role]}")
+    # Node words, then the runner-only lead (the node program never reads it).
+    return ["diskfull", path, mount, str(period), str(runtime), p["revive_unit"], str(lead)]
+
+
 def check_parameters(p: dict[str, Any]) -> list[str]:
     if isinstance(p, dict) and p.get("mode") == "memprocs":
         return check_proc_parameters(p)
+    if isinstance(p, dict) and p.get("mode") == "diskfull":
+        return check_disk_parameters(p)
     vm.exact_keys(p, KEYS, PROFILE_ID)
     vm.vm_named(p, ("web", "was", "db"))
     mode = p["mode"]
@@ -107,29 +164,9 @@ def validate(scenario_id: str, params: dict[str, Any], profile: dict[str, Any]) 
     check_parameters(params)
 
 
-# set -- <act> <mode> <workers> <mib> <target dir> <watermark> <reserve> <runtime> [<revive unit>]
-# memprocs: workers is the process count and mib their total; the ninth word is the unit its undo brings back.
-NODE_BODY = vm.GROUP_FUNCTIONS + br'''act="$1"; mode="$2"; workers="$3"; mib="$4"; target="$5"; watermark="$6"; reserve="$7"; runtime="$8"; revive="${9:--}"
-case "$mode" in cpu) job=burnin ;; memhog) job=memhold ;; io) job=iobench ;; fill) job=bulkcopy ;; memprocs) job=extract ;; *) exit 2 ;; esac
-group_setup "$job"
-unit_ctl="${UNIT_SYSTEMCTL:-systemctl}"
-artifact=""
-if [[ "$mode" == io ]]; then artifact="$target/.$job.dat"; fi
-if [[ "$mode" == fill ]]; then artifact="$target/.$job.part"; fi
-if [[ -n "$artifact" ]]; then boot_files+=("$artifact"); fi
-revive_active() { [[ "$revive" == - ]] || "$unit_ctl" is-active --quiet "$revive.service" </dev/null; }
-# The largest resident set (MiB) among the revive unit's processes, read from its control group.
-revive_rss() {
-  local cg pid r m=0
-  cg=$("$unit_ctl" show -P ControlGroup "$revive.service" </dev/null) || return 1
-  [[ -n "$cg" && -r "${UNIT_CGROUP_ROOT:-/sys/fs/cgroup}$cg/cgroup.procs" ]] || return 1
-  while read -r pid; do
-    r=$(awk '/^VmRSS:/{print int($2/1024)}' "/proc/$pid/status" 2>/dev/null || true)
-    if [[ -n "$r" ]] && (( r > m )); then m=$r; fi
-  done <"${UNIT_CGROUP_ROOT:-/sys/fs/cgroup}$cg/cgroup.procs"
-  echo "$m"
-}
-# Bring the unit back within bounds (module docstring): revive_up <systemctl> <unit> <stop wait> <total>. Prints each
+# The bounded bring-back of a role's service (v4 REVIVE, module docstring), shared by memprocs and diskfull. It reads
+# $unit_ctl and $revive, which each node body sets first.
+REVIVE_FUNCTIONS = br'''# Bring the unit back within bounds (module docstring): revive_up <systemctl> <unit> <stop wait> <total>. Prints each
 # step with its second; returns 1 when the unit is not active within <total> seconds or its start fails.
 revive_up() {
   local ctl=$1 svc=$2.service stop_wait=$3 total=$4 t0=$SECONDS since="" killed=0 started=0 st
@@ -163,7 +200,32 @@ revive_up() {
 revive_stop_wait="${REVIVE_STOP_WAIT:-60}"
 revive_total="${REVIVE_TOTAL:-180}"
 revive() { if [[ "$revive" != - ]]; then revive_up "$unit_ctl" "$revive" "$revive_stop_wait" "$revive_total"; fi; }
-state() {
+'''
+
+
+# set -- <act> <mode> <workers> <mib> <target dir> <watermark> <reserve> <runtime> [<revive unit>]
+# memprocs: workers is the process count and mib their total; the ninth word is the unit its undo brings back.
+NODE_BODY = vm.GROUP_FUNCTIONS + br'''act="$1"; mode="$2"; workers="$3"; mib="$4"; target="$5"; watermark="$6"; reserve="$7"; runtime="$8"; revive="${9:--}"
+case "$mode" in cpu) job=burnin ;; memhog) job=memhold ;; io) job=iobench ;; fill) job=bulkcopy ;; memprocs) job=extract ;; *) exit 2 ;; esac
+group_setup "$job"
+unit_ctl="${UNIT_SYSTEMCTL:-systemctl}"
+artifact=""
+if [[ "$mode" == io ]]; then artifact="$target/.$job.dat"; fi
+if [[ "$mode" == fill ]]; then artifact="$target/.$job.part"; fi
+if [[ -n "$artifact" ]]; then boot_files+=("$artifact"); fi
+revive_active() { [[ "$revive" == - ]] || "$unit_ctl" is-active --quiet "$revive.service" </dev/null; }
+# The largest resident set (MiB) among the revive unit's processes, read from its control group.
+revive_rss() {
+  local cg pid r m=0
+  cg=$("$unit_ctl" show -P ControlGroup "$revive.service" </dev/null) || return 1
+  [[ -n "$cg" && -r "${UNIT_CGROUP_ROOT:-/sys/fs/cgroup}$cg/cgroup.procs" ]] || return 1
+  while read -r pid; do
+    r=$(awk '/^VmRSS:/{print int($2/1024)}' "/proc/$pid/status" 2>/dev/null || true)
+    if [[ -n "$r" ]] && (( r > m )); then m=$r; fi
+  done <"${UNIT_CGROUP_ROOT:-/sys/fs/cgroup}$cg/cgroup.procs"
+  echo "$m"
+}
+''' + REVIVE_FUNCTIONS + br'''state() {
   if group_live || [[ -e "$pgidfile" ]]; then echo ours; return 0; fi
   if [[ -n "$artifact" && -e "$artifact" ]]; then echo ours; return 0; fi
   if ! revive_active; then echo "$revive-down"; return 0; fi
@@ -226,12 +288,86 @@ remove() {
 '''
 
 
+# set -- <act> diskfull <path> <mount> <keep-full period> <runtime> <revive unit> [<lead, runner only>]
+DISK_NODE_BODY = vm.GROUP_FUNCTIONS + br'''act="$1"; path="$3"; mount="$4"; period="$5"; runtime="$6"; revive="$7"
+group_setup copykeep
+unit_ctl="${UNIT_SYSTEMCTL:-systemctl}"
+boot_files+=("$path")
+dir="${path%/*}"
+''' + REVIVE_FUNCTIONS + br'''revive_active() { "$unit_ctl" is-active --quiet "$revive.service" </dev/null; }
+# What an unprivileged process may still use on the mount (KiB, df's Available: the root reserve is not in it).
+avail_kib() { df -Pk "$mount" | awk 'NR==2{print $4}'; }
+state() {
+  if group_live || [[ -e "$pgidfile" || -e "$path" ]]; then echo ours; return 0; fi
+  if ! revive_active; then echo "$revive-down"; return 0; fi
+  echo default
+}
+check() {
+  command -v fallocate >/dev/null; command -v findmnt >/dev/null; command -v setsid >/dev/null
+  [[ "$mount" != / ]] || { echo "the root file system is never filled" >&2; exit 1; }
+  [[ "$(findmnt -n -o TARGET --target "$mount")" == "$mount" ]] || { echo "$mount is not a mount point" >&2; exit 1; }
+  [[ -d "$dir" && ! -L "$dir" ]] || { echo "$dir is missing" >&2; exit 1; }
+  [[ "$(findmnt -n -o TARGET --target "$dir")" == "$mount" ]] || { echo "$dir is not on $mount" >&2; exit 1; }
+  [[ ! -e "$path" ]] || { echo "$path exists" >&2; exit 1; }
+  revive_active || { echo "$revive is not active" >&2; exit 1; }
+  (( $(avail_kib) > 1048576 )) || { echo "less than 1 GiB free on $mount" >&2; exit 1; }
+}
+undo_body() {
+  group_undo
+  printf 'rm -f %q\n' "$path"
+  declare -f revive_up
+  printf 'revive_up %q %q %q %q\n' "$unit_ctl" "$revive" "$revive_stop_wait" "$revive_total"
+}
+# Grow the file by everything an unprivileged process may still use (root's fallocate may also take a few metadata
+# blocks of the root reserve; that is the reserve's purpose and nothing else is touched).
+grow() {
+  local a size
+  a=$(avail_kib)
+  (( a > 0 )) || return 0
+  size=$(stat -c %s "$path")
+  fallocate -o "$size" -l "${a}KiB" "$path" 2>/dev/null || fallocate -o "$size" -l "$(( a > 65536 ? a - 65536 : a ))KiB" "$path"
+}
+apply() {
+  : >"$path"
+  chown --reference="$dir" "$path"
+  chmod 0600 "$path"
+  grow
+  group_start "end=\$(( SECONDS + $runtime )); while (( SECONDS < end )) && [[ -e $(printf %q "$path") ]]; do a=\$(df -Pk $(printf %q "$mount") | awk 'NR==2{print \$4}'); if (( a > 0 )); then fallocate -o \$(stat -c %s $(printf %q "$path")) -l \${a}KiB $(printf %q "$path") 2>/dev/null || true; fi; sleep $period; done"
+}
+remove() {
+  group_stop
+  rm -f -- "$path"
+  sync -f "$mount" 2>/dev/null || true
+  if ! revive_active; then revive_up "$unit_ctl" "$revive" "$revive_stop_wait" "$revive_total"; fi
+}
+'''
+
+# diskfull's runner side: the lead (the last word, runner only) passes before the node is touched, so a companion
+# change applied first stands that long before the disk fills. Nothing is armed or changed during the lead.
+DISK_DISPATCH = br'''lead="${node_args[-1]}"
+node_args=("${node_args[@]:0:${#node_args[@]}-1}")
+case "$action" in
+  preflight) node_call check ;;
+  run) need_master
+    [[ "$lead" =~ ^[0-9]+$ ]] || exit 2
+    sleep "$lead"
+    need_master
+    node_call run ;;
+  cleanup) node_call cleanup ;;
+  recovery) s=$(node_call state); [[ "$s" == default ]] ;;
+  *) exit 2 ;;
+esac
+'''
+
+
 def build_invocation(plan: dict[str, Any], action: str) -> tuple[list[str], bytes]:
     instance = profile_instance(plan, PROFILE_ID)
     p = instance["parameters"]
     validate(plan["scenario"]["id"], p, {})
     args = check_parameters(p)
     vm.check_vm_location(instance, p)
+    if p.get("mode") == "diskfull":
+        return vm.vm_invocation(plan, action, p, DISK_NODE_BODY, args, DISK_DISPATCH)
     return vm.vm_invocation(plan, action, p, NODE_BODY, args)
 
 

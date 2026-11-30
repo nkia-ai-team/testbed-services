@@ -5900,7 +5900,8 @@
       ],
       "parameter_contract": {
         "allowed_scenarios": [
-          "F72-P"
+          "F72-P",
+          "F85-R"
         ]
       },
       "scenario_parameters": {
@@ -5920,6 +5921,17 @@
           "routes": [],
           "sysctls": {},
           "log_prefix": "[DB ACL] "
+        },
+        "F85-R": {
+          "host": "192.168.127.2",
+          "node": "rt-core01",
+          "table": "conntrack",
+          "rules": [],
+          "routes": [],
+          "sysctls": {
+            "net.netfilter.nf_conntrack_max": 131072
+          },
+          "log_prefix": ""
         }
       },
       "scenario_levels": {}
@@ -5954,7 +5966,8 @@
       ],
       "parameter_contract": {
         "allowed_scenarios": [
-          "F80-P"
+          "F80-P",
+          "F85-R"
         ]
       },
       "scenario_parameters": {
@@ -5964,6 +5977,17 @@
           "mode": "memprocs",
           "processes": 12,
           "mib": 6144,
+          "runtime_seconds": 1500,
+          "revive_unit": "postgresql@16-main"
+        },
+        "F85-R": {
+          "host": "192.168.127.41",
+          "node": "db01",
+          "mode": "diskfull",
+          "mount": "/pgdata",
+          "path": "/pgdata/backup/main.bak-20260907.tar",
+          "lead_seconds": 180,
+          "keep_full_seconds": 2,
           "runtime_seconds": 1500,
           "revive_unit": "postgresql@16-main"
         }

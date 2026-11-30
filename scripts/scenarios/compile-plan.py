@@ -319,6 +319,24 @@ def validate_observation_refs(observations: list[dict[str, Any]], queries_doc: d
             raise ContractError(f"unknown approved query_id: {query_id}")
 
 
+def vm_companion_location(profile_id: str, profile: dict[str, Any], parameters: dict[str, Any], scenario_location: str,
+                          locations: dict[str, Any]) -> str:
+    """The location of a companion profile that runs on another VM of the scenario's VM testbed: the one allowed
+    location whose host and node are the companion contract's own. Anything else keeps the old refusal."""
+    here = locations.get(scenario_location, {})
+    matches = [
+        location_id for location_id in profile.get("allowed_locations", [])
+        if locations.get(location_id, {}).get("transport") == "ssh"
+        and locations[location_id].get("domain") == here.get("domain")
+        and here.get("transport") == "ssh"
+        and locations[location_id].get("host") == parameters.get("host")
+        and locations[location_id].get("node") == parameters.get("node")
+    ]
+    if len(matches) != 1:
+        raise ContractError(f"profile {profile_id} cannot use location {scenario_location}")
+    return matches[0]
+
+
 def validate_profile_location(profile_id: str, location_id: str, profiles_doc: dict[str, Any]) -> None:
     profile = profiles_doc.get("profiles", {}).get(profile_id)
     if profile is None:
@@ -413,10 +431,16 @@ def compile_plan(slug: str) -> dict[str, Any]:
     for sequence, profile_id in enumerate(scenario["profiles"]):
         profile = profiles[profile_id]
         location_id = profile.get("default_location") if profile["location_strategy"] == "fixed" else scenario_location
+        parameters = profile.get("scenario_parameters", {}).get(scenario["id"], {})
+        if (profile["location_strategy"] == "scenario" and location_id not in profile.get("allowed_locations", [])
+                and sequence > 0):
+            # A companion on another VM of the same VM testbed (F85-R: a router change before a database server's
+            # disk fills): its location is the allowed location of the VM its own contract names (host and node),
+            # never a guess. The primary keeps the scenario's location.
+            location_id = vm_companion_location(profile_id, profile, parameters, scenario_location, locations)
         validate_profile_location(profile_id, location_id, profiles_doc)
         executor = ROOT / profile["executor"]
         query_ids.update(profile.get("default_queries", []))
-        parameters = profile.get("scenario_parameters", {}).get(scenario["id"], {})
         levels = profile.get("scenario_levels", {}).get(scenario["id"], [])
         approved_levels = levels
         if profile_id == controller_primary:

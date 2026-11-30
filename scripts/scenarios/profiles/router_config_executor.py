@@ -49,6 +49,19 @@ CONTRACTS: dict[str, dict[str, Any]] = {
         "sysctls": {},
         "log_prefix": "[DB ACL] ",
     },
+    # F85-R (decoy, companion): a few minutes before db01's data disk fills, the operator raises the router's connection
+    # tracking ceiling (2 GB router: kernel default 65536, the hash table size) to twice that. Only the ceiling moves: no
+    # rule, route, ACL or interface changes, and the router tracks a few thousand flows at most, so traffic does not
+    # change. The sudo line stands in the router's syslog as the change just before the incident.
+    "F85-R": {
+        "host": "192.168.127.2",
+        "node": "rt-core01",
+        "table": "conntrack",
+        "rules": [],
+        "routes": [],
+        "sysctls": {"net.netfilter.nf_conntrack_max": 131072},
+        "log_prefix": "",
+    },
 }
 KEYS = {"host", "node", "table", "rules", "routes", "sysctls", "log_prefix"}
 SYSCTLS = {
@@ -116,6 +129,19 @@ def validate(scenario_id: str, params: dict[str, Any], profile: dict[str, Any]) 
 # reads as landed over the management connection (design 3-5 rule 6).
 DISPATCH = vm.operator_dispatch(b'hv_call "probe ' + vm.ROUTER_UPLINK_ADDR.encode() + b'" && ' + vm.LANDED)
 
+# The node program: the shared body, with a check that refuses a sysctl the router already has at the contract's value
+# (F85-R decoy, review 1: the change would not land and the run would fail after the operator typed it). It runs where
+# check runs, so preflight and the arm before the guard both refuse, nothing armed, nothing typed.
+NODE_BODY = vm.FIREWALL_BODY + br'''eval "shared_$(declare -f check)"
+check() {
+  local t
+  shared_check
+  while read -r t; do
+    if [[ -n "$t" && "$(sysctl -n "${t%%=*}")" == "${t#*=}" ]]; then echo "${t%%=*} is already ${t#*=}" >&2; exit 1; fi
+  done < <(items "$sysctls")
+}
+'''
+
 
 def build_invocation(plan: dict[str, Any], action: str) -> tuple[list[str], bytes]:
     instance = profile_instance(plan, PROFILE_ID)
@@ -123,7 +149,7 @@ def build_invocation(plan: dict[str, Any], action: str) -> tuple[list[str], byte
     validate(plan["scenario"]["id"], p, {})
     args = check_parameters(p)
     vm.check_vm_location(instance, p)
-    return vm.vm_invocation(plan, action, p, vm.FIREWALL_BODY, ["operator", *args], DISPATCH)
+    return vm.vm_invocation(plan, action, p, NODE_BODY, ["operator", *args], DISPATCH)
 
 
 if __name__ == "__main__":

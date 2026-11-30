@@ -1903,6 +1903,19 @@
       "load_mode": "fixed",
       "injection_location": "civil-petition-sms wassvr01",
       "prerequisite": ""
+    },
+    {
+      "id": "F85-R",
+      "slug": "f85-r-petition-db-data-disk-full-writes-fail",
+      "profiles": [
+        "vmhost.stress",
+        "router.config"
+      ],
+      "readiness": "ready",
+      "stage": "candidate",
+      "load_mode": "fixed",
+      "injection_location": "civil-petition db01",
+      "prerequisite": ""
     }
   ]
 }

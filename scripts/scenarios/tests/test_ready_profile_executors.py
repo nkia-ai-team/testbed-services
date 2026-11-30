@@ -4520,6 +4520,8 @@ else:
             "F80-H",
             # 2026-11-30: SMS 전용 민원 포털에서 운영자가 WAS 두 대에 앱 DB 데이터소스 설정의 낡은 판(포트 5432 → 5433, 풀 시작 값 0)을 차례로 다시 내보내고 tomcat10 을 재시작해 요청마다 DB 연결 거부로 포털 503, 500, 약 10분 뒤 백업을 되돌림(E2B 2026-06-25 재구성, vm.service 새 동작 rollout 과 첫 계약). 새 후보, 설계 강도 1단 고정 evaluation.
             "F84-R",
+            # 2026-11-30: 민원 포털(civil-petition) DB 서버 db01 의 데이터 파일 시스템 /pgdata 가 백업 디렉터리에 남은 클러스터 사본으로 가득 차 PostgreSQL 쓰기 실패와 검사점 PANIC 재시작, 약 3분 앞서 라우터 conntrack 상한을 늘린 무해한 운영자 변경이 미끼(GitLab.com 2026-11-04 재구성, vmhost.stress 새 모드 diskfull, router.config 미끼 계약). 새 후보, 설계 강도 1단 고정 evaluation.
+            "F85-R",
         }
         catalog = json.loads((ROOT / "catalog.json").read_text())
         actual = {row["id"] for row in catalog["scenarios"] if compiler.compile_plan(row["slug"])["live_allowed"]}
@@ -7488,6 +7490,185 @@ kill $server
         self.refused("vm.service", dict(params, unit="tomcat10"))
         with self.assertRaises(ExecutorError):
             svc.validate("F80-H", dict(params, action="restart"), registry)
+
+    # ---------------------------------------------------------------- F85-R (vmhost.stress diskfull, router decoy)
+
+    def _disk_fakes(self, mount: Path, cap_kib: int) -> dict[str, str]:
+        """df, findmnt and fallocate for a data mount without a real file system: the mount's size is a number in a
+        file (a test can grow it, as PostgreSQL's own cleanup frees space), used is the apparent size of the files under
+        it, fallocate only sets a file's size (nothing is allocated) and logs each call."""
+        bindir = self.tmp / "disk-bin"
+        bindir.mkdir(exist_ok=True)
+        (self.tmp / "disk-cap").write_text(f"{cap_kib}\n")
+        (bindir / "df").write_text(r'''#!/usr/bin/env bash
+cap=$(cat "$VM_SANDBOX/disk-cap"); used=$(( $(find "$DISK_ROOT" -type f -printf '%s\n' | awk '{s+=$1} END{print s+0}') / 1024 ))
+avail=$(( cap > used ? cap - used : 0 ))
+echo "Filesystem 1024-blocks Used Available Capacity Mounted on"
+echo "/dev/sdb $cap $used $avail 0% $DISK_ROOT"
+''')
+        (bindir / "findmnt").write_text(r'''#!/usr/bin/env bash
+t="${@: -1}"
+case "$t/" in "$DISK_ROOT"/*) echo "$DISK_ROOT" ;; *) echo / ;; esac
+''')
+        (bindir / "fallocate").write_text(r'''#!/usr/bin/env bash
+off=0; len=""
+while (( $# > 1 )); do case "$1" in -o) off=$2; shift 2 ;; -l) len=$2; shift 2 ;; *) shift ;; esac; done
+f="$1"; n=${len%KiB}; bytes=$(( n * 1024 ))
+echo "fallocate $off $len" >>"$VM_SANDBOX/fallocate-log"
+truncate -s $(( off + bytes )) "$f"
+''')
+        for name in ("df", "findmnt", "fallocate"):
+            (bindir / name).chmod(0o755)
+        return {**self.env, "PATH": f"{bindir}:{self.env['PATH']}", "DISK_ROOT": str(mount)}
+
+    def test_diskfull_fills_the_data_mount_keeps_it_full_and_gives_it_back(self) -> None:
+        """F85-R (2026-11-30, GitLab.com 2026-11-04 rebuilt on db01): diskfull fills the database server's data mount to
+        the last block an unprivileged process may use with one file, keeps it full while the database's own cleanup
+        frees space, refuses the root file system, and its cleanup and the guard's undo remove the file, stop the loop
+        and bring the role's service back when it is down."""
+        stress = load("vmhost_stress_executor")
+        program = vm_common.node_program(stress.DISK_NODE_BODY)
+        mount = self.tmp / "pgdata"
+        (mount / "backup").mkdir(parents=True)
+        (mount / "16-main.dat").write_text("x" * 4096)  # what the cluster already holds
+        path = mount / "backup" / "main.bak-20260907.tar"
+        cap = 3 * 1024 * 1024  # KiB: 3 GiB, more than check's 1 GiB floor; nothing is allocated (fake fallocate)
+        env = self._disk_fakes(mount, cap)
+        units = self.tmp / "units"
+        units.mkdir(exist_ok=True)
+        unit = units / "postgresql@16-main.service-state"
+        unit.write_text("active\n")
+        args = ["diskfull", str(path), str(mount), "1", "60", "postgresql@16-main"]
+
+        def state() -> str:
+            return vm_sandbox.node_call(program, ["state", *args], env).stdout.decode().strip()
+
+        def avail() -> int:
+            return int(subprocess.run(["df", "-Pk", str(mount)], env=env, capture_output=True, text=True).stdout.split("\n")[1].split()[3])
+
+        self.assertEqual(state(), "default")
+        # Preflight refuses the root file system and a mount that is not the data directory's own.
+        done = vm_sandbox.node_call(program, ["check", "diskfull", "/var/lib/x.tar", "/", "1", "60", "postgresql@16-main"], env)
+        self.assertEqual(done.returncode, 1)
+        self.assertIn(b"the root file system is never filled", done.stderr)
+        unit.write_text("inactive\n")
+        self.assertEqual(vm_sandbox.node_call(program, ["check", *args], env).returncode, 1)
+        self.assertEqual(state(), "postgresql@16-main-down")
+        unit.write_text("active\n")
+        done = vm_sandbox.node_call(program, ["check", *args], env)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        # Run: armed first, the file takes every free block, the loop runs.
+        done = vm_sandbox.node_call(program, ["run", *args], env)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(state(), "ours")
+        self.assertEqual(avail(), 0)
+        self.assertTrue(path.exists())
+        self.assertEqual(vm_sandbox.node_call(program, ["run", *args], env).returncode, 1)
+        # The database frees space (old WAL segments after a crash): the loop takes it back within a few periods.
+        (self.tmp / "disk-cap").write_text(f"{cap + 16384}\n")
+        self.assertEqual(avail(), 16384)
+        for _ in range(50):
+            if avail() == 0:
+                break
+            time.sleep(0.2)
+        self.assertEqual(avail(), 0)
+        self.assertGreaterEqual(len(vm_sandbox.logged(self.tmp, "fallocate-log")), 2)
+        # PostgreSQL went down meanwhile (a restart that could not start): cleanup removes the file, stops the loop and
+        # starts the unit; a second cleanup is a no-op.
+        unit.write_text("inactive\n")
+        for _ in range(2):
+            done = vm_sandbox.node_call(program, ["cleanup", *args], env)
+            self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertFalse(path.exists())
+        self.assertEqual(state(), "default")
+        self.assertIn("start postgresql@16-main", vm_sandbox.logged(self.tmp, "service-log"))
+        self.assertFalse((Path(env["OPSJOB_STATE_ROOT"]) / "copykeep.pgid").exists())
+        # Self-recovery: cleanup never comes; the guard's undo stops the loop, removes the file, starts the unit.
+        bounded = {**env, "REVIVE_STOP_WAIT": "1", "REVIVE_TOTAL": "10"}
+        done = vm_sandbox.node_call(program, ["run", *args], bounded)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        undo = (Path(env["OPSJOB_STATE_ROOT"]) / "copykeep.undo").read_text()
+        self.assertIn(f"rm -f {path}", undo)
+        self.assertIn("revive_up ()", undo)
+        record = node_guard_fakes.unit_record(env, "copykeep")
+        self.assertIn(f"r! {path}", Path(record[2]).read_text())
+        unit.write_text("inactive\n")
+        fired = node_guard_fakes.fire(env, "copykeep", extra_env=env)
+        self.assertEqual(fired.returncode, 0, fired.stderr)
+        self.assertFalse(path.exists())
+        self.assertEqual(state(), "default")
+        self.assertEqual(vm_sandbox.logged(self.tmp, "service-log").count("start postgresql@16-main"), 2)
+
+    def test_f85r_contracts_fill_only_the_db_data_mount_and_the_decoy_only_raises_a_ceiling(self) -> None:
+        """F85-R: the two contracts as registered. diskfull names db01's data mount, a file outside the data directory
+        with a neutral name, a lead the runner spends before touching the node, and the server role's service; the
+        runner side passes every node word but the lead. The router decoy changes one conntrack sysctl only (no rule,
+        route or log prefix), up from the kernel default the fake answers (65536)."""
+        stress = load("vmhost_stress_executor")
+        config = load("router_config_executor")
+        registry = json.loads((ROOT / "registry" / "profiles.json").read_text())["profiles"]
+        disk = dict(stress.CONTRACTS["F85-R"])
+        decoy = dict(config.CONTRACTS["F85-R"])
+        self.assertEqual(registry["vmhost.stress"]["scenario_parameters"]["F85-R"], disk)
+        self.assertEqual(registry["router.config"]["scenario_parameters"]["F85-R"], decoy)
+        self.assertEqual(registry["vmhost.stress"]["parameter_contract"]["allowed_scenarios"], ["F80-P", "F85-R"])
+        self.assertEqual(registry["router.config"]["parameter_contract"]["allowed_scenarios"], ["F72-P", "F85-R"])
+        self.assertEqual(stress.check_parameters(disk), ["diskfull", "/pgdata/backup/main.bak-20260907.tar", "/pgdata",
+                                                         "2", "1500", "postgresql@16-main", "180"])
+        self.assertEqual(config.check_parameters(decoy), ["conntrack", "-", "-", "net.netfilter.nf_conntrack_max=131072"])
+        argv, stdin = stress.build_invocation(vm_sandbox.plan("vmhost.stress", "F85-R", disk), "run")
+        self.assertEqual(argv[-7:], ["diskfull", "/pgdata/backup/main.bak-20260907.tar", "/pgdata", "2", "1500",
+                                     "postgresql@16-main", "180"])
+        self.assertIn(b'sleep "$lead"', stdin)
+        for word in (b"F85", b"f85"):
+            self.assertNotIn(word, stdin)
+        # The runner side spends the lead and hands the node every other word.
+        harness = (b'node_args=("$@"); action=run\nneed_master() { :; }\nnode_call() { echo "node $* ${node_args[*]}"; }\n'
+                   + stress.DISK_DISPATCH)
+        done = subprocess.run(["bash", "-c", harness.decode(), "x", "diskfull", "/p", "/m", "2", "1500", "pg", "0"],
+                              capture_output=True, text=True, timeout=30)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(done.stdout.strip(), "node run diskfull /p /m 2 1500 pg")
+        done = subprocess.run(["bash", "-c", harness.decode(), "x", "diskfull", "/p", "/m", "2", "1500", "pg", "x1"],
+                              capture_output=True, text=True, timeout=30)
+        self.assertEqual(done.returncode, 2)
+        # The contract is exact and the mode's guards hold for any contract.
+        for bad in (dict(disk, mount="/"), dict(disk, path="/pgdata/16/main/base/1/2"), dict(disk, path="/var/backup/x.tar"),
+                    dict(disk, path="/pgdata/backup/test-copy.tar"), dict(disk, path="/pgdata/backup/Main.tar"),
+                    dict(disk, revive_unit="tomcat10"), dict(disk, keep_full_seconds=0), dict(disk, lead_seconds=601),
+                    dict(disk, host="192.168.127.31", node="was01"), dict(disk, extra=1)):
+            self.refused("vmhost.stress", bad)
+        with self.assertRaises(ExecutorError):
+            stress.validate("F85-R", dict(disk, lead_seconds=60), registry["vmhost.stress"])
+        # The other modes keep their keys: a diskfull word does not pass in them.
+        with self.assertRaises(ExecutorError):
+            stress.check_parameters(dict(self.params("vmhost.stress"), mount="/pgdata"))
+        # The decoy, through the operator path: one sysctl line in, the old value back at cleanup.
+        env = self._hv_ok(self.env)
+        vm_sandbox.master(self.tmp, "192.168.127.2")
+        rc, _, err = vm_sandbox.runner_call(config, "router.config", decoy, "run", env)
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(self._operator_lines(), [
+            "sysop : TTY=pts/0 ; PWD={home} ; USER=root ; COMMAND=sysctl -w net.netfilter.nf_conntrack_max=131072"])
+        self.assertEqual(vm_sandbox.logged(self.tmp, "hv-log"), ["probe 192.168.123.254"])
+        rc, _, err = vm_sandbox.runner_call(config, "router.config", decoy, "cleanup", env)
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(self._operator_lines()[1:], [
+            "sysop : TTY=pts/0 ; PWD={home} ; USER=root ; COMMAND=sysctl -w net.netfilter.nf_conntrack_max=65536"])
+        self.assertEqual((self.tmp / "sysctl" / "net.netfilter.nf_conntrack_max").read_text().strip(), "65536")
+        self.assertEqual(vm_sandbox.runner_call(config, "router.config", decoy, "recovery", env)[0], 0)
+        # The router already has the contract's value (review 1, 8): preflight and run refuse before arming and before
+        # the operator types anything.
+        (self.tmp / "sysctl" / "net.netfilter.nf_conntrack_max").write_text("131072\n")
+        lines = len(self._operator_lines())
+        logins = len([l for l in vm_sandbox.logged(self.tmp, "ssh-log") if l.startswith("login ")])
+        for action in ("preflight", "run"):
+            rc, _, err = vm_sandbox.runner_call(config, "router.config", decoy, action, env)
+            self.assertEqual(rc, 1, action)
+            self.assertIn("net.netfilter.nf_conntrack_max is already 131072", err)
+        self.assertEqual(len(self._operator_lines()), lines)
+        self.assertEqual(len([l for l in vm_sandbox.logged(self.tmp, "ssh-log") if l.startswith("login ")]), logins)
+        self.assertEqual(node_guard_fakes.unit_record(env, "cfg-conntrack"), [])
 
     def test_the_operator_path_is_a_real_login_and_its_lines_reach_119(self) -> None:
         """Q35 conditions ③ ④: the operator path leaves key authentication, a pty, a session that opens and closes

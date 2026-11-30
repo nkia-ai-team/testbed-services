@@ -161,7 +161,8 @@ class RegistryContractTests(unittest.TestCase):
         # 2026-11-28: 148 → 149. F83-R(후보) 추가. vmhost.job 에 새 모드 memload 와 첫 계약, 66 도우미에 vm 동작(프로파일 수는 그대로).
         # 2026-11-30: 149 → 150. F80-H(후보) 추가. vm.service 에 첫 계약(기존 stop 동작, 프로파일 수는 그대로).
         # 2026-11-30: 150 → 151. F84-R(후보) 추가. vm.service 에 새 동작 rollout 과 첫 계약(프로파일 수는 그대로).
-        self.assertEqual(len(self.catalog["scenarios"]), 151)
+        # 2026-11-30: 151 → 152. F85-R(후보) 추가. vmhost.stress 에 새 모드 diskfull, router.config 에 미끼 계약(프로파일 수는 그대로).
+        self.assertEqual(len(self.catalog["scenarios"]), 152)
         # 2026-11-19: 시나리오 수는 그대로. 프로파일 36 → 48(civil-petition VM 실행기 12개 신설, v4 T4S. 계약 0개라 시나리오가 아직 쓰지 않는다).
         self.assertEqual(len(self.profiles["profiles"]), 48)
         known = set(self.profiles["profiles"])
@@ -387,6 +388,8 @@ class RegistryContractTests(unittest.TestCase):
             "F80-H",
             # 2026-11-30: SMS 전용 민원 포털에서 운영자가 WAS 두 대에 앱 DB 데이터소스 설정의 낡은 판(포트 5432 → 5433, 풀 시작 값 0)을 차례로 다시 내보내고 tomcat10 을 재시작해 요청마다 DB 연결 거부로 포털 503, 500, 약 10분 뒤 백업을 되돌림(E2B 2026-06-25 재구성, vm.service 새 동작 rollout 과 첫 계약). 새 후보, 설계 강도 1단 고정 evaluation.
             "F84-R",
+            # 2026-11-30: 민원 포털(civil-petition) DB 서버 db01 의 PostgreSQL 데이터 파일 시스템 /pgdata 가 백업 디렉터리에 남은 클러스터 사본으로 가득 차 PostgreSQL 이 새 쪽을 받지 못해 신청과 처리가 공간 부족으로 503, 검사점마다 PANIC 과 재시작, 약 3분 앞서 라우터 conntrack 상한을 늘린 무해한 운영자 변경이 미끼(GitLab.com 2026-11-04 재구성, vmhost.stress 새 모드 diskfull, router.config 미끼 계약, 다른 VM 동반 수단). 새 후보, 설계 강도 1단 고정 evaluation.
+            "F85-R",
         }
         for scenario in self.catalog["scenarios"]:
             plan = compile_plan_module.compile_plan(scenario["slug"])
@@ -967,6 +970,8 @@ class RegistryContractTests(unittest.TestCase):
             "F80-H",
             # 2026-11-30: SMS 전용 민원 포털에서 운영자가 WAS 두 대에 앱 DB 데이터소스 설정의 낡은 판(포트 5432 → 5433, 풀 시작 값 0)을 차례로 다시 내보내고 tomcat10 을 재시작해 요청마다 DB 연결 거부로 포털 503, 500, 약 10분 뒤 백업을 되돌림(E2B 2026-06-25 재구성, vm.service 새 동작 rollout 과 첫 계약). 새 후보, 설계 강도 1단 고정 evaluation.
             "F84-R",
+            # 2026-11-30: 민원 포털(civil-petition) DB 서버 db01 의 PostgreSQL 데이터 파일 시스템 /pgdata 가 백업 디렉터리에 남은 클러스터 사본으로 가득 차 PostgreSQL 이 새 쪽을 받지 못해 신청과 처리가 공간 부족으로 503, 검사점마다 PANIC 과 재시작, 약 3분 앞서 라우터 conntrack 상한을 늘린 무해한 운영자 변경이 미끼(GitLab.com 2026-11-04 재구성, vmhost.stress 새 모드 diskfull, router.config 미끼 계약, 다른 VM 동반 수단). 새 후보, 설계 강도 1단 고정 evaluation.
+            "F85-R",
             },
         )
         self.assertEqual(
@@ -1191,6 +1196,8 @@ class RegistryContractTests(unittest.TestCase):
             "F80-H",
             # 2026-11-30: SMS 전용 민원 포털에서 운영자가 WAS 두 대에 앱 DB 데이터소스 설정의 낡은 판(포트 5432 → 5433, 풀 시작 값 0)을 차례로 다시 내보내고 tomcat10 을 재시작해 요청마다 DB 연결 거부로 포털 503, 500, 약 10분 뒤 백업을 되돌림(E2B 2026-06-25 재구성, vm.service 새 동작 rollout 과 첫 계약). 새 후보, 설계 강도 1단 고정 evaluation.
             "F84-R",
+            # 2026-11-30: 민원 포털(civil-petition) DB 서버 db01 의 PostgreSQL 데이터 파일 시스템 /pgdata 가 백업 디렉터리에 남은 클러스터 사본으로 가득 차 PostgreSQL 이 새 쪽을 받지 못해 신청과 처리가 공간 부족으로 503, 검사점마다 PANIC 과 재시작, 약 3분 앞서 라우터 conntrack 상한을 늘린 무해한 운영자 변경이 미끼(GitLab.com 2026-11-04 재구성, vmhost.stress 새 모드 diskfull, router.config 미끼 계약, 다른 VM 동반 수단). 새 후보, 설계 강도 1단 고정 evaluation.
+            "F85-R",
             ],
         )
         for scenario in self.catalog["scenarios"]:
@@ -1416,8 +1423,9 @@ class RegistryContractTests(unittest.TestCase):
         # 2026-11-28: F83-R(후보, 고정 evaluation, 민원 포털 DB 서버 메모리 thrashing 먹통)가 끝에 붙어 F72-P 가 끝 5개에서 빠졌다.
         # 2026-11-30: F80-H(후보, 고정 evaluation, 민원 포털 운영자 DB 서비스 멈춤)가 끝에 붙어 F80-P 가 끝 5개에서 빠졌다.
         # 2026-11-30: F84-R(후보, 고정 evaluation, SMS 전용 민원 포털 운영자 WAS DB 설정 배포)가 끝에 붙어 F72-H 가 끝 5개에서 빠졌다.
+        # 2026-11-30: F85-R(후보, 고정 evaluation, 민원 포털 DB 데이터 디스크 가득 참과 라우터 미끼)이 끝에 붙어 F81-R 이 끝 5개에서 빠졌다.
         self.assertEqual(self.controllers["live_scenario_ids"][-5:],
-                         ["F81-R", "F82-R", "F83-R", "F80-H", "F84-R"])
+                         ["F82-R", "F83-R", "F80-H", "F84-R", "F85-R"])
 
     def test_every_live_primary_plan_binds_controller_levels_for_runtime_apply(self) -> None:
         catalog_by_id = {item["id"]: item for item in self.catalog["scenarios"]}
