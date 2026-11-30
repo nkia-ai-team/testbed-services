@@ -103,6 +103,15 @@
       "requested_at": "2026-11-30",
       "attempts": 0,
       "status": "waiting"
+    },
+    {
+      "scenario_id": "F84-R",
+      "reason": "new",
+      "note": "새 테스트베드 첫 시나리오, 흔적 표 실측과 119 보강 뒤 녹화(지휘 세션 판단). 확인: ① 두 WAS 의 petition.xml 에 '192.168.131.31:5432/petition' 과 'initialSize=\"5\" minIdle=\"5\"' 가 각각 꼭 한 줄인지(실행기 preflight 가 본다, 3초 설정 적용 여부도 함께 기록) ② 녹화 시각은 dbsvr01 밤 작업(보관 배치 02:20~05:00, 백업 03:30 KST)과 wassvr02 의 밤 배치 타이머를 피한다 ③ 녹화 구간에 두 WAS 의 다른 sudo 설정 변경, tomcat10 재시작 줄(시험, 미끼)이 없을 것(정답지가 WAS 를 적어 러너 미끼는 WAS 에 오지 않는다)",
+      "requested_by": "testbed-scenario-create",
+      "requested_at": "2026-11-30",
+      "attempts": 0,
+      "status": "waiting"
     }
   ]
 }

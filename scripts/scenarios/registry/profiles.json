@@ -6045,7 +6045,8 @@
       ],
       "parameter_contract": {
         "allowed_scenarios": [
-          "F80-H"
+          "F80-H",
+          "F84-R"
         ]
       },
       "scenario_parameters": {
@@ -6057,6 +6058,17 @@
           "file": "-",
           "match": "-",
           "replace": "-",
+          "release": "-",
+          "release_sha256": "-"
+        },
+        "F84-R": {
+          "host": "192.168.133.21",
+          "node": "wassvr01",
+          "unit": "tomcat10",
+          "action": "rollout",
+          "file": "/etc/tomcat10/Catalina/localhost/petition.xml",
+          "match": "192.168.131.31:5432/petition;initialSize=\"5\" minIdle=\"5\"",
+          "replace": "192.168.131.31:5433/petition;initialSize=\"0\" minIdle=\"0\"",
           "release": "-",
           "release_sha256": "-"
         }

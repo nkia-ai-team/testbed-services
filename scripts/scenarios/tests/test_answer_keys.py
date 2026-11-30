@@ -28,6 +28,16 @@ def _load(name: str) -> dict:
     return json.loads((ROOT / name).read_text(encoding="utf-8"))
 
 
+def _vm_service_executor():
+    """The vm.service executor module (its rollout_targets tells which VMs a rollout goes to)."""
+    import sys
+    profiles = str(ROOT / "profiles")
+    if profiles not in sys.path:
+        sys.path.insert(0, profiles)
+    import vm_service_executor
+    return vm_service_executor
+
+
 # 정답지 채점 칸과 계기 칸의 `<네임스페이스>/<이름>` 꼴 가운데 앱이 아닌 대상. 지금 정답지에 있는
 # 것만 둔다(시험이 쓰이지 않는 항목을 막는다). 새 꼴을 쓰려면 여기 먼저 더한다(2026-11-12 v4 TRIG).
 NON_APP_SCOPED_NAMES = frozenset({
@@ -673,6 +683,13 @@ class AnswerKeyContractTests(unittest.TestCase):
 
         for level in (entry.get("injected_fault") or {}).get("levels") or []:
             walk(level.get("parameters"), home)
+            # vm.service action rollout (F84-R, 2026-11-30): the executor goes from the VM the parameters name to every VM
+            # of its role, one after another (vm_service_executor.rollout_targets), so those VMs are places it acted on too.
+            params = level.get("parameters")
+            if ((entry.get("injected_fault") or {}).get("profile") == "vm.service" and isinstance(params, dict)
+                    and params.get("action") == "rollout"):
+                for _, vm_name in _vm_service_executor().rollout_targets(params):
+                    places.update(self._place_names(vm_name, {home}))
         return places
 
     def _home(self, entry: dict) -> set[str]:

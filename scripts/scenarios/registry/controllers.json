@@ -125,7 +125,8 @@
     "F81-R",
     "F82-R",
     "F83-R",
-    "F80-H"
+    "F80-H",
+    "F84-R"
   ],
   "controllers": {
     "F01-R": {
@@ -29286,6 +29287,178 @@
         "required": true,
         "order": "reverse",
         "timeout": "5m"
+      },
+      "capture": {
+        "enabled": true,
+        "pre_window": "10m",
+        "post_window": "20m",
+        "model_snapshot": "/var/lib/lucida/ai-models/stream-anomaly/global/v1/model.json",
+        "create_golden_anomaly": false
+      }
+    },
+    "F84-R": {
+      "dispatcher_mode": "trusted",
+      "live_enabled": true,
+      "mode": "evaluation",
+      "tick_interval": "15s",
+      "settle_after_change": "30s",
+      "max_injection_duration": "20m",
+      "preflight": [
+        "coordinator-clean",
+        "clean-window",
+        "baseline-traffic",
+        "target-health",
+        "vm-sms-entry-health"
+      ],
+      "baseline": {
+        "clean_window": "30m",
+        "required": [
+          {
+            "check": "coordinator-clean"
+          },
+          {
+            "check": "clean-window"
+          },
+          {
+            "check": "baseline-traffic"
+          },
+          {
+            "check": "target-health"
+          },
+          {
+            "check": "vm-sms-entry-health"
+          }
+        ]
+      },
+      "profile": {
+        "kind": "fixed",
+        "primary_ref": "vm.service",
+        "companion_refs": [],
+        "approved_profile_id": "vm.service",
+        "levels": [
+          {
+            "id": "approved-fixed-f84-r",
+            "parameters": {
+              "host": "192.168.133.21",
+              "node": "wassvr01",
+              "unit": "tomcat10",
+              "action": "rollout",
+              "file": "/etc/tomcat10/Catalina/localhost/petition.xml",
+              "match": "192.168.131.31:5432/petition;initialSize=\"5\" minIdle=\"5\"",
+              "replace": "192.168.131.31:5433/petition;initialSize=\"0\" minIdle=\"0\"",
+              "release": "-",
+              "release_sha256": "-"
+            },
+            "min_hold": "10m",
+            "settle": "60s",
+            "timeout": "15m"
+          }
+        ]
+      },
+      "observations": [
+        {
+          "id": "entry_status",
+          "adapter": "http_probe",
+          "query_id": "http.entry_health",
+          "parameters": {
+            "domain": "civil-petition-sms"
+          },
+          "_note": "SMS 전용 민원 포털 상주 부하기(loadgen VM)의 마지막 민원 신청 상태. 낡은 설정으로 재시작한 WAS 는 앱이 뜨고 DB 를 쓰는 요청마다 새 연결이 바로 거부되어 신청은 몇 ms 안에 500 이다. 0(응답 없음)은 재시작 중인 WAS 가 포트를 열고 아직 처리 전일 때 그리로 간 요청이 10초를 넘길 때뿐인데, 균형기가 재시작으로 연결을 거부당한 WAS 를 30초 빼고 기동은 약 7초라 거의 없다(모의 2틱 연속 0 은 0/100)",
+          "freshness": "15s"
+        },
+        {
+          "id": "target_health",
+          "adapter": "http_probe",
+          "query_id": "http.target_health",
+          "freshness": "15s",
+          "_note": "전역 회복 조건(다른 테스트베드 진입). 이 시나리오는 건드리지 않는다"
+        },
+        {
+          "id": "lookup_nonok_rate",
+          "adapter": "loadgen_summary",
+          "query_id": "loadgen.read_step_status_rate",
+          "parameters": {
+            "domain": "civil-petition-sms"
+          },
+          "_note": "상주 부하의 접수번호 조회(단계 lookup, 여정 30%, websvr01 → wassvr01, wassvr02 → dbsvr01 기본 키 조회) 비정상 비율. 쿠키 단지 없이 부르는 공개 경로라 균형기가 요청마다 두 WAS 에 나눈다. 평시 약 0.01(없는 번호 1% 가 404). 한 대만 낡은 설정인 2분 사이에는 약 0.5, 두 대 뒤에는 1.0(낡은 설정 WAS 가 503 'database unavailable')",
+          "freshness": "30s"
+        },
+        {
+          "id": "achieved_rps",
+          "adapter": "loadgen_summary",
+          "query_id": "loadgen.achieved_rps",
+          "parameters": {
+            "domain": "civil-petition-sms"
+          },
+          "freshness": "30s"
+        }
+      ],
+      "success": {
+        "all": [
+          {
+            "id": "lookups-failing",
+            "observation": "lookup_nonok_rate",
+            "op": "gte",
+            "value": 0.5,
+            "_note": "두 WAS 앱이 DB 연결을 거부당해 접수번호 조회가 503"
+          }
+        ],
+        "consecutive_ticks": 3,
+        "_note": "run 은 wassvr01 에 배포하고 2분 뒤 wassvr02 에 배포한 다음 끝난다(그 사이 조회 실패 약 0.5). 그 뒤 cleanup 까지 두 WAS 모두 낡은 설정이라 조회가 1.0 으로 실패한다. 신청 단계는 성공 조건에 쓰지 않는다(F72-P 1회차 평가 차단 1 과 같은 이유: 장애 중 로그인 상태가 바뀌면 신청 수가 흔들린다). min_hold 10m 은 피해와 원인 흔적(두 WAS auth.log 감시의 운영자 줄, java 새 pid, 앱 로그의 5433 연결 거부 ERROR, 접근 로그 5xx, 연결 표본의 WAS 출발 연결 사라짐)이 쌓일 길이다"
+      },
+      "must_rule_out": {
+        "any": [
+          {
+            "id": "load-not-delivered",
+            "observation": "achieved_rps",
+            "op": "lt",
+            "value": 2.0,
+            "_note": "상주 부하 저점(KST 4시) 목표 5rps 의 40%. 부하가 실제로 끊겼을 때만 발화한다(빠른 503 은 도착률을 바꾸지 않는다)"
+          }
+        ],
+        "consecutive_ticks": 2
+      },
+      "abort": {
+        "any": [
+          {
+            "id": "entry-unreachable",
+            "observation": "entry_status",
+            "op": "eq",
+            "value": 0
+          }
+        ],
+        "consecutive_ticks": 2
+      },
+      "recovery": {
+        "all": [
+          {
+            "id": "target-recovered",
+            "observation": "target_health",
+            "op": "eq",
+            "value": 200
+          },
+          {
+            "id": "entry-recovered",
+            "observation": "entry_status",
+            "op": "eq",
+            "value": 200
+          },
+          {
+            "id": "lookups-recovered",
+            "observation": "lookup_nonok_rate",
+            "op": "lt",
+            "value": 0.1,
+            "_note": "평시 창별 비정상 비율은 없는 번호 1% 때문에 저점 5rps 30초 창에서 최대 약 0.055(모의)라 0.1 로 둔다. 장애 중 값은 1.0"
+          }
+        ],
+        "consecutive_ticks": 2,
+        "timeout": "10m",
+        "_note": "cleanup 은 wassvr01 에서 백업을 되돌려 재시작하고 45초 뒤 wassvr02 도 그렇게 한다(운영자, 못 하면 root). 앱이 뜨면 풀이 첫 연결 5개를 맺고 다음 요청부터 정상이다. 재시작한 WAS 의 세션은 사라져 로그인한 가상 사용자는 401 뒤 다시 로그인한다. entry_status 200 은 그 뒤의 첫 신청이다"
+      },
+      "cleanup": {
+        "required": true,
+        "order": "reverse",
+        "timeout": "15m"
       },
       "capture": {
         "enabled": true,

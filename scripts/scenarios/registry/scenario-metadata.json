@@ -19219,6 +19219,151 @@
      "대조: F80-P 는 메모리를 다 쓴 작업 탓에 커널 OOM 이 PostgreSQL 을 죽인다. F83-R 은 같은 db01 이 메모리 바닥으로 먹통이 된다. F72-P 는 라우터 접근 규칙이다"
     ]
    }
+  },
+  "F84-R": {
+   "title": "An operator re-applies an outdated version of the database data source setting to both WAS of the SMS-only civil-petition portal: in petition.xml the database address goes from 192.168.131.31:5432 to :5433 and the pool back to its old lazy start (initialSize and minIdle 0), on wassvr01 and, two minutes later, on wassvr02, each followed by a tomcat10 restart; the application starts, but every request that needs the database has its connection refused at once and the portal answers 503 and 500 until the operator puts the old file back",
+   "description": "The SMS-only civil-petition portal is a three-tier VM testbed watched only by SMS agents: Apache httpd on websvr01 (192.168.131.11) balances /petition/ over Tomcat on wassvr01 and wassvr02 (192.168.131.21, .22; sticky sessions, a member whose connection fails is left out for 30 seconds, a member that answers is never left out whatever it answers), and the Spring application reaches PostgreSQL 16 on dbsvr01 (192.168.131.31:5432) through a JNDI data source defined in /etc/tomcat10/Catalina/localhost/petition.xml (Tomcat JDBC pool, initialSize 5, minIdle 5, maxActive 40, maxWait 3 s, PgJDBC connect and login timeouts 3 s). Tomcat runs with autoDeploy off, so the file is read only when tomcat10 starts. An operator (sysop) deploys an outdated version of that setting: on wassvr01 the operator backs the file up next to itself ('sudo cp -p'), puts the old values back in place with one sed of two expressions (the database address 192.168.131.31:5432/petition becomes :5433/petition and the pool's 'initialSize=\"5\" minIdle=\"5\"' becomes 'initialSize=\"0\" minIdle=\"0\"'), restarts tomcat10 and looks at 'systemctl status tomcat10', which says active; two minutes later the same four lines on wassvr02. Where the outdated values came from is not in the data. With no initial connection to open, the application starts normally. Nothing listens on 5433 on dbsvr01, so every request that needs the database asks the pool for a new connection and has it refused at once: read paths answer 503 'database unavailable' within milliseconds and log 'database access failed: java.net.ConnectException: Connection refused' with 'Caused by: org.postgresql.util.PSQLException: Connection to 192.168.131.31:5433 refused', submission and staff processing answer 500, and websvr01 returns those responses to users. The balancer leaves each WAS out only for the 30 seconds after its restart refused a connection: between the two deployments about half of the portal requests fail, after the second almost all of them. The database is untouched: PostgreSQL keeps running, listening on 5432 and answering everyone else; only the WAS connections disappear. About ten minutes later the operator copies the backup back on wassvr01, restarts it, then does the same on wassvr02, and the portal recovers.",
+   "cause": "An operator re-applies an outdated WAS data source setting (petition.xml: database port 5432 → 5433, pool initialSize and minIdle 5 → 0) to wassvr01, then wassvr02, restarting tomcat10 on each → the application starts with no database connection open → every request that needs the database asks for a new connection to 192.168.131.31:5433, where nothing listens, and is refused at once → read paths answer 503, submission and processing 500, with an ERROR line each; websvr01's balancer does not leave a WAS out for a 503 → about half of the portal requests fail between the two deployments and almost all after the second, until the operator copies the backups back and restarts both.",
+   "injection_summary": "The vm.service executor runs in the runner with action rollout from wassvr01 (unit tomcat10, file /etc/tomcat10/Catalina/localhost/petition.xml, two pieces: 192.168.131.31:5432/petition to 192.168.131.31:5433/petition and 'initialSize=\"5\" minIdle=\"5\"' to 'initialSize=\"0\" minIdle=\"0\"'). Preflight checks on wassvr01 and wassvr02, over the executor's always-open management connections (192.168.133.21, .22), that the operator has a home, tomcat10 is active and each piece is on exactly one line of the file. Run, server by server with two minutes between them, arms the server's self-undo guard (copy the backup back and restart when the backup is still there), then the runner opens an operator ssh session from the operator terminal address and types 'sudo cp -p <file> <file>.bak', 'sudo sed -i -e s|192.168.131.31:5432/petition|192.168.131.31:5433/petition| -e s|initialSize=\"5\" minIdle=\"5\"|initialSize=\"0\" minIdle=\"0\"| <file>', 'sudo systemctl restart tomcat10' and 'sudo systemctl status tomcat10 --no-pager | head -n 15'. No edited copy of the file is written anywhere and the password line is neither touched nor printed. The change is held for 10 minutes. Cleanup, server by server with 45 seconds between them, is the operator typing 'sudo cp <file>.bak <file>', the restart and 'sudo rm -f <file>.bak'; root does the same when the operator session cannot, then disarms the guard.",
+   "user_impact": "From the first restart until both WAS are restored (about thirteen minutes) the portal fails: in the first two minutes, once the balancer takes the restarted wassvr01 back, about half of the requests (those balanced or stuck to wassvr01) get 503 or 500, and after the second restart almost every request does: citizens cannot log in, submit, look up a receipt, list their petitions or search, staff cannot open their inbox or process petitions, and the statistics page fails. The static front page still loads. Nothing is written and nothing committed is lost; submissions are refused and users retry. About 28 requests a second on average (5 to 30 over the day) fail for the whole outage.",
+   "distinguishing_evidence": "The change is typed on the two WAS and recorded there: the auth.log watch of wassvr01 gets the operator's sudo lines 'COMMAND=/usr/bin/cp -p /etc/tomcat10/Catalina/localhost/petition.xml .../petition.xml.bak', 'COMMAND=/usr/bin/sed -i -e s|192.168.131.31:5432/petition|192.168.131.31:5433/petition| -e s|initialSize=\"5\" minIdle=\"5\"|initialSize=\"0\" minIdle=\"0\"| .../petition.xml', 'COMMAND=/usr/bin/systemctl restart tomcat10' and the status line (WARN), and wassvr02's watch gets the same lines about two minutes later (in the recording's pre_window the WAS sudo lines are only 'systemctl status tomcat10' and 'journalctl -u tomcat10'). Each WAS's java process starts anew (new pid) right after its own lines, and from then on its application log watch, silent before, gets 'database access failed: java.net.ConnectException: Connection refused' with 'Caused by: org.postgresql.util.PSQLException: Connection to 192.168.131.31:5433 refused' (the database server's address with a port it does not listen on) for each request, while its Tomcat access log watch and websvr01's access log watch turn to 503 and 500. The failures start on each WAS at its own restart, two minutes apart, not on both at once. dbsvr01 is untouched: PostgreSQL's processes keep their pids, its listening sockets stay at 7, its log watch stays silent, ICMP and SMS reports go on, no sudo line changes it; what changes there is that the connections from 192.168.131.21 and .22 to 5432 disappear from the connection sample, first wassvr01's, then wassvr02's.",
+   "domain": "civil-petition-sms",
+   "class": "B",
+   "observation_domains": [
+    "SMS"
+   ],
+   "root_cause": {
+    "target_kind": "config",
+    "target_id": "ad2f807f-49ec-4527-bb88-9325bdeb4a9b",
+    "trigger_target_id": null,
+    "mechanism": "결함 보유 대상은 WAS 두 대(wassvr01, wassvr02)의 앱 설정, 곧 Tomcat 이 기동 때 읽는 JNDI 데이터소스 파일 /etc/tomcat10/Catalina/localhost/petition.xml 이다. 운영자 sysop 이 그 설정의 낡은 판을 다시 내보냈다: DB 주소의 포트가 5433 이고(맞는 값 5432) 풀이 예전의 게으른 시작(initialSize, minIdle 0) 이다. wassvr01 에, 약 2분 뒤 wassvr02 에 차례로 배포하고 각각 tomcat10 을 재시작했다(sudo cp -p 백업, 두 식의 sudo sed -i, sudo systemctl restart, systemctl status 확인). autoDeploy 가 꺼져 있어 바뀐 파일은 재시작 때 읽힌다. 풀이 기동 때 연결을 맺지 않으므로 앱은 정상으로 뜨고, DB 를 쓰는 요청마다 새 연결을 듣는 쪽 없는 192.168.131.31:5433 에 맺으려다 바로 거부된다: 읽기 경로는 몇 ms 안에 503 'database unavailable' 과 ERROR 'database access failed', 신청과 처리는 500. 웹 서버 균형기는 연결 실패만 30초 빼고 응답한 503 은 빼지 않는다. 그래서 두 배포 사이에는 요청 절반쯤, 둘째 배포 뒤에는 거의 모든 요청이 실패한다(104 docker 에 Tomcat 10.1.16 과 이 앱 WAR 로 같은 설정을 재현, 2026-11-30). DB 서버 dbsvr01 과 PostgreSQL, 웹 서버, 앱 코드(WAR)는 그대로다. 원칙 6: 오류를 낸 앱과 응답을 돌려준 웹 서버는 피해자이고, DB 는 듣지 않는 포트를 정상적으로 거부했을 뿐이다. 원본 사후 보고(E2B 2026-06-25, 운영 DB 자격 증명을 운영에서만 바꾼 뒤 일상 인프라 갱신이 낡은 설정을 다시 적용해 낡은 연결 문자열을 가진 DB 비밀값을 내보냈고, API 인스턴스가 모두 그 설정을 읽어 DB 에 연결하지 못해 서비스 전체가 29분 멈춤, 올바른 연결 문자열로 되돌려 복구)와 같은 층위, 곧 '모든 앱 인스턴스에 다시 내보낸 낡은 DB 접속 설정' 이 정답이다. 장부 정답 위치는 민원 포털 앱(앱 설정)이다. 이 도메인에는 서비스 대상이 없고 관제 대상이 서버 단위라 같은 테스트베드의 F80-P, F81-R 과 같은 층위로 채점 입도는 node, target_id 는 배포가 먼저 간 wassvr01 SMS 서버 대상 번호이며, wassvr02 와 두 WAS 의 앱 로그, auth.log 감시, 프로세스 대상(원인 자리)을 accept 에 둔다. 근본과 계기가 같은 곳(두 WAS 의 같은 설정 변경과 재시작)이라 trigger_target_id 는 비운다. 관제 데이터로의 도달 경로: ① 두 WAS auth.log 감시(WARN)의 운영자 sudo 줄(cp -p 백업, 5432 를 5433 으로와 풀 값을 0 으로 바꾸는 sed, systemctl restart tomcat10), wassvr01 이 먼저이고 wassvr02 가 약 2분 뒤 ② 같은 때 각 WAS 의 java 새 pid ③ 그 뒤 각 WAS 앱 로그 감시의 요청마다 'database access failed' ERROR 와 'Connection to 192.168.131.31:5433 refused', Tomcat 과 websvr01 접근 로그 감시의 503, 500 ④ dbsvr01 은 PostgreSQL pid, listen 수, 로그 감시, ICMP 가 평시 그대로이고 연결 표본에서 WAS 출발 5432 연결만 차례로 사라짐. 운영자가 왜 낡은 값을 넣었는지는 데이터에 없어 요구하지 않는다.",
+    "code_anchor": [
+     "scripts/scenarios/profiles/vm_service_executor.py:285-291 (CONTRACTS, F84-R, rollout — 주입 계약: wassvr01 부터 petition.xml 의 192.168.131.31:5432/petition 을 5433 으로, initialSize, minIdle 5 를 0 으로)",
+     "scripts/scenarios/profiles/vm_service_executor.py:221-255 (rollout, op_apply_script, sed — 운영자가 서버마다 치는 cp -p 백업, 두 식의 sed -i, systemctl restart, systemctl status 와 되돌리기 줄)",
+     "scripts/scenarios/profiles/vm_service_executor.py:341-379 (ROLLOUT_DISPATCH, sleep, op_session — 서버마다 차례로, 사이 2분)",
+     "civil-petition/deploy/templates/was/petition-context.xml:9-15 (Resource, url, initialSize — JNDI 데이터소스: DB 주소, 첫 연결 5개와 minIdle 5, PgJDBC connectTimeout, loginTimeout 3초)",
+     "civil-petition/deploy/render.py:153 (FileSpec, petition.xml — 그 설정이 /etc/tomcat10/Catalina/localhost/petition.xml 로, root:tomcat 0640)",
+     "civil-petition/deploy/render.py:450 (jdbc_url, db_addr — 맞는 값은 dbsvr01 업무 주소 192.168.131.31:5432)",
+     "civil-petition/deploy/templates/was/server.xml:30 (autoDeploy — 꺼져 있어 바뀐 설정은 tomcat10 재시작 때 읽힌다)",
+     "civil-petition/petition-web/src/main/java/com/civilpetition/web/ApiExceptionHandler.java:23-26 (DataAccessException, log.error, SERVICE_UNAVAILABLE — 연결을 얻지 못한 요청은 'database access failed' ERROR 와 503)",
+     "civil-petition/petition-web/src/main/java/com/civilpetition/web/PetitionRepository.java:29 (Transactional — 신청과 처리는 트랜잭션을 열 때 연결을 못 얻으면 500)",
+     "civil-petition/deploy/render.py:463-464 (BalancerMember, retry — websvr01 균형기는 연결 실패한 WAS 만 30초 뺀다)",
+     "civil-petition/deploy/monitoring/log-monitors.json:56 (errorPattern — 앱 로그의 ERROR 와 Exception 줄이 119 로 간다)",
+     "civil-petition/deploy/monitoring/log-monitors.json:26 (warnPattern — 운영자 sudo COMMAND 줄이 WARN 으로 간다)",
+     "civil-petition/deploy/monitoring/log-monitors.json:35 (errorPattern — websvr01 접근 로그의 5xx 줄이 119 로 간다)",
+     "civil-petition/deploy/monitoring/log-monitors.json:69 (errorPattern — Tomcat 접근 로그의 5xx 줄이 119 로 간다)"
+    ],
+    "infra_anchor": "WAS wassvr01(업무 192.168.131.21, 관리 192.168.133.21), wassvr02(192.168.131.22, 192.168.133.22), 각 2 vCPU, 메모리 4GB, Ubuntu tomcat10(10.1), 힙 1.5GB, autoDeploy 꺼짐, 앱 WAR petition.war, 데이터소스 /etc/tomcat10/Catalina/localhost/petition.xml(root:tomcat 0640, DB 비밀번호를 담음). 웹 websvr01(192.168.131.11) Apache 균형기(byrequests, JSESSIONID 고정, BalancerMember connectiontimeout=3 retry=30, ProxyPass timeout=30). DB dbsvr01(192.168.131.31) PostgreSQL 16, 5432 에서만 듣는다. 운영자 계정 sysop(운영자 단말 출발 ssh), S 는 syslog 를 보내지 않아 운영자 줄은 auth.log 감시의 sudo COMMAND 줄로만 119 에 간다. 평시(2026-11-30 KST 조회): 두 WAS 앱 로그 감시 ERROR 11-28~30 0줄, websvr01 접근 로그 감시와 두 Tomcat 접근 로그 감시 5xx 같은 날 0줄(F80-P 실행 날 websvr01 5xx 52,572줄), dbsvr01 PostgreSQL 로그 감시 0줄, WAS auth.log 감시의 sudo 줄은 날마다 'systemctl status tomcat10' 과 'journalctl -u tomcat10' 각 3~8줄(cp, sed, restart 줄은 11-24~26 시험 날뿐), java 프로세스 24시간 pid 1개(표본 1440, CPU 평균 약 1.9%), 연결 표본의 dbsvr01 쪽 5432 들어온 연결 wassvr01 5, wassvr02 4, websvr01 → 두 WAS 8080 ESTABLISHED(1시간 표본 120 모두), dbsvr01 listen 수 24시간 7 고정, ESTABLISHED 15~19, ICMP 1."
+   },
+   "must_support": [
+    "wassvr01 auth.log 감시(WARN)에 운영자 sysop 의 sudo 줄 'COMMAND=/usr/bin/cp -p /etc/tomcat10/Catalina/localhost/petition.xml /etc/tomcat10/Catalina/localhost/petition.xml.bak', 'COMMAND=/usr/bin/sed -i -e s|192.168.131.31:5432/petition|192.168.131.31:5433/petition| -e s|initialSize=\"5\" minIdle=\"5\"|initialSize=\"0\" minIdle=\"0\"| /etc/tomcat10/Catalina/localhost/petition.xml', 'COMMAND=/usr/bin/systemctl restart tomcat10' 이 실패 시작 직전에 있고, wassvr02 auth.log 감시에 같은 줄이 약 2분 뒤에 있다. 녹화 앞 구간(pre_window)의 WAS sudo 줄은 systemctl status tomcat10, journalctl -u tomcat10 이고 설정 파일을 바꾸거나 tomcat10 을 재시작한 줄은 없다",
+    "각 WAS 의 java 프로세스가 자기 sudo restart 줄 시각에 새로 뜬다(프로세스 표본 pid 와 create_time 바뀜)",
+    "그 뒤 각 WAS 앱 로그 감시(녹화 앞 구간 ERROR 0줄 근처)에 요청마다 'database access failed: java.net.ConnectException: Connection refused' ERROR 와 'Caused by: org.postgresql.util.PSQLException: Connection to 192.168.131.31:5433 refused' 줄이 들어온다: 앱이 DB 서버 주소의 5433 포트로 붙으려다 거부된다",
+    "websvr01 접근 로그 감시와 그 WAS 의 Tomcat 접근 로그 감시에 /petition/api 요청의 503, 500 줄이 cleanup 까지 이어지고, 실패가 두 WAS 에서 함께가 아니라 각자 재시작 때부터 차례로 시작한다: 연결 표본에서 녹화 앞 구간(pre_window)에 있던 dbsvr01 쪽 5432 의 WAS 출발 연결이 wassvr01 출발분 먼저, wassvr02 출발분이 약 2분 뒤 사라진다",
+    "dbsvr01 은 내내 녹화 앞 구간과 같은 꼴이다: PostgreSQL 프로세스 pid 가 그대로이고 listen 수가 7 그대로이며, PostgreSQL 로그 감시와 dbsvr01 auth.log 감시에 이 시각 FATAL 이나 설정 변경 sudo 줄이 없고, ICMP 1 과 SMS 보고가 이어진다"
+   ],
+   "must_rule_out": [
+    "DB 서버나 PostgreSQL 장애가 아님: dbsvr01 의 postgres pid, listen 수가 녹화 앞 구간(pre_window)과 같고 PostgreSQL 로그 감시에 FATAL 이 없으며, 앱 오류가 가리키는 포트가 dbsvr01 이 듣는 5432 가 아니라 5433 이다(F80-P 는 PostgreSQL 이 죽어 앱 오류 원인이 대부분 'FATAL: the database system is shutting down' 이었다(11-27 실행 실측, Connection refused 는 몇 줄), F81-R 은 DB CPU 100%)",
+    "DB 쪽 접속 규칙이나 계정 변경이 아님: dbsvr01 auth.log 감시에 이 시각 설정 변경 sudo 줄이 없고 PostgreSQL 로그 감시에 인증이나 pg_hba 거부 FATAL 이 없다. 거부는 dbsvr01 이 듣지 않는 포트에 TCP 재설정으로 답한 것이다",
+    "망 경로 장애가 아님: 두 WAS 와 dbsvr01 의 ICMP 와 SMS 보고가 이어지고, 연결 표본에 websvr01 → 두 WAS 8080 ESTABLISHED 가 이어지며 Tomcat 접근 로그 감시에 그 요청의 503, 500 이 있고, 실패가 두 WAS 에서 같은 때가 아니라 각자 재시작 때부터다",
+    "WAS 자원 고갈이나 프로세스 다운이 아님: 두 WAS 의 java 는 떠 있고(재시작 순간을 빼면 같은 pid 로 이어짐) OutOfMemoryError 줄과 3초 넘는 느린 요청 WARN 이 녹화 앞 구간보다 늘지 않으며, 오류는 풀 대기 시간 초과('Unable to fetch a connection in 3 seconds')가 아니라 바로 난 연결 거부다",
+    "WAR 배포(새 버전 코드)가 아님: 운영자 sudo 줄에 WAR 교체(cp ... petition.war)가 없고 바뀐 것은 petition.xml 의 값 두 곳(DB 포트, 풀 시작 값)이며, 앱 오류가 코드 예외가 아니라 DB 연결 거부다"
+   ],
+   "beyond_data": {
+    "detail": "Where the outdated values (port 5433, a lazy pool start) came from (the rebuild assumes an old version of the data source setting kept somewhere, as in the original's drift) and why the operator went on to the second server after only reading the unit's status",
+    "missing_data": "the operator's intent, change ticket and the source of the values; the shell history beyond the sudo lines; the load generator's step results and request rates",
+    "confirmed_by": "the executor contract (vm_service_executor.py CONTRACTS F84-R), the operator sessions the runner opened, and the runner's load summary"
+   },
+   "beyond_data_ko": {
+    "detail": "낡은 값(포트 5433, 게으른 풀 시작)이 어디서 왔는지(재구성은 원본의 드리프트처럼 어딘가 남아 있던 데이터소스 설정의 예전 판으로 가정)와 운영자가 유닛 상태만 보고 둘째 서버로 넘어간 까닭",
+    "missing_data": "운영자의 의도, 변경 기록, 값의 출처, sudo 줄 밖의 셸 기록, 부하 생성기의 단계별 결과와 요청률",
+    "confirmed_by": "실행기 계약(vm_service_executor.py CONTRACTS F84-R), 러너가 연 운영자 세션, 러너 부하 요약"
+   },
+   "difficulty": "medium",
+   "related_scenarios": {
+    "contrast_with": [
+     "F80-P (같은 SMS 전용 포털, 같은 'WAS 가 DB 에 못 붙어 포털 503, 500': dbsvr01 에서 작업이 메모리를 다 써 커널 OOM 이 PostgreSQL 을 죽이고 유닛이 멈춘 채 남음, 11-27 실행에서 앱 오류 원인은 대부분 'FATAL: the database system is shutting down' 이고 'Connection refused' 는 몇 줄. F84-R 은 dbsvr01 이 멀쩡하고 앱이 5433 으로 붙으려다 거부되며 WAS 에 운영자 설정 변경과 재시작 줄이 있다)",
+     "F81-R (같은 포털, 운영자 변경 원인: dbsvr01 에서 운영자가 접수번호 유일 제약을 지워 DB CPU 100%, 풀 고갈 503. F84-R 은 운영자 줄이 DB 가 아니라 두 WAS 에 있고 DB 는 한가해진다)",
+     "F65-R (같은 원본 E2B 2026-06-25: banking transfer 의 일상 롤아웃이 낡은 Oracle 서비스 이름을 다시 넣어 파드가 뜨지 못함. F84-R 은 VM 전통 3계층에서 운영자가 두 WAS 에 차례로 낡은 데이터소스 설정을 다시 내보낸다)",
+     "F65-P (같은 원본: commerce user-service 롤아웃이 회전 전 DB 계정 이름을 다시 넣어 인증 실패)",
+     "F80-H (SMS + NMS 포털에서 운영자가 db01 PostgreSQL 유닛을 멈춤: DB 쪽 운영자 줄과 5432 즉시 거부. F84-R 은 DB 쪽에 변경이 없다)"
+    ]
+   },
+   "scoring": {
+    "granularity": "node",
+    "accept": [
+     "wassvr01",
+     "ad2f807f-49ec-4527-bb88-9325bdeb4a9b",
+     "wassvr02",
+     "ae050ba5-a15b-45d9-a346-f947ffe1a764",
+     "d2063720-6a36-4452-b3d5-64a2d2167207",
+     "c97d51e4-d004-407c-bc55-31b3aaf45c92",
+     "02afb1f2-3e32-4c11-92f6-fca290f01aec",
+     "eb5bf37e-016b-4b28-a3a7-fe2095ed06c7",
+     "0344b886-be77-4767-bd83-8b6e5db2c22d",
+     "aff9dbbf-3b06-4901-a898-1e38af4ae813"
+    ],
+    "partial": [
+     "dbsvr01",
+     "ef2e9ef9-936c-4a8e-afc8-b4e1a19b715d",
+     "0fb375aa-e758-4101-a680-6cfb43b719a1",
+     "websvr01",
+     "dc676773-1fe4-4aae-899f-966f6677d37a"
+    ]
+   },
+   "title_ko": "SMS 전용 민원 포털에서 운영자가 WAS 두 대에 앱 DB 데이터소스 설정의 낡은 판(petition.xml 의 DB 포트 5432 → 5433, 풀 initialSize, minIdle 5 → 0)을 wassvr01 에, 약 2분 뒤 wassvr02 에 다시 내보내고 각각 tomcat10 을 재시작: 앱은 뜨지만 DB 를 쓰는 요청마다 연결이 바로 거부되어, 운영자가 옛 파일을 되돌릴 때까지 포털이 503, 500 으로 실패한다",
+   "description_ko": "SMS 전용 민원 포털은 SMS 에이전트로만 관제되는 VM 3계층 테스트베드다. websvr01(192.168.131.11)의 Apache httpd 가 /petition/ 을 wassvr01, wassvr02(192.168.131.21, .22)의 Tomcat 으로 나누고(고정 세션, 연결이 실패한 구성원만 30초 빼고 응답한 구성원은 무엇을 응답하든 빼지 않는다), Spring 앱은 /etc/tomcat10/Catalina/localhost/petition.xml 의 JNDI 데이터소스(Tomcat JDBC 풀, initialSize 5, minIdle 5, maxActive 40, maxWait 3초, PgJDBC 연결과 로그인 상한 3초)로 dbsvr01(192.168.131.31:5432)의 PostgreSQL 16 에 붙는다. Tomcat 은 autoDeploy 가 꺼져 그 파일을 tomcat10 이 시작할 때만 읽는다. 운영자(sysop)가 그 설정의 낡은 판을 다시 내보낸다: wassvr01 에서 파일을 옆에 백업하고('sudo cp -p'), 두 식의 sed 하나로 옛 값을 제자리에 넣고(DB 주소 192.168.131.31:5432/petition 을 :5433/petition 으로, 풀의 'initialSize=\"5\" minIdle=\"5\"' 를 'initialSize=\"0\" minIdle=\"0\"' 으로), tomcat10 을 재시작한 뒤 'systemctl status tomcat10' 이 active 인 것만 보고, 약 2분 뒤 wassvr02 에서 같은 네 줄을 친다. 낡은 값이 어디서 왔는지는 데이터에 없다. 기동 때 맺을 연결이 없어 앱은 정상으로 뜬다. dbsvr01 의 5433 에는 듣는 쪽이 없어 DB 를 쓰는 요청마다 풀이 새 연결을 맺으려다 바로 거부된다: 읽기 경로는 몇 ms 안에 503 'database unavailable' 과 ERROR 'database access failed: java.net.ConnectException: Connection refused'(원인 'Connection to 192.168.131.31:5433 refused')를, 신청과 담당자 처리는 500 을 내고, websvr01 이 그 응답을 사용자에게 돌려준다. 균형기는 재시작이 연결을 거부한 뒤 30초만 그 WAS 를 뺀다: 두 배포 사이에는 포털 요청 절반쯤, 둘째 배포 뒤에는 거의 모두가 실패한다. DB 는 그대로다: PostgreSQL 은 5432 에서 듣고 다른 접속에 답하며, WAS 연결만 사라진다. 약 10분 뒤 운영자가 wassvr01 에서 백업을 되돌려 재시작하고 이어 wassvr02 도 그렇게 하면 포털이 돌아온다.",
+   "cause_ko": "운영자가 WAS 데이터소스 설정의 낡은 판을 다시 내보내(petition.xml, DB 포트 5432 → 5433, 풀 initialSize, minIdle 5 → 0) wassvr01, 이어 wassvr02 에 배포하고 각각 tomcat10 재시작 → 앱은 연결 없이 뜸 → DB 를 쓰는 요청마다 듣는 쪽 없는 192.168.131.31:5433 에 새 연결을 맺으려다 바로 거부됨 → 읽기 503, 신청과 처리 500, 요청마다 ERROR 줄, websvr01 균형기는 503 을 내는 WAS 를 빼지 않음 → 두 배포 사이에는 요청 절반쯤, 둘째 배포 뒤에는 거의 모든 요청이 운영자가 백업을 되돌려 재시작할 때까지 실패.",
+   "injection_summary_ko": "vm.service 실행기가 wassvr01 부터 action rollout(유닛 tomcat10, 파일 /etc/tomcat10/Catalina/localhost/petition.xml, 조각 둘: 192.168.131.31:5432/petition 을 192.168.131.31:5433/petition 으로, 'initialSize=\"5\" minIdle=\"5\"' 를 'initialSize=\"0\" minIdle=\"0\"' 으로)으로 러너에서 돈다. preflight 는 wassvr01, wassvr02 의 실행기 상시 관리 연결(192.168.133.21, .22)로 운영자 홈, tomcat10 활성, 조각마다 그 조각을 담은 줄이 파일에 꼭 하나인지 본다. run 은 서버마다 차례로(사이 2분) 서버 자기 되돌림 가드(백업이 남아 있으면 되돌리고 재시작)를 먼저 건 뒤, 러너가 운영자 단말 주소에서 운영자 ssh 세션을 열어 'sudo cp -p <파일> <파일>.bak', 'sudo sed -i -e s|192.168.131.31:5432/petition|192.168.131.31:5433/petition| -e s|initialSize=\"5\" minIdle=\"5\"|initialSize=\"0\" minIdle=\"0\"| <파일>', 'sudo systemctl restart tomcat10', 'sudo systemctl status tomcat10 --no-pager | head -n 15' 를 친다. 고친 사본은 어디에도 쓰지 않고 비밀번호 줄은 건드리지도 출력하지도 않는다. 10분 둔다. cleanup 은 서버마다 차례로(사이 45초) 운영자가 'sudo cp <파일>.bak <파일>', 재시작, 'sudo rm -f <파일>.bak' 을 치고, 운영자 세션이 못 하면 root 가 같은 일을 한 뒤 가드를 푼다.",
+   "user_impact_ko": "첫 재시작부터 두 WAS 를 되돌릴 때까지(약 13분) 포털이 실패한다: 처음 2분은 균형기가 재시작한 wassvr01 을 다시 넣은 뒤 그리로 가는 요청 절반쯤이 503, 500 이고, 둘째 재시작 뒤에는 거의 모든 요청이 그렇다. 민원인은 로그인, 신청, 접수번호 조회, 내 민원 목록, 공개 민원 검색을 못 하고, 담당자는 함을 열거나 처리하지 못하며, 통계 화면도 실패한다. 정적 첫 화면은 뜬다. 쓰인 것이 없어 커밋된 것을 잃지 않으며 신청은 거절되어 사용자가 다시 한다. 평균 초당 약 28건(하루 중 5~30)이 장애 내내 실패한다.",
+   "distinguishing_evidence_ko": "바꿈이 두 WAS 에서 쳐지고 거기 남는다: wassvr01 auth.log 감시에 운영자의 sudo 줄 'COMMAND=/usr/bin/cp -p .../petition.xml .../petition.xml.bak', 'COMMAND=/usr/bin/sed -i -e s|192.168.131.31:5432/petition|192.168.131.31:5433/petition| -e s|initialSize=\"5\" minIdle=\"5\"|initialSize=\"0\" minIdle=\"0\"| .../petition.xml', 'COMMAND=/usr/bin/systemctl restart tomcat10' 과 상태 확인 줄(WARN)이 들어오고 wassvr02 감시에 같은 줄이 약 2분 뒤 들어온다(녹화 앞 구간의 WAS sudo 줄은 systemctl status tomcat10 과 journalctl -u tomcat10). 각 WAS 의 java 가 자기 줄 직후 새 pid 로 뜨고, 그 뒤 그 WAS 앱 로그 감시에 요청마다 'database access failed: java.net.ConnectException: Connection refused' 와 'Connection to 192.168.131.31:5433 refused'(DB 서버 주소에 그 서버가 듣지 않는 포트)가 들어오며, Tomcat 과 websvr01 접근 로그 감시가 503, 500 으로 바뀐다. 실패는 두 WAS 에서 함께가 아니라 각자의 재시작부터 약 2분 사이를 두고 시작한다. dbsvr01 은 그대로다: postgres pid, listen 수 7, 조용한 PostgreSQL 로그 감시, ICMP 와 SMS 보고, 바꿈 sudo 줄 없음. 거기서 바뀌는 것은 연결 표본의 192.168.131.21, .22 출발 5432 연결이 차례로 사라지는 것뿐이다.",
+   "injected_fault": {
+    "profile": "vm.service",
+    "companions": [],
+    "levels": [
+     {
+      "id": "approved-fixed-f84-r",
+      "parameters": {
+       "host": "192.168.133.21",
+       "node": "wassvr01",
+       "unit": "tomcat10",
+       "action": "rollout",
+       "file": "/etc/tomcat10/Catalina/localhost/petition.xml",
+       "match": "192.168.131.31:5432/petition;initialSize=\"5\" minIdle=\"5\"",
+       "replace": "192.168.131.31:5433/petition;initialSize=\"0\" minIdle=\"0\"",
+       "release": "-",
+       "release_sha256": "-"
+      }
+     }
+    ]
+   },
+   "story_ko": {
+    "overview": "운영자가 WAS 두 대(Tomcat, wassvr01, 192.168.131.21, wassvr02, 192.168.131.22)에 앱 DB 접속 설정의 낡은 판을 차례로 다시 내보내자, 두 WAS 의 앱이 DB 서버(PostgreSQL, dbsvr01, 192.168.131.31)의 엉뚱한 포트로 붙으려다 거부되어 민원 포털의 거의 모든 요청이 실패한다.",
+    "injected_fault": "운영자가 두 WAS 의 petition.xml 에서 DB 포트를 5432 에서 5433 으로, 풀 시작 값을 5 에서 0 으로 바꾸고 2분 사이를 두고 차례로 tomcat10 을 재시작하며, 약 10분 뒤 백업을 되돌린다.",
+    "propagation": [
+     {
+      "stage": "첫 서버",
+      "text": "wassvr01 auth.log 에 운영자의 cp, sed, restart 줄이 남고, 다시 뜬 앱이 요청마다 5433 연결 거부 ERROR 와 503 을 낸다. 웹 서버(Apache, websvr01, 192.168.131.11)는 요청 절반쯤(그 WAS 로 간 몫)의 503, 500 을 그대로 돌려준다."
+     },
+     {
+      "stage": "전면 장애",
+      "text": "약 2분 뒤 wassvr02 에서 같은 줄과 같은 오류가 나와 거의 모든 요청이 503, 500 이 된다. dbsvr01 은 평시 그대로이고 연결 표본에서 WAS 출발 연결만 사라진다."
+     },
+     {
+      "stage": "회복",
+      "text": "운영자가 서버마다 백업을 되돌려 재시작하면 앱이 DB 에 다시 붙고 포털이 돌아온다."
+     }
+    ],
+    "root_cause": "근본 원인은 두 WAS 에 다시 내보낸 낡은 DB 접속 설정(petition.xml 의 포트 5433)이다. DB 서버는 멀쩡했고, 앱과 웹 서버는 오류를 드러낸 피해자다.",
+    "design_notes": [
+     "주입: vm.service 에 새 동작 rollout 과 첫 계약. 실행기 opsjob 이 서버마다 가드를 먼저 건 뒤 러너가 운영자 단말 주소에서 운영자 sysop 세션을 열어 cp -p 백업, 두 식의 sed -i, systemctl restart, systemctl status 를 친다. wassvr01 다음 2분 뒤 wassvr02, cleanup 은 같은 차례로 백업 되돌리기와 재시작(사이 45초)",
+     "실패 꼴: 낡은 판은 풀이 기동 때 연결을 맺지 않아(initialSize, minIdle 0) 앱이 뜨고, 요청마다 새 연결이 바로 거부되어 503(신청과 처리 500)과 ERROR 를 낸다(104 docker 에 Tomcat 10.1.16 과 이 앱 WAR 로 재현)",
+     "판정: 상주 부하의 접수번호 조회(로그인 없는 공개 경로) 비정상 비율로 본다. 연결 거부라 기다림 없이 실패해 부하기 시간 제한 10초에 닿지 않는다(앱 3초 상한과 무관)",
+     "관측 근거: 두 WAS auth.log 감시의 운영자 줄과 시각 차, java 새 pid, 앱 로그의 5433 연결 거부 ERROR, Tomcat 과 websvr01 접근 로그의 503, 500, dbsvr01 평시 그대로와 WAS 출발 연결 사라짐. 녹화 전이라 모두 설계 예상이다",
+     "원본 사례: E2B 2026-06-25(운영에서만 바꾼 DB 자격 증명과 인프라 코드가 어긋난 채 일상 갱신이 낡은 설정을 다시 적용해 낡은 연결 문자열을 내보냄, API 인스턴스 모두가 DB 에 못 붙어 29분 전면 중단, 되돌려 복구)",
+     "대조: F80-P 는 같은 포털에서 PostgreSQL 이 OOM 으로 죽는다. F81-R 은 운영자 변경이 DB 에 있다. F65-R, F65-P 는 같은 원본의 쿠버네티스 재구성이다"
+    ]
+   }
   }
  }
 }

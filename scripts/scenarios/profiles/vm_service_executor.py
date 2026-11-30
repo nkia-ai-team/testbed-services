@@ -211,7 +211,180 @@ if [[ "$action" == restart ]]; then
   esac
   exit 0
 fi
+# rollout (added 2026-11-30, below the other actions so their lines stay where they were): the same pieces of
+# an allow-listed file (match and replace hold one to four pieces, ';' between them, each piece on exactly one line)
+# replaced in place on this VM, the unit restarted, the unit's status read. The
+# runner side goes over every VM of the role in turn (ROLLOUT_DISPATCH). No edited copy is written anywhere: the file
+# may hold a secret (the WAS data source holds the database password), so it is changed where it is, by sed -i, and
+# its backup stays next to it with the same owner and mode (cp -p). VM_FILE_ROOT exists for the tests only (each
+# sandbox VM keeps its own copy of the file); on a VM it is unset.
+if [[ "$action" == rollout ]]; then
+  file="${VM_FILE_ROOT:-}$file"
+  IFS=';' read -r -a old_pieces <<<"$match"
+  IFS=';' read -r -a new_pieces <<<"$replace"
+  state() { if [[ -e "$file.bak" ]]; then echo ours; else echo default; fi; }
+  check() {
+    [[ -n "$op_home" && -d "$op_home" ]] || { echo "no home for $operator" >&2; exit 1; }
+    svc_active || { echo "$svc is not active" >&2; exit 1; }
+    [[ -f "$file" && ! -L "$file" ]] || { echo "no $file" >&2; exit 1; }
+    # Exactly one line holds each piece, read as text and as the operator's sed reads it (a regular expression).
+    local piece
+    [[ ${#old_pieces[@]} -ge 1 && ${#old_pieces[@]} -eq ${#new_pieces[@]} ]] || { echo "pieces do not pair" >&2; exit 1; }
+    for piece in "${old_pieces[@]}"; do
+      [[ "$(grep -cF -- "$piece" "$file")" == 1 && "$(grep -c -- "$piece" "$file")" == 1 ]] \
+        || { echo "a piece to change is not on exactly one line of $file" >&2; exit 1; }
+    done
+  }
+  prepare() { :; }
+  undo_body() { printf 'if [[ -e %q ]]; then cp %q %q && %q restart %q && rm -f %q; fi\n' "$file.bak" "$file.bak" "$file" "$ctl" "$svc" "$file.bak"; }
+  op_apply_script() {
+    op_line sudo cp -p "$file" "$file.bak"
+    local k exprs=()
+    for k in "${!old_pieces[@]}"; do exprs+=(-e "s|${old_pieces[$k]}|${new_pieces[$k]}|"); done
+    op_line sudo sed -i "${exprs[@]}" "$file"
+    op_line sudo systemctl restart "$svc"
+    # What the operator looks at before going on to the next server: the unit is active (the application in it is
+    # not checked; that is the change's blind spot, as in the original).
+    printf 'sudo systemctl status %q --no-pager | head -n 15 || true\n' "$svc"
+  }
+  op_remove_script() {
+    op_line sudo cp "$file.bak" "$file"
+    op_line sudo systemctl restart "$svc"
+    op_line sudo rm -f "$file.bak"
+  }
+  remove() { if [[ -e "$file.bak" ]]; then cp "$file.bak" "$file" && "$ctl" restart "$svc" && rm -f "$file.bak"; fi; }
+fi
 '''
+
+# ---------------------------------------------------------------- rollout (F84-R)
+#
+# rollout: one operator change made on every VM of a role, one VM after another (a deployment to both WAS). The contract
+# names the first VM (host, node); the others are the testbed's other VMs of the same role, in inventory order (S:
+# wassvr01, then wassvr02). On each VM in turn the runner arms the guard over the executor's connection, opens an
+# operator session and types: `sudo cp -p <file> <file>.bak`, `sudo sed -i -e 's|<piece>|<new piece>|' ... <file>`,
+# `sudo systemctl restart <unit>`, `sudo systemctl status <unit> --no-pager | head -n 15 || true`. Between two VMs it
+# waits ROLLOUT_PAUSE_SECONDS: the operator watches the first server for a while (the balancer takes a restarted WAS
+# back after its retry of 30 seconds, templates/web/petition-site.conf via render.py balancer_members), then goes on.
+# A run that fails on any VM undoes every VM (root, the guard's undo). Cleanup restores the VMs in the same order, each
+# one the operator's `sudo cp <file>.bak <file>`, restart and `rm -f <file>.bak` (root when the session cannot), with
+# RESTORE_PAUSE_SECONDS between two restarts so the first WAS is back in the balancer before the second goes down.
+# match and replace hold one to four pieces with ';' between them, paired in order (one sed expression each). The pieces
+# are short plain text (PIECE): no single quote, backslash, ';' or regular expression character but the dot.
+#
+# F84-R (E2B 2026-06-25 rebuilt on the SMS-only portal): the operator deploys an outdated version of the WAS data source
+# setting to both WAS: the database address in petition.xml goes from 192.168.131.31:5432 to :5433, where nothing
+# listens, and the pool goes back to its old lazy start (initialSize and minIdle 0, no connection opened at start).
+# The application starts, and every request that needs the database has its new connection refused at once: 503
+# 'database unavailable' (500 for submission and processing) with an ERROR line; after the second WAS no healthy WAS is
+# left.
+ROLLOUT_PAUSE_SECONDS = 120
+RESTORE_PAUSE_SECONDS = 45
+# One piece: letters, digits, the dot (the only regular expression character), : / _ = - double quote and space.
+PIECE = re.compile(r'^[A-Za-z0-9.:/_=" -]{3,120}$')
+
+CONTRACTS["F84-R"] = {
+    "host": "192.168.133.21", "node": "wassvr01", "unit": "tomcat10", "action": "rollout",
+    "file": "/etc/tomcat10/Catalina/localhost/petition.xml",
+    "match": '192.168.131.31:5432/petition;initialSize="5" minIdle="5"',
+    "replace": '192.168.131.31:5433/petition;initialSize="0" minIdle="0"',
+    "release": "-", "release_sha256": "-",
+}
+
+
+def rollout_targets(p: dict[str, Any]) -> list[tuple[str, str]]:
+    """(management address, VM name) of every VM the rollout goes to: the contract's VM first, then the testbed's other
+    VMs of the same role in inventory order."""
+    tb = vm.testbed_of(p)
+    node = p["node"]
+    role = tb.vms[node]["role"]
+    names = [node] + [name for name, row in tb.vms.items() if row["role"] == role and name != node]
+    return [(tb.vms[name]["mgmt"], name) for name in names]
+
+
+_check_one_vm = check_parameters
+
+
+def check_parameters(p: dict[str, Any]) -> list[str]:  # noqa: F811 - rollout first, the other actions as before
+    if not isinstance(p, dict) or p.get("action") != "rollout":
+        return _check_one_vm(p)
+    vm.exact_keys(p, KEYS, PROFILE_ID)
+    node = vm.vm_named(p, ("web", "was", "db"))
+    tb = vm.testbed_of(p)
+    role = tb.vms[node]["role"]
+    unit = p["unit"]
+    if unit not in UNITS[role]:
+        raise ExecutorError(f"unit must be one of {sorted(UNITS[role])} on a {role} VM")
+    if len(rollout_targets(p)) < 2:
+        raise ExecutorError("rollout goes to two or more VMs of one role; one VM takes action config")
+    f = p["file"]
+    if not isinstance(f, str) or ".." in f or not any(f == pre or (pre.endswith("/") and f.startswith(pre)) for pre in UNITS[role][unit]):
+        raise ExecutorError("file is not an allow-listed configuration file of the unit")
+    pieces = {}
+    for key in ("match", "replace"):
+        if not isinstance(p[key], str):
+            raise ExecutorError(f"{key} must be text")
+        pieces[key] = p[key].split(";")
+        if not 1 <= len(pieces[key]) <= 4 or not all(PIECE.fullmatch(piece) for piece in pieces[key]):
+            raise ExecutorError(f"{key} must be one to four short pieces of plain text (letters, digits, . : / _ = - \" "
+                                "and space), ';' between them")
+    if len(pieces["match"]) != len(pieces["replace"]):
+        raise ExecutorError("match and replace must have the same number of pieces")
+    if any(word in p["replace"] for word in protected_text(tb)):
+        raise ExecutorError("replace names a monitoring or management address or port")
+    if (any(a == b for a, b in zip(pieces["match"], pieces["replace"])) or len(set(pieces["match"])) != len(pieces["match"])
+            or p["release"] != "-" or p["release_sha256"] != "-"):
+        raise ExecutorError("rollout changes each piece to a different piece and names no release")
+    return [unit, "rollout", f, p["match"], p["replace"], "-", "-"]
+
+
+# The runner side of rollout: the operator path of OPERATOR_DISPATCH, once per VM, in order.
+ROLLOUT_DISPATCH = br'''targets=(@TARGETS@)
+at() { host="${targets[$1]%% *}"; node="${targets[$1]#* }"; }
+# Root takes the change back on the VMs 0..$1 (the ones this run went to), as cleanup does when the operator cannot.
+undo_through() { local j; for (( j = 0; j <= $1; j++ )); do at "$j"; node_call cleanup || true; done; }
+case "$action" in
+  preflight) for k in "${!targets[@]}"; do at "$k"; node_call check; done ;;
+  run) for k in "${!targets[@]}"; do at "$k"; need_master; done
+    for k in "${!targets[@]}"; do
+      at "$k"
+      if (( k > 0 )); then sleep "${VM_ROLLOUT_PAUSE:-@PAUSE@}"; fi
+      # A refused check arms nothing on this VM (a change already held, the unit down): only the VMs before it go back.
+      if ! script=$(node_call arm); then
+        echo "the change cannot start on $node; undoing the servers before it" >&2
+        if (( k > 0 )); then undo_through $(( k - 1 )); fi
+        exit 1
+      fi
+      if ! printf '%s\n' "$script" | op_session || ! { s=$(node_call state) && [[ "$s" == ours ]]; }; then
+        echo "the operator session on $node failed or the change did not land; undoing every server so far" >&2
+        undo_through "$k"
+        exit 1
+      fi
+    done ;;
+  cleanup) rc=0; restarted=0
+    for k in "${!targets[@]}"; do
+      at "$k"
+      if ! script=$(node_call hold); then rc=1; script=""; fi
+      if [[ -n "$script" ]]; then
+        if (( restarted )); then sleep "${VM_RESTORE_PAUSE:-@RESTORE@}"; fi
+        restarted=1
+        if ! printf '%s\n' "$script" | op_session; then
+          echo "the operator session on $node failed; the executor takes the change back" >&2
+        fi
+      fi
+      node_call finish || rc=1
+    done
+    exit "$rc" ;;
+  recovery) for k in "${!targets[@]}"; do at "$k"; s=$(node_call state); [[ "$s" == default ]] || exit 1; done ;;
+  *) exit 2 ;;
+esac
+'''
+
+
+def rollout_dispatch(p: dict[str, Any]) -> bytes:
+    targets = " ".join(vm.quoted([f"{host} {name}"]) for host, name in rollout_targets(p))
+    return (ROLLOUT_DISPATCH.replace(b"@TARGETS@", targets.encode())
+            .replace(b"@PAUSE@", str(ROLLOUT_PAUSE_SECONDS).encode())
+            .replace(b"@RESTORE@", str(RESTORE_PAUSE_SECONDS).encode()))
 
 
 def build_invocation(plan: dict[str, Any], action: str) -> tuple[list[str], bytes]:
@@ -220,6 +393,8 @@ def build_invocation(plan: dict[str, Any], action: str) -> tuple[list[str], byte
     validate(plan["scenario"]["id"], p, {})
     args = check_parameters(p)
     vm.check_vm_location(instance, p)
+    if p["action"] == "rollout":
+        return vm.vm_invocation(plan, action, p, NODE_BODY, args, rollout_dispatch(p))
     # A restart leaves nothing changed, so there is no state to read back after the operator's session.
     landed = b"true" if p["action"] == "restart" else vm.LANDED
     return vm.vm_invocation(plan, action, p, NODE_BODY, args, vm.operator_dispatch(landed))

@@ -277,7 +277,8 @@ class StageTests(unittest.TestCase):
         # 2026-11-27: 8 → 9. F82-R(민원 포털 라우터 WAS 쪽 포트에 운영자가 속도 제한을 너무 낮게 걸어 큐 넘침) 후보 추가.
         # 2026-11-28: 9 → 10. F83-R(민원 포털 DB 서버에서 작업이 메모리를 거의 다 써 서버 먹통, 하이퍼바이저 리셋) 후보 추가.
         # 2026-11-30: 10 → 11. F80-H(민원 포털 DB 서버에서 운영자가 점검 중 PostgreSQL 서비스를 멈춤) 후보 추가.
-        self.assertEqual(stages.count("candidate"), 11)
+        # 2026-11-30: 11 → 12. F84-R(SMS 전용 민원 포털 운영자가 WAS 두 대에 낡은 DB 데이터소스 설정을 다시 내보내 포털 503, 500) 후보 추가.
+        self.assertEqual(stages.count("candidate"), 12)
 
 
 class RecordingQueueTests(unittest.TestCase):

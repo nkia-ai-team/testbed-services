@@ -1891,6 +1891,18 @@
       "load_mode": "fixed",
       "injection_location": "civil-petition db01",
       "prerequisite": ""
+    },
+    {
+      "id": "F84-R",
+      "slug": "f84-r-petition-was-db-port-config-rollout",
+      "profiles": [
+        "vm.service"
+      ],
+      "readiness": "ready",
+      "stage": "candidate",
+      "load_mode": "fixed",
+      "injection_location": "civil-petition-sms wassvr01",
+      "prerequisite": ""
     }
   ]
 }

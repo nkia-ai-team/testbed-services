@@ -7,7 +7,9 @@ state as files and log every call:
 
 - ssh: `-O check` answers from the file ``master-<host>`` (present = the runner's master is up); any
   other call runs the remote command locally (sudo -n dropped) and logs the destination. A file
-  ``down-<host>`` makes every call fail like an unreachable host.
+  ``down-<host>`` makes every call fail like an unreachable host. A file ``env-<host>`` (shell assignments) is read
+  before the remote command, so a test can keep two VMs apart (their units, guard and files); ``operator-down-<host>``
+  refuses the operator's login on that VM only.
 - ssh as the operator (sysop): a login on a real pty (PTY_REMOTE, `pty.fork`), the remote command run by
   `bash -c` as sshd runs it with the login shell, and whatever came on ssh's stdin typed into that pty. The
   operator's sudo reads the terminal (as sudo with use_pty relays it), so lines typed ahead are eaten exactly
@@ -44,6 +46,8 @@ while (( $# )); do
   esac
 done
 host="${dest#*@}"
+# A file env-<host> gives that VM its own state (units, guard, files) where a test needs two VMs apart (vm.service rollout).
+if [[ -e "$d/env-$host" ]]; then set -a; . "$d/env-$host"; set +a; fi
 if [[ -e "$d/down-$host" ]]; then echo "ssh: connect to host $host port 22: No route to host" >&2; exit 255; fi
 if [[ "$check" == yes ]]; then
   printf 'check %s\n' "$dest" >>"$d/ssh-log"
@@ -62,7 +66,7 @@ if [[ "${dest%@*}" == sysop ]]; then
   done
   printf 'login %s bind=%s tty=%s opts=%s stdin=%s lock=%s\n' "$dest" "$bind" "$tty" "${opts[*]}" \
     "$([[ $nostdin == yes ]] && echo null || echo open)" "$lock" >>"$d/ssh-log"
-  [[ -e "$d/operator-down" ]] && { echo "ssh: connect to host $host port 22: Connection refused" >&2; exit 255; }
+  [[ -e "$d/operator-down" || -e "$d/operator-down-$host" ]] && { echo "ssh: connect to host $host port 22: Connection refused" >&2; exit 255; }
   # A hung session: this process itself (standing for ssh) waits; its pid is noted for the test.
   if [[ -e "$d/operator-hang" ]]; then echo $$ >"$d/operator-hang.pid"; exec sleep 300; fi
   export FAKE_SUDO_USER=sysop FAKE_TTY=pts/0 FAKE_SUDO_READS_TTY=1 PATH="$d/op-bin:$PATH" HOME="$OPS_HOME"
@@ -129,7 +133,7 @@ echo $! >"$d/$unit.pid"
 '''
 
 UNIT_CTL = r'''#!/usr/bin/env bash
-d="$VM_SANDBOX/units"; mkdir -p "$d"
+d="${FAKE_UNITS_DIR:-$VM_SANDBOX/units}"; mkdir -p "$d"
 q=no; args=()
 for a in "$@"; do if [[ "$a" == --quiet ]]; then q=yes; else args+=("$a"); fi; done
 # The unit is the last word (start --no-block <unit>, kill -s SIGKILL <unit>, reset-failed <unit>).
