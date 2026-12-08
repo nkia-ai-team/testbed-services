@@ -76,6 +76,16 @@ CONTRACTS: dict[str, dict[str, Any]] = {
         "role": "petition_app",
         "min_sessions": 2,
     },
+    "F90-R": {
+        "host": "192.168.133.31",
+        "node": "dbsvr01",
+        "mode": "column-rename",
+        "table": "petition",
+        "column": "category",
+        "new_name": "petition_type",
+        "probe_index": "petition_receipt_no_key",
+        "min_reads_per_min": 60,
+    },
 }
 KEYS = {"host", "node", "unit", "description", "app_name", "table", "lock_mode", "runtime_seconds"}
 DROP_INDEX_KEYS = {"host", "node", "mode", "table", "index", "load_pct"}
@@ -83,7 +93,8 @@ EXPORT_KEYS = {"host", "node", "mode", "unit", "description", "app_name", "table
                "probe_table", "min_writes_per_min", "runtime_seconds"}
 SEQUENCE_KEYS = {"host", "node", "mode", "table", "column", "rewind_rows", "min_writes_per_min"}
 ROLE_KEYS = {"host", "node", "mode", "role", "min_sessions"}
-MODES = ("drop-index", "export", "sequence-rewind", "login-disable")
+COLUMN_KEYS = {"host", "node", "mode", "table", "column", "new_name", "probe_index", "min_reads_per_min"}
+MODES = ("drop-index", "export", "sequence-rewind", "login-disable", "column-rename")
 
 
 def check_drop_index(p: dict[str, Any]) -> list[str]:
@@ -177,6 +188,37 @@ def check_login_disable(p: dict[str, Any]) -> list[str]:
     return [p["role"], str(sessions)]
 
 
+# Mode column-rename (added for F90-R, the modes above stay as they were): an operator applies the next release's schema
+# step before the release, through the operator path. The operator logs in to the database VM and, with
+# `sudo -u postgres psql`, runs ALTER TABLE <table> RENAME COLUMN <column> TO <new_name> while the running WAR still names
+# <column> (vmdb_executor_common COLUMN_BODY). Preflight refuses unless the portal reads the table through the probe index
+# (the path whose statements name the column) at the contract's rate now and no transaction has been open for long. The
+# guard is armed first and renames the column back; cleanup has the operator do it, and the executor does what is left.
+#
+# F90-R (Onfido 2024-10-18 rebuilt on the SMS testbed): the next release of the portal renames petition.category to
+# petition_type, and its schema step runs before its WAR. The receipt lookup (30 % of the journeys, no login) and the
+# submission (8 %) name category, so both answer 503 within milliseconds ('column p.category does not exist', 'column
+# "category" of relation "petition" does not exist'); every other path runs as before.
+def check_column_rename(p: dict[str, Any]) -> list[str]:
+    vm.exact_keys(p, COLUMN_KEYS, PROFILE_ID)
+    node = vm.vm_named(p, ("db",))
+    if node != vm.testbed_of(p).role_vm("db"):
+        raise ExecutorError("vmdb executors run on the testbed's database VM")
+    table = p["table"]
+    if table not in db.RENAME_COLUMNS:
+        raise ExecutorError(f"table must be one of {tuple(db.RENAME_COLUMNS)}")
+    if p["column"] not in db.RENAME_COLUMNS[table]:
+        raise ExecutorError(f"column must be one of {db.RENAME_COLUMNS[table]} of {table}")
+    new = db.column_name(p["new_name"], "new_name")
+    if new == p["column"]:
+        raise ExecutorError("new_name must differ from column")
+    if p["probe_index"] not in db.RENAME_INDEXES[table]:
+        raise ExecutorError(f"probe_index must be one of {db.RENAME_INDEXES[table]}")
+    reads = vm.integer(p["min_reads_per_min"], "min_reads_per_min", 10, 3000)
+    return [table, p["column"], new, p["probe_index"], str(reads), str(db.COLUMN_PROBE_SECONDS),
+            str(db.LONG_XACT_SECONDS)]
+
+
 def check_parameters(p: dict[str, Any]) -> list[str]:
     if isinstance(p, dict) and "mode" in p:
         if p["mode"] not in MODES:
@@ -187,6 +229,8 @@ def check_parameters(p: dict[str, Any]) -> list[str]:
             return check_sequence_rewind(p)
         if p["mode"] == "login-disable":
             return check_login_disable(p)
+        if p["mode"] == "column-rename":
+            return check_column_rename(p)
         return check_drop_index(p)
     vm.exact_keys(p, KEYS, PROFILE_ID)
     head = db.common_args(p)
@@ -218,6 +262,8 @@ def build_invocation(plan: dict[str, Any], action: str) -> tuple[list[str], byte
         return vm.vm_invocation(plan, action, p, db.SEQUENCE_BODY, args, vm.operator_dispatch())
     if p.get("mode") == "login-disable":
         return vm.vm_invocation(plan, action, p, db.ROLE_BODY, args, vm.operator_dispatch())
+    if p.get("mode") == "column-rename":
+        return vm.vm_invocation(plan, action, p, db.COLUMN_BODY, args, vm.operator_dispatch())
     return vm.vm_invocation(plan, action, p, db.NODE_BODY, args)
 
 

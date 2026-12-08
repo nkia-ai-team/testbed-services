@@ -1976,6 +1976,18 @@
       "load_mode": "fixed",
       "injection_location": "civil-petition db01",
       "prerequisite": ""
+    },
+    {
+      "id": "F90-R",
+      "slug": "f90-r-petition-sms-category-column-renamed-ahead-of-release",
+      "profiles": [
+        "vmdb.lock"
+      ],
+      "readiness": "ready",
+      "stage": "candidate",
+      "load_mode": "fixed",
+      "injection_location": "civil-petition-sms dbsvr01",
+      "prerequisite": ""
     }
   ]
 }

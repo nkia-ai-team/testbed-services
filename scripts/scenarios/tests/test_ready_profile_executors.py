@@ -4532,6 +4532,8 @@ else:
             "F88-R",
             # 2026-12-08: 민원 포털(civil-petition) DB 서버 db01 에서 운영자가 DB 자격 증명 회전의 옛 계정 퇴역 단계를 포털이 옮기기 전에 실행(sudo -u postgres psql, ALTER ROLE petition_app NOLOGIN 과 그 계정 세션 pg_terminate_backend)해 두 WAS 풀이 다시 여는 연결마다 'not permitted to log in' 으로 거절되어 포털 거의 모든 요청 503, 500(Harness 2026-01-08 재구성, vmdb.lock 새 모드 login-disable 과 첫 계약). 새 후보, 설계 강도 1단 고정 evaluation.
             "F89-R",
+            # 2026-12-08: SMS 전용 민원 포털(civil-petition-sms) DB 서버 dbsvr01 에서 운영자가 다음 릴리스의 스키마 단계를 WAR 보다 먼저 적용(sudo -u postgres psql, ALTER TABLE petition RENAME COLUMN category TO petition_type)해 지금 도는 WAR 의 접수번호 조회와 민원 신청이 없는 열로 503(Onfido 2024-10-18 재구성, vmdb.lock 새 모드 column-rename 과 첫 계약). 새 후보, 설계 강도 1단 고정 evaluation.
+            "F90-R",
         }
         catalog = json.loads((ROOT / "catalog.json").read_text())
         actual = {row["id"] for row in catalog["scenarios"] if compiler.compile_plan(row["slug"])["live_allowed"]}
@@ -9466,6 +9468,169 @@ class SmsVmExecutorTests(unittest.TestCase):
         self.assertIn(b"op_session", stdin)
         self.assertIn(b"pg_get_serial_sequence", stdin)
         self.assertNotIn(b"F88", stdin)
+
+    def test_s_column_rename_goes_the_operator_way_and_is_renamed_back(self) -> None:
+        """vmdb.lock mode column-rename (F90-R): preflight refuses while the portal reads the table too little through the
+        probe index, while a long transaction is open, or when the table does not carry the old column alone; the operator
+        logs in and renames the column with sudo -u postgres psql (the auth.log COMMAND line is the cause trace); cleanup
+        has the operator rename it back, root renames what is left, and the guard renames it when cleanup never comes."""
+        lock = self.module("vmdb.lock")
+        params = json.loads(json.dumps(lock.CONTRACTS["F90-R"]))
+        env = {**self.env, "COLUMN_PROBE_SECONDS": "1"}
+        call = lambda action: vm_sandbox.runner_call(lock, "vmdb.lock", params, action, env)  # noqa: E731
+        cols = lambda: (self.tmp / "col-state").read_text().strip() if (self.tmp / "col-state").exists() else "1|0"  # noqa: E731
+        logins = lambda: [l for l in vm_sandbox.logged(self.tmp, "ssh-log") if l.startswith("login ")]  # noqa: E731
+        vm_sandbox.master(self.tmp, "192.168.133.31")
+        # A quiet hour: the lookups barely read through the index. Refused before anything changes.
+        env["FAKE_IDX_STEP"] = "0"
+        rc, _, err = call("preflight")
+        self.assertEqual(rc, 1)
+        self.assertIn("too little now; try at a busier hour", err)
+        env["FAKE_IDX_STEP"] = "50"
+        # A long transaction (the night's archive move): the rename would queue behind it. Refused.
+        env["FAKE_LONG_XACTS"] = "1"
+        rc, _, err = call("preflight")
+        self.assertEqual(rc, 1)
+        self.assertIn("1 sessions hold a transaction open longer than 30 s", err)
+        del env["FAKE_LONG_XACTS"]
+        # Both names there (or neither): not the installed table. Refused.
+        (self.tmp / "col-state").write_text("1|1\n")
+        rc, _, err = call("preflight")
+        self.assertEqual(rc, 1)
+        self.assertIn("petition does not have category alone (old|new: 1|1)", err)
+        (self.tmp / "col-state").unlink()
+        rc, _, err = call("preflight")
+        self.assertEqual(rc, 0, err)
+        self.assertRegex(err, r"reads of petition through petition_receipt_no_key 50 in \d+ ms, \d+/min \(needs 60/min\)")
+        self.assertFalse(logins())
+        # Run needs the control connection.
+        vm_sandbox.master(self.tmp, "192.168.133.31")
+        rc, _, err = call("run")
+        self.assertEqual(rc, 0, err)
+        self.assertTrue(logins()[0].startswith("login sysop@192.168.133.31 bind=192.168.122.21 tty=yes "), logins()[0])
+        self.assertEqual(cols(), "0|1")
+        self.assertEqual(vm_sandbox.logged(self.tmp, "sudo-syslog")[-1],
+                         f"sysop : TTY=pts/0 ; PWD={self.tmp / 'home'} ; USER=postgres ; COMMAND=psql -X -d petition -c "
+                         "ALTER TABLE petition RENAME COLUMN category TO petition_type")
+        # The guard is armed before the change; it renames back only while the new name stands and never names the operator.
+        undo = Path(self.env["OPSJOB_STATE_ROOT"]) / "col-petition-category.undo"
+        self.assertIn("RENAME\\ COLUMN\\ petition_type\\ TO\\ category", undo.read_text())
+        self.assertNotIn("sysop", undo.read_text())
+        self.assertEqual(call("recovery")[0], 1)
+        rc, _, err = call("preflight")  # the change is there: refused
+        self.assertEqual(rc, 1)
+        self.assertIn("the change is ours", err)
+        self.assertEqual(call("run")[0], 1)  # idempotent: renamed already, the run refuses
+        self.assertEqual(len(logins()), 1)
+        rc, _, err = call("cleanup")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(vm_sandbox.logged(self.tmp, "sudo-syslog")[-1],
+                         f"sysop : TTY=pts/0 ; PWD={self.tmp / 'home'} ; USER=postgres ; COMMAND=psql -X -d petition -c "
+                         "ALTER TABLE petition RENAME COLUMN petition_type TO category")
+        self.assertEqual(cols(), "1|0")
+        self.assertEqual(call("recovery")[0], 0)
+        self.assertEqual(call("cleanup")[0], 0)  # nothing left: no operator login
+        self.assertEqual(len(logins()), 2)
+        # Cleanup without the operator: root renames it back.
+        self.assertEqual(call("run")[0], 0)
+        (self.tmp / "operator-down").touch()
+        rc, _, err = call("cleanup")
+        self.assertEqual(rc, 0, err)
+        self.assertIn("the executor takes the change back", err)
+        self.assertEqual(cols(), "1|0")
+        self.assertEqual(call("recovery")[0], 0)
+        (self.tmp / "operator-down").unlink()
+        # Self-recovery: renamed, the connection lost, the guard (root) renames it back.
+        self.assertEqual(call("run")[0], 0)
+        self.assertEqual(node_guard_fakes.fire(self.env, "col-petition-category", extra_env=env).returncode, 0)
+        self.assertEqual(cols(), "1|0")
+        self.assertEqual(call("recovery")[0], 0)
+        self.assertEqual(call("cleanup")[0], 0)
+
+    def test_s_column_rename_is_taken_back_from_the_catalog_not_the_files(self) -> None:
+        """vmdb.lock mode column-rename (F90-R), the cases the plain run and cleanup do not show: (1) a reboot of dbsvr01
+        during the run wipes the guard's files, yet the column keeps its new name (the catalog keeps it), so cleanup renames
+        it back and the run recovers; (2) the guard firing after the operator already renamed it back issues no ALTER;
+        (3) guard files left over from an earlier run with the installed name do not stop preflight from measuring, and the
+        next run arms anew; (4) a catalog psql cannot read keeps the guard armed: cleanup fails and recovery waits."""
+        lock = self.module("vmdb.lock")
+        params = json.loads(json.dumps(lock.CONTRACTS["F90-R"]))
+        env = {**self.env, "COLUMN_PROBE_SECONDS": "1", "FAKE_IDX_STEP": "50"}
+        call = lambda action: vm_sandbox.runner_call(lock, "vmdb.lock", params, action, env)  # noqa: E731
+        cols = lambda: (self.tmp / "col-state").read_text().strip() if (self.tmp / "col-state").exists() else "1|0"  # noqa: E731
+        alters = lambda: [l for l in vm_sandbox.logged(self.tmp, "psql-log") if "RENAME COLUMN" in l]  # noqa: E731
+        vm_sandbox.master(self.tmp, "192.168.133.31")
+        state = Path(self.env["OPSJOB_STATE_ROOT"])
+        # (1) The run lands, then a boot removes the guard's files; cleanup still renames the column back.
+        self.assertEqual(call("run")[0], 0)
+        self.assertEqual(cols(), "0|1")
+        for name in ("col-petition-category.undo", "col-petition-category.unit"):
+            (state / name).unlink(missing_ok=True)
+        self.assertEqual(call("recovery")[0], 1)
+        rc, _, err = call("cleanup")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(cols(), "1|0")
+        self.assertEqual(call("recovery")[0], 0)
+        rc, _, err = call("preflight")
+        self.assertEqual(rc, 0, err)
+        # (2) Renamed, then renamed back by hand before the guard fires: the guard reads the catalog and changes nothing.
+        self.assertEqual(call("run")[0], 0)
+        (self.tmp / "col-state").write_text("1|0\n")
+        before = len(alters())
+        self.assertEqual(node_guard_fakes.fire(self.env, "col-petition-category", extra_env=env).returncode, 0)
+        self.assertEqual(alters()[before:], [])
+        self.assertEqual(cols(), "1|0")
+        self.assertEqual(call("recovery")[0], 0)
+        self.assertEqual(call("cleanup")[0], 0)
+        # (3) Guard files left over with the installed name: preflight still measures and refuses a quiet hour.
+        (state / "col-petition-category.undo").write_text("#!/bin/bash\nexit 0\n")
+        env["FAKE_IDX_STEP"] = "0"
+        rc, _, err = call("preflight")
+        self.assertEqual(rc, 1)
+        self.assertIn("try at a busier hour", err)
+        env["FAKE_IDX_STEP"] = "50"
+        rc, _, err = call("preflight")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(call("run")[0], 0)
+        self.assertIn("RENAME\\ COLUMN\\ petition_type\\ TO\\ category", (state / "col-petition-category.undo").read_text())
+        self.assertEqual(cols(), "0|1")
+        # (4) The catalog cannot be read: cleanup keeps the guard armed and recovery waits; once readable it goes back.
+        env["FAKE_COLS_UNREADABLE"] = "1"
+        self.assertNotEqual(call("cleanup")[0], 0)
+        self.assertTrue((state / "col-petition-category.undo").exists())
+        self.assertEqual(call("recovery")[0], 1)
+        del env["FAKE_COLS_UNREADABLE"]
+        rc, _, err = call("cleanup")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(cols(), "1|0")
+        self.assertFalse((state / "col-petition-category.undo").exists())
+        self.assertEqual(call("recovery")[0], 0)
+
+    def test_s_column_rename_parameters(self) -> None:
+        lock = self.module("vmdb.lock")
+        contract = lock.CONTRACTS["F90-R"]
+        self.assertEqual(lock.check_parameters(contract),
+                         ["petition", "category", "petition_type", "petition_receipt_no_key", "60", "15", "30"])
+        # The other modes keep their parameters and arguments.
+        self.assertEqual(lock.check_parameters(lock.CONTRACTS["F88-R"]), ["petition_history", "history_id", "100000", "60", "15", "95"])
+        self.assertEqual(lock.check_parameters(lock.CONTRACTS["F89-R"]), ["petition_app", "2"])
+        self.assertEqual(lock.check_parameters(lock.CONTRACTS["F81-R"]), ["petition", "petition_receipt_no_key", "120", "6"])
+        rename = lambda **c: {**contract, **c}  # noqa: E731
+        self.refused_because("vmdb.lock", rename(mode="column-drop"), "mode must be one of")
+        self.refused_because("vmdb.lock", rename(table="petition_history"), "table must be one of")
+        self.refused_because("vmdb.lock", rename(column="title"), "column must be one of")
+        self.refused_because("vmdb.lock", rename(new_name="Petition_Type"), "new_name must be a lowercase PostgreSQL identifier")
+        self.refused_because("vmdb.lock", rename(new_name="petition_type; DROP"), "new_name must be a lowercase PostgreSQL identifier")
+        self.refused_because("vmdb.lock", rename(new_name="test_category"), "new_name must not carry the word test")
+        self.refused_because("vmdb.lock", rename(new_name="category"), "new_name must differ from column")
+        self.refused_because("vmdb.lock", rename(probe_index="petition_created_idx"), "probe_index must be one of")
+        self.refused_because("vmdb.lock", rename(min_reads_per_min=5), "min_reads_per_min must be an integer between 10")
+        self.refused_because("vmdb.lock", rename(host="192.168.133.21", node="wassvr01"), "not a db VM")
+        self.refused_because("vmdb.lock", {**rename(), "runtime_seconds": 300}, "parameters must be exactly")
+        _, stdin = self.invocation("vmdb.lock", contract)
+        self.assertIn(b"op_session", stdin)
+        self.assertIn(b"pg_attribute", stdin)
+        self.assertNotIn(b"F90", stdin)
 
     def test_t_paths_never_read_the_s_inventory(self) -> None:
         """Review rv-st4s M: with no S inventory where the runner mounts it, T's executors, operator sessions and decoys

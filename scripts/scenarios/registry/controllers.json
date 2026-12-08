@@ -132,7 +132,8 @@
     "F87-R",
     "F39-P",
     "F88-R",
-    "F89-R"
+    "F89-R",
+    "F90-R"
   ],
   "controllers": {
     "F01-R": {
@@ -30531,6 +30532,194 @@
         "required": true,
         "order": "reverse",
         "timeout": "10m"
+      },
+      "capture": {
+        "enabled": true,
+        "pre_window": "10m",
+        "post_window": "20m",
+        "model_snapshot": "/var/lib/lucida/ai-models/stream-anomaly/global/v1/model.json",
+        "create_golden_anomaly": false
+      }
+    },
+    "F90-R": {
+      "dispatcher_mode": "trusted",
+      "live_enabled": true,
+      "mode": "evaluation",
+      "tick_interval": "15s",
+      "settle_after_change": "30s",
+      "max_injection_duration": "20m",
+      "preflight": [
+        "coordinator-clean",
+        "clean-window",
+        "baseline-traffic",
+        "target-health",
+        "vm-sms-entry-health"
+      ],
+      "baseline": {
+        "clean_window": "30m",
+        "required": [
+          {
+            "check": "coordinator-clean"
+          },
+          {
+            "check": "clean-window"
+          },
+          {
+            "check": "baseline-traffic"
+          },
+          {
+            "check": "target-health"
+          },
+          {
+            "check": "vm-sms-entry-health"
+          }
+        ]
+      },
+      "profile": {
+        "kind": "fixed",
+        "primary_ref": "vmdb.lock",
+        "companion_refs": [],
+        "approved_profile_id": "vmdb.lock",
+        "levels": [
+          {
+            "id": "approved-fixed-f90-r",
+            "parameters": {
+              "host": "192.168.133.31",
+              "node": "dbsvr01",
+              "mode": "column-rename",
+              "table": "petition",
+              "column": "category",
+              "new_name": "petition_type",
+              "probe_index": "petition_receipt_no_key",
+              "min_reads_per_min": 60
+            },
+            "min_hold": "10m",
+            "settle": "60s",
+            "timeout": "15m"
+          }
+        ]
+      },
+      "observations": [
+        {
+          "id": "entry_status",
+          "adapter": "http_probe",
+          "query_id": "http.entry_health",
+          "parameters": {
+            "domain": "civil-petition-sms"
+          },
+          "_note": "SMS 전용 민원 포털 상주 부하기(loadgen VM)의 마지막 민원 신청 상태. 열 이름이 바뀐 동안 신청은 INSERT 가 없는 열로 거절되어 몇 ms 안에 503 이다. 기다리는 꼴이 없어 0(10초 안에 응답 없음)은 웹 서버나 진입 경로가 죽었을 때만 나온다",
+          "freshness": "15s"
+        },
+        {
+          "id": "target_health",
+          "adapter": "http_probe",
+          "query_id": "http.target_health",
+          "freshness": "15s",
+          "_note": "전역 회복 조건(다른 테스트베드 진입). 이 시나리오는 건드리지 않는다"
+        },
+        {
+          "id": "submit_nonok_rate",
+          "adapter": "loadgen_summary",
+          "query_id": "loadgen.write_step_status_rate",
+          "parameters": {
+            "domain": "civil-petition-sms"
+          },
+          "_note": "상주 부하의 민원 신청(사업 단계 submit, 여정 8%: INSERT INTO petition 이 category 를 부름) 비정상 비율. 판정에 쓰지 않고 회복 조건과 기록에만 쓴다. 평시 약 0, 열 이름이 바뀐 동안 거의 1.0",
+          "freshness": "30s"
+        },
+        {
+          "id": "lookup_nonok_rate",
+          "adapter": "loadgen_summary",
+          "query_id": "loadgen.read_step_status_rate",
+          "parameters": {
+            "domain": "civil-petition-sms"
+          },
+          "_note": "상주 부하의 접수번호 조회(읽기 단계 lookup, 여정 30%, 로그인 없음: SELECT 가 p.category 를 부름) 비정상 비율. 로그인이 필요 없어 장애 중에도 가상 사용자가 조회를 계속 보낸다. 평시 창별 값은 없는 번호 1% 의 404 때문에 저점 5rps 30초 창에서 최대 약 0.087(F87-R 모의). 열 이름이 바뀐 동안 1.0(없는 번호도 SELECT 가 먼저 거절되어 503)",
+          "freshness": "30s"
+        },
+        {
+          "id": "achieved_rps",
+          "adapter": "loadgen_summary",
+          "query_id": "loadgen.achieved_rps",
+          "parameters": {
+            "domain": "civil-petition-sms"
+          },
+          "freshness": "30s"
+        }
+      ],
+      "success": {
+        "all": [
+          {
+            "id": "lookups-failing",
+            "observation": "lookup_nonok_rate",
+            "op": "gte",
+            "value": 0.5,
+            "_note": "접수번호 조회가 없는 열로 503"
+          }
+        ],
+        "consecutive_ticks": 3,
+        "_note": "조회 SELECT 가 이름으로 부르는 열이 없으므로 조회는 모두 실패한다(설계 예상 1.0, 문턱 0.5 는 평시 최대 약 0.087 과 멀다). 조회는 로그인이 필요 없어 저점 5rps 에서도 30초 창에 평균 약 35건이 들어온다(요청 가운데 조회 몫 약 23%, 모의). min_hold 10m 은 피해와 원인 흔적(dbsvr01 auth.log 감시의 운영자 sudo psql ALTER TABLE 줄, PostgreSQL 로그 감시의 없는 열 ERROR, 두 WAS 앱 로그 ERROR, 접근 로그 조회와 신청 경로 503)이 쌓일 길이다"
+      },
+      "must_rule_out": {
+        "any": [
+          {
+            "id": "load-not-delivered",
+            "observation": "achieved_rps",
+            "op": "lt",
+            "value": 2.0,
+            "_note": "상주 부하 저점(KST 4시) 목표 5rps 의 40%. 부하가 실제로 끊겼을 때만 발화한다(빠른 503 은 도착률을 바꾸지 않는다)"
+          }
+        ],
+        "consecutive_ticks": 2
+      },
+      "abort": {
+        "any": [
+          {
+            "id": "entry-unreachable",
+            "observation": "entry_status",
+            "op": "eq",
+            "value": 0
+          }
+        ],
+        "consecutive_ticks": 2
+      },
+      "recovery": {
+        "all": [
+          {
+            "id": "target-recovered",
+            "observation": "target_health",
+            "op": "eq",
+            "value": 200
+          },
+          {
+            "id": "entry-recovered",
+            "observation": "entry_status",
+            "op": "eq",
+            "value": 200
+          },
+          {
+            "id": "submissions-recovered",
+            "observation": "submit_nonok_rate",
+            "op": "lt",
+            "value": 0.1,
+            "_note": "평시 신청 비정상은 약 0. 장애 중 값은 거의 1.0"
+          },
+          {
+            "id": "lookups-recovered",
+            "observation": "lookup_nonok_rate",
+            "op": "lt",
+            "value": 0.1,
+            "_note": "평시 창별 비정상 비율은 없는 번호 1% 때문에 저점 5rps 30초 창에서 최대 약 0.087(F87-R 모의)이라 0.1. 장애 중 값은 1.0"
+          }
+        ],
+        "consecutive_ticks": 2,
+        "timeout": "10m",
+        "_note": "cleanup 은 운영자가 다시 로그인해 열 이름을 되돌린다(못 하면 root). 다음 문장부터 열이 있어 조회와 신청이 바로 200 이다. entry_status 200 은 그 뒤의 첫 신청이다"
+      },
+      "cleanup": {
+        "required": true,
+        "order": "reverse",
+        "timeout": "15m"
       },
       "capture": {
         "enabled": true,

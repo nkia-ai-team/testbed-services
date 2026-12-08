@@ -166,6 +166,15 @@
       "requested_at": "2026-12-08",
       "attempts": 0,
       "status": "waiting"
+    },
+    {
+      "scenario_id": "F90-R",
+      "reason": "new",
+      "note": "새 시나리오 첫 검증. 녹화 시각: KST 02~05시(야간 보관 배치의 긴 트랜잭션, 백업, 조회 적음)를 피한다(실행기 preflight 는 접수번호 조회가 분당 60 미만이거나 30초 넘게 열린 트랜잭션이 있으면 거절). 첫 실행 확인: dbsvr01 auth.log 감시의 운영자 sudo psql 줄(ALTER TABLE petition RENAME COLUMN category TO petition_type) 꼴과 따옴표 표기, PostgreSQL 로그 감시의 'column p.category does not exist' 와 'column \\\"category\\\" of relation \\\"petition\\\" does not exist' ERROR 가 조회와 신청마다 한 줄씩 오는가(HINT, STATEMENT 줄은 감시 패턴 밖), 두 WAS 앱 로그 ERROR 문구와 여러 줄 예외가 감시 줄을 몇 줄씩 만드는가, 접근 로그 503 이 대부분 조회와 신청 경로인가(미끼 WAS 재시작 순간 제외), 조회 비정상 비율이 1.0 근처이고 목록, 검색, 담당자 처리, 통계가 200 인가, cleanup 뒤 다음 조회부터 200 인가(PgJDBC 준비된 문장이 이름을 되돌린 뒤 다시 계획되는지), ALTER 가 바로 끝났는가(dbsvr01 서버 로그의 'LOG: statement: ALTER TABLE ...' 시각과 첫 없는 열 ERROR 시각 차이, 실행기 ALTER 에 lock_timeout 이 없다). postgresql-dbsvr01 로그 감시(0fb375aa)는 119 에서 11-01 이후 줄이 0건이라 지금 판에서 줄을 보내는지 실증된 적이 없다: 검증 때 0fb375aa 줄이 안 오면 정답지 accept 의 0fb375aa 와 must_support 2번을 사람이 다시 본다(원인 추적 길은 두 WAS 앱 로그 ERROR 로도 이어진다)",
+      "requested_by": "testbed-scenario-create",
+      "requested_at": "2026-12-08",
+      "attempts": 0,
+      "status": "waiting"
     }
   ]
 }

@@ -290,7 +290,8 @@ class StageTests(unittest.TestCase):
         # 2026-12-09: 14 → 13. F80-H 정식 승격(녹화 case-f80-h-v4-103a4cc3).
         # 2026-12-09: 13 → 14. F88-R(SMS 전용 민원 포털 DB 서버에서 운영자가 처리 이력 표 키 생성기를 낡은 덤프 값으로 되돌려 신청과 처리가 기본 키 위반으로 503) 후보 추가.
         # 2026-12-08: 14 → 15. F89-R(민원 포털 DB 서버에서 운영자가 회전 중 포털이 아직 쓰는 DB 계정을 로그인 불가로 바꾸고 세션을 끊어 포털 503, 500) 후보 추가.
-        self.assertEqual(stages.count("candidate"), 15)
+        # 2026-12-08: 15 → 16. F90-R(SMS 전용 민원 포털 DB 서버에서 운영자가 다음 릴리스의 열 이름 변경을 WAR 보다 먼저 적용해 접수번호 조회와 민원 신청이 없는 열로 503) 후보 추가.
+        self.assertEqual(stages.count("candidate"), 16)
 
 
 class RecordingQueueTests(unittest.TestCase):

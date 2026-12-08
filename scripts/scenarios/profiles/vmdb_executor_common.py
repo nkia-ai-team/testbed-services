@@ -480,3 +480,96 @@ op_remove_script() {
   if [[ "$(can_login)" == f ]]; then op_line sudo -u postgres psql -X -d "$db" -c "ALTER ROLE $role LOGIN"; fi
 }
 '''
+
+
+# vmdb.lock mode column-rename (added for F90-R, the modes above stay as they were): an operator applies the schema step
+# of the next release before the release itself, through the operator path. The operator logs in to the database VM and,
+# with `sudo -u postgres psql`, renames one column of an application table (ALTER TABLE <table> RENAME COLUMN <old> TO
+# <new>) while the running WAR still names the old column. Every statement of the running application that names the
+# column fails at once with 'column ... does not exist' (ERROR, in the server log the log monitor tails); the others run
+# as before. The sudo COMMAND= line in auth.log is the change's own trace; ALTER TABLE is a DDL line of log_statement
+# 'ddl' at LOG level, which stays in the server's local log.
+#
+# No state file of its own: the change is the column's name in the catalog, which a reboot keeps, so state, cleanup and
+# the guard read the catalog (pg_attribute) and rename it back whenever the new name stands where the old one did. A
+# catalog psql cannot read counts as the change still there: cleanup then keeps the guard armed and recovery waits.
+#
+# Preflight measures whether the change will hurt (principle 9): the portal has to read the table through the contract's
+# index (the path whose statements name the column) at the contract's rate now, measured from the index's idx_scan over
+# the probe window. It also refuses while any session of the database holds a transaction open for more than 30 seconds:
+# the rename needs an ACCESS EXCLUSIVE lock for an instant and would otherwise queue behind that transaction and stop
+# every statement on the table (another failure, F60, F66).
+RENAME_COLUMNS = {"petition": ("category",)}
+RENAME_INDEXES = {"petition": ("petition_receipt_no_key",)}
+COLUMN_PROBE_SECONDS = 15
+LONG_XACT_SECONDS = 30
+
+
+def column_name(value: Any, field: str) -> str:
+    if not isinstance(value, str) or not INDEX_NAME.fullmatch(value):
+        raise ExecutorError(f"{field} must be a lowercase PostgreSQL identifier")
+    words = set(re.split(r"_", value))
+    for word in vm.FORBIDDEN_WORDS:
+        if word in words or (len(word) > 3 and word in value):
+            raise ExecutorError(f"{field} must not carry the word {word}")
+    return value
+
+
+# set -- <act> <table> <column> <new name> <index> <min reads per minute> <probe seconds> <long transaction seconds>
+COLUMN_BODY = vm.OPERATOR_FUNCTIONS + br'''act="$1"; table="$2"; column="$3"; new="$4"; index="$5"; min_reads="$6"; probe="$7"; long_s="$8"
+job="col-$table-$column"
+db="${PETITION_DB:-petition}"
+pg_setpriv="${PG_SETPRIV:-setpriv}"
+probe="${COLUMN_PROBE_SECONDS:-$probe}"
+as_postgres() { "$pg_setpriv" --reuid=postgres --regid=postgres --init-groups --reset-env -- "$@"; }
+pq() { as_postgres psql -X -q -At -d "$db" -c "$1"; }
+cols_sql="SELECT count(*) FILTER (WHERE attname = '$column') || '|' || count(*) FILTER (WHERE attname = '$new') FROM pg_attribute WHERE attrelid = '$table'::regclass AND attnum > 0 AND NOT attisdropped"
+# "<old there>|<new there>": 1|0 as installed, 0|1 renamed.
+cols() { pq "$cols_sql"; }
+state() {
+  local c
+  if ! c=$(cols); then echo ours; return 0; fi
+  case "$c" in
+    "1|0") echo default ;;
+    "0|1") echo ours ;;
+    *) echo missing ;;
+  esac
+}
+reads() { pq "SELECT coalesce(sum(idx_scan), 0) FROM pg_stat_user_indexes WHERE indexrelname = '$index' AND relname = '$table'"; }
+long_xacts() { pq "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() AND xact_start < now() - interval '$long_s seconds'"; }
+check() {
+  local c a b t0 t1 rate n
+  command -v psql >/dev/null
+  [[ "$(pq 'SELECT 1')" == 1 ]] || { echo "psql cannot reach $db" >&2; exit 1; }
+  c=$(cols) || { echo "cannot read the columns of $table" >&2; exit 1; }
+  # Renamed already: not_default refuses next.
+  if [[ "$c" == "0|1" ]]; then return 0; fi
+  [[ "$c" == "1|0" ]] || { echo "$table does not have $column alone (old|new: $c)" >&2; exit 1; }
+  if [[ -z "$op_home" || ! -d "$op_home" ]]; then echo "no home for $operator" >&2; exit 1; fi
+  n=$(long_xacts)
+  if (( n > 0 )); then echo "$n sessions hold a transaction open longer than $long_s s; the rename would queue behind them" >&2; exit 1; fi
+  t0=$(date +%s%N); a=$(reads)
+  sleep "$probe"
+  b=$(reads); t1=$(date +%s%N)
+  rate=$(( (b - a) * 60000000000 / (t1 - t0) ))
+  echo "reads of $table through $index $(( b - a )) in $(( (t1 - t0) / 1000000 )) ms, ${rate}/min (needs ${min_reads}/min)" >&2
+  if (( rate < min_reads )); then echo "the portal reads $table through $index too little now; try at a busier hour" >&2; exit 1; fi
+}
+undo_body() {
+  printf 'if [[ "$(%q --reuid=postgres --regid=postgres --init-groups --reset-env -- psql -X -q -At -d %q -c %q)" == "0|1" ]]; then\n' \
+    "$pg_setpriv" "$db" "$cols_sql"
+  printf '  %q --reuid=postgres --regid=postgres --init-groups --reset-env -- psql -X -q -d %q -c %q\n' "$pg_setpriv" "$db" \
+    "ALTER TABLE $table RENAME COLUMN $new TO $column"
+  printf 'fi\n'
+}
+apply() { echo "an operator change goes through the operator session" >&2; exit 2; }
+# What is left after the operator's undo (or all of it when the operator session could not run): root renames it back.
+remove() { if [[ "$(cols)" == "0|1" ]]; then pq "ALTER TABLE $table RENAME COLUMN $new TO $column" >/dev/null; fi; }
+# The operator's commands: psql as the database's own account, one statement.
+op_apply_script() {
+  op_line sudo -u postgres psql -X -d "$db" -c "ALTER TABLE $table RENAME COLUMN $column TO $new"
+}
+op_remove_script() {
+  if [[ "$(cols)" == "0|1" ]]; then op_line sudo -u postgres psql -X -d "$db" -c "ALTER TABLE $table RENAME COLUMN $new TO $column"; fi
+}
+'''
