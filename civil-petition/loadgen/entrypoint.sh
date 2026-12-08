@@ -48,13 +48,19 @@ while true; do
     HOUR=${HOUR#0}
     HOUR=${HOUR:-0}
     RPS=$(calc_rps "$HOUR")
-    echo "[loadgen] $(date -Iseconds 2>/dev/null || date) KST_hour=${HOUR} target_rps=${RPS} starting 1h k6 run"
+    # 실행마다 시드를 바꾼다(기준 시드 + 지금의 epoch 시 번호). 같은 시드로 매시 k6 를 다시 띄우면 매시 같은 난수
+    # 순서가 되풀이되어, 신청이 몰리는 부서와 담당자가 머무는 부서가 매시 똑같다. 그러면 무작위로 고르게 흩어져야
+    # 할 부서별 신청 수의 흔들림이 날마다 굳어, 신청이 많은 부서는 처리 능력보다 계속 많이 받고(열린 건이 하루 약
+    # 2만 3천씩 늘음) 적은 부서는 함이 비어 처리 여정을 헛쓴다(12-07 함 조회의 약 29%). v4 SESREP 2026-12-08 실측과
+    # 모의. 재현성은 그대로다: 실행 시드는 시각에서 정해지고 아래 줄에 남는다.
+    RUN_SEED=$(( LOADGEN_SEED + $(date +%s) / 3600 ))
+    echo "[loadgen] $(date -Iseconds 2>/dev/null || date) KST_hour=${HOUR} target_rps=${RPS} seed=${RUN_SEED} starting 1h k6 run"
     # shellcheck disable=SC2086 # BASELINE_K6_OUT 은 비어 있으면 인자 자체가 사라져야 한다
     k6 run --quiet \
         ${BASELINE_K6_OUT:+--out "$BASELINE_K6_OUT"} \
         --env TARGET_RPS="${RPS}" \
         --env DURATION=1h \
-        --env LOADGEN_SEED="${LOADGEN_SEED}" \
+        --env LOADGEN_SEED="${RUN_SEED}" \
         --env ENTRY_URL="${ENTRY_URL}" \
         --env PRE_ALLOCATED_VUS="${PRE_ALLOCATED_VUS}" \
         --env MAX_VUS="${MAX_VUS}" \

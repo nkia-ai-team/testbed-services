@@ -875,6 +875,19 @@ kill "$hv" "$srv"
         self.assertIn('jvmRoute="was02"', server)
         self.assertIn('autoDeploy="false"', server)
 
+    def test_loadgen_spreads_departments_across_hourly_runs(self) -> None:
+        # 매시 같은 시드로 k6 를 다시 띄우면 부서별 신청과 담당자 위치가 매시 같아 열린 건이 끝없이 쌓였다(v4 SESREP).
+        loadgen = REPO / "civil-petition" / "loadgen"
+        entry = (loadgen / "entrypoint.sh").read_text()
+        self.assertIn('RUN_SEED=$(( LOADGEN_SEED + $(date +%s) / 3600 ))', entry)
+        self.assertIn('--env LOADGEN_SEED="${RUN_SEED}"', entry)
+        self.assertNotIn('--env LOADGEN_SEED="${LOADGEN_SEED}"', entry)
+        script = (loadgen / "script.js").read_text()
+        empty = script[script.index("if (!items.length) {"):]
+        empty = empty[: empty.index("}") + 1]
+        self.assertIn("staffIndex = randInt(1, STAFF);", empty)  # 빈 함이면 다음 처리는 다른 부서 담당자로
+        self.assertIn("staffLoggedIn = false;", empty)
+
     def test_was_pair_replicates_sessions_over_the_business_net(self) -> None:
         # 한 WAS 가 재시작하는 동안 웹이 고정 세션을 다른 WAS 로 넘겨도 로그인이 풀리지 않게(v4 T4U-WARHARM, 12-08 결정).
         was01 = file_of(self.t["was01"], "/etc/tomcat10/server.xml")

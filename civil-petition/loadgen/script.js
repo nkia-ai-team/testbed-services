@@ -195,7 +195,15 @@ function staffProcess() {
     record(inbox, 'inbox', [200]);
     if (inbox.status !== 200) return;
     const items = inbox.json();
-    if (!items.length) return;
+    if (!items.length) {
+        // 자기 부서 함이 비었으면 다음 처리 여정은 다른 부서 담당자로 한다. 가상 사용자 하나가 한 부서 담당자로 오래
+        // 머물면 비운 부서에서 처리 여정을 헛쓰고(12-07 하루 함 조회의 약 29% 가 빈 함) 다른 부서의 열린 건이 쌓여,
+        // 처리 능력 110%(Q23)가 실제로는 수요보다 작아졌다. 열린 건이 하루 약 2만 3천씩 늘어 담당자 함 질의가
+        // 1.5초까지 느려졌다(v4 SESREP 2026-12-08). 시드 모의(처리 여정마다 부서가 고르게 돈다)와 같은 꼴로 맞춘다.
+        staffIndex = randInt(1, STAFF);
+        staffLoggedIn = false;
+        return;
+    }
     const target = pick(items);
     // 열린 민원 하나를 처리한다. 접수 상태면 25% 는 처리 중으로, 나머지는 바로 답변 완료. 민원당 처리가 평균 1.25 번
     // 들어 처리 수요는 여정의 10%, 처리 여정 11% 는 그 약 110% 다(Q23 답 (가)). 열린 건이 없으면 함 조회만 하고 끝난다.
