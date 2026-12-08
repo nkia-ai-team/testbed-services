@@ -109,7 +109,8 @@ class StageTests(unittest.TestCase):
         # 2026-10-27: 113 → 114. F72-R 정식 승격(녹화 case-f72-r-v3-bf50d2b7).
         # 2026-12-08: 114 → 115. F69-P 정식 승격(녹화 case-f69-p-v4-d6e9737d).
         # 2026-12-08: 115 → 116. F72-H 정식 승격(녹화 case-f72-h-v4-3b25eed1).
-        self.assertEqual(stages.count("official"), 116)
+        # 2026-12-09: 116 → 117. F80-H 정식 승격(녹화 case-f80-h-v4-103a4cc3).
+        self.assertEqual(stages.count("official"), 117)
         # 2026-10-08: 후보 5종 중 F10-P, F15-R, F15-T2, F20-Q 를 폐기(정상 녹화 없음, 사용자 결정)해 F30-R 하나만 남았다.
         # 2026-10-08: 1 → 2. F32-R(food dispatch 배차 한도 설정 배포) 후보 추가.
         # 2026-10-08: 2 → 3. F33-R(food dispatches 인덱스 제거) 후보 추가.
@@ -286,7 +287,8 @@ class StageTests(unittest.TestCase):
         # 2026-12-08: 11 → 12. F86-R(민원 포털 DB 서버 내보내기 작업이 민원 표에 SHARE 잠금을 쥐어 쓰기가 멈추고 풀 고갈) 후보 추가.
         # 2026-12-08: 12 → 13. F87-R(SMS 전용 민원 포털 DB 서버에서 운영자가 접속 허용 규칙을 좁혀 둘째 WAS 연결만 거부) 후보 추가.
         # 2026-12-08: 13 → 14. F39-P(민원 포털 웹 서버에서 운영자가 Apache 프록시 대상을 서버 없는 주소로 바꿔 포털 503) 후보 추가.
-        self.assertEqual(stages.count("candidate"), 14)
+        # 2026-12-09: 14 → 13. F80-H 정식 승격(녹화 case-f80-h-v4-103a4cc3).
+        self.assertEqual(stages.count("candidate"), 13)
 
 
 class RecordingQueueTests(unittest.TestCase):
