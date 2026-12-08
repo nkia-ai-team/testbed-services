@@ -133,7 +133,8 @@
     "F39-P",
     "F88-R",
     "F89-R",
-    "F90-R"
+    "F90-R",
+    "F38-P"
   ],
   "controllers": {
     "F01-R": {
@@ -30720,6 +30721,192 @@
         "required": true,
         "order": "reverse",
         "timeout": "15m"
+      },
+      "capture": {
+        "enabled": true,
+        "pre_window": "10m",
+        "post_window": "20m",
+        "model_snapshot": "/var/lib/lucida/ai-models/stream-anomaly/global/v1/model.json",
+        "create_golden_anomaly": false
+      }
+    },
+    "F38-P": {
+      "dispatcher_mode": "trusted",
+      "live_enabled": true,
+      "mode": "evaluation",
+      "tick_interval": "15s",
+      "settle_after_change": "30s",
+      "max_injection_duration": "20m",
+      "preflight": [
+        "coordinator-clean",
+        "clean-window",
+        "baseline-traffic",
+        "target-health",
+        "vm-entry-health"
+      ],
+      "baseline": {
+        "clean_window": "30m",
+        "required": [
+          {
+            "check": "coordinator-clean"
+          },
+          {
+            "check": "clean-window"
+          },
+          {
+            "check": "baseline-traffic"
+          },
+          {
+            "check": "target-health"
+          },
+          {
+            "check": "vm-entry-health"
+          }
+        ]
+      },
+      "profile": {
+        "kind": "fixed",
+        "primary_ref": "vmdb.lock",
+        "companion_refs": [],
+        "approved_profile_id": "vmdb.lock",
+        "levels": [
+          {
+            "id": "approved-fixed-f38-p",
+            "parameters": {
+              "host": "192.168.127.41",
+              "node": "db01",
+              "mode": "read-only-default",
+              "setting": "default_transaction_read_only",
+              "probe_table": "petition_history",
+              "min_writes_per_min": 60
+            },
+            "min_hold": "10m",
+            "settle": "60s",
+            "timeout": "15m"
+          }
+        ]
+      },
+      "observations": [
+        {
+          "id": "entry_status",
+          "adapter": "http_probe",
+          "query_id": "http.entry_health",
+          "parameters": {
+            "domain": "civil-petition"
+          },
+          "_note": "민원 포털 상주 부하기(loadgen VM)의 마지막 민원 신청 상태. 인스턴스가 읽기 전용인 동안 신청은 INSERT 가 PostgreSQL 에서 'cannot execute INSERT in a read-only transaction' 으로 바로 거절되어 몇 ms 안에 503 이다. 기다리는 꼴이 없어 0(10초 안에 응답 없음)은 웹 서버나 라우터 상향이 죽었을 때만 나온다",
+          "freshness": "15s"
+        },
+        {
+          "id": "target_health",
+          "adapter": "http_probe",
+          "query_id": "http.target_health",
+          "freshness": "15s",
+          "_note": "전역 회복 조건(다른 테스트베드 진입). 이 시나리오는 건드리지 않는다"
+        },
+        {
+          "id": "submit_nonok_rate",
+          "adapter": "loadgen_summary",
+          "query_id": "loadgen.write_step_status_rate",
+          "parameters": {
+            "domain": "civil-petition"
+          },
+          "_note": "상주 부하의 민원 신청(사업 단계 submit, 여정 8%: petition, petition_history 에 INSERT) 비정상 비율. 읽기 전용은 로그인(SELECT)을 막지 않고 503 은 로그인 상태를 바꾸지 않아(401 만 바꿈) 가상 사용자가 장애 내내 신청을 보낸다. 30초 창에 저점 5rps 에서 평균 12건, 2만 창 최소 1건, 0건 창 없음(이 시나리오의 모의, 설계 시트 §9-3). 평시 약 0(신청은 200 만 정상). 읽기 전용인 동안 1.0",
+          "freshness": "30s"
+        },
+        {
+          "id": "lookup_nonok_rate",
+          "adapter": "loadgen_summary",
+          "query_id": "loadgen.read_step_status_rate",
+          "parameters": {
+            "domain": "civil-petition"
+          },
+          "_note": "접수번호 조회(읽기) 비정상 비율. 판정에 쓰지 않고 회복 조건과 기록에만 쓴다: 읽기는 읽기 전용 트랜잭션에서도 그대로 성공해 평시와 같다(없는 번호 1% 가 404)",
+          "freshness": "30s"
+        },
+        {
+          "id": "achieved_rps",
+          "adapter": "loadgen_summary",
+          "query_id": "loadgen.achieved_rps",
+          "parameters": {
+            "domain": "civil-petition"
+          },
+          "freshness": "30s"
+        }
+      ],
+      "success": {
+        "all": [
+          {
+            "id": "submissions-failing",
+            "observation": "submit_nonok_rate",
+            "op": "gte",
+            "value": 0.5,
+            "_note": "민원 신청이 읽기 전용 트랜잭션의 INSERT 거절로 503"
+          }
+        ],
+        "consecutive_ticks": 3,
+        "_note": "다시 읽기 뒤 각 세션의 다음 트랜잭션부터 읽기 전용이라 신청은 거의 모두 실패한다(설계 예상 1.0, 문턱 0.5 는 평시 약 0 과 멀다). 미끼 WAS 재배포(흔적 표 check 실패 최대 12.3 ~ 18.5%)를 60초 20% 실패로 넉넉히 넣은 모의에서 저점 5rps 5천 번 중 3번, 10rps 이상 0번만 0.5 를 3틱 넘었다(설계 시트 §9-3). min_hold 10m 은 피해와 원인, 결과 흔적(운영자 sudo psql 두 줄, PostgreSQL 로그 감시의 읽기 전용 ERROR, 두 WAS 앱 로그 ERROR, 접근 로그 쓰기 경로 503, 그대로인 연결 표본과 postgres 프로세스의 1분 표본 여럿)이 쌓일 길이다. 원본(Vapi 2025-01-21)은 쓰기 30분 차단"
+      },
+      "must_rule_out": {
+        "any": [
+          {
+            "id": "load-not-delivered",
+            "observation": "achieved_rps",
+            "op": "lt",
+            "value": 2.0,
+            "_note": "상주 부하 저점(KST 4시) 목표 5rps 의 40%. 부하가 실제로 끊겼을 때만 발화한다(빠른 503 은 도착률을 바꾸지 않는다)"
+          }
+        ],
+        "consecutive_ticks": 2
+      },
+      "abort": {
+        "any": [
+          {
+            "id": "entry-unreachable",
+            "observation": "entry_status",
+            "op": "eq",
+            "value": 0
+          }
+        ],
+        "consecutive_ticks": 2
+      },
+      "recovery": {
+        "all": [
+          {
+            "id": "target-recovered",
+            "observation": "target_health",
+            "op": "eq",
+            "value": 200
+          },
+          {
+            "id": "entry-recovered",
+            "observation": "entry_status",
+            "op": "eq",
+            "value": 200
+          },
+          {
+            "id": "submissions-recovered",
+            "observation": "submit_nonok_rate",
+            "op": "lt",
+            "value": 0.1,
+            "_note": "평시 신청 비정상은 약 0. 장애 중 값은 거의 1.0"
+          },
+          {
+            "id": "lookups-recovered",
+            "observation": "lookup_nonok_rate",
+            "op": "lt",
+            "value": 0.1,
+            "_note": "평시 창별 비정상 비율은 없는 번호 1% 때문에 저점 5rps 30초 창에서 99.99% 분위 0.095, 최대 0.121(F89-R 모의)이라 0.1 로 두고 2틱 연속을 본다. 이 시나리오는 조회를 바꾸지 않는다"
+          }
+        ],
+        "consecutive_ticks": 2,
+        "timeout": "10m",
+        "_note": "cleanup 은 운영자가 다시 로그인해 sudo -u postgres psql -c \"ALTER SYSTEM RESET default_transaction_read_only\" 와 -c \"SELECT pg_reload_conf()\" 를 치고(PostgreSQL 은 ALTER SYSTEM 을 읽기 전용 트랜잭션에서도 받는다), 운영자 세션이 실패했으면 실행기가 root 로 같은 두 문장을 친 뒤 설정이 off 로 돌아온 것을 확인하고 가드를 푼다. 연결은 내내 그대로라 다음 트랜잭션부터 쓰기가 성공한다"
+      },
+      "cleanup": {
+        "required": true,
+        "order": "reverse",
+        "timeout": "10m"
       },
       "capture": {
         "enabled": true,

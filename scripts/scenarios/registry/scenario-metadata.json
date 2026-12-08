@@ -20357,6 +20357,141 @@
      "대조: F36-R 은 같은 원본과 기전을 음식배달 MySQL 가게 표로 내고 DDL 이 관측에 남지 않는다. F81-R 은 같은 조회 경로를 색인 삭제로 느리게 만들어 DB CPU 를 채운다"
     ]
    }
+  },
+  "F38-P": {
+   "title": "An operator's SQL session on the civil-petition portal's database VM db01 makes the whole PostgreSQL instance read-only: with sudo -u postgres psql it writes default_transaction_read_only = on into the instance settings (ALTER SYSTEM SET) and has the server read them again (SELECT pg_reload_conf()). From the next transaction every session, the WAS pools' open connections included, is read-only, so every submission and staff action fails within milliseconds with 'cannot execute INSERT / SELECT FOR UPDATE in a read-only transaction' and 503, while lookups, lists, searches, logins and statistics keep working and PostgreSQL, db01, the network and the WAS stay healthy",
+   "description": "The civil-petition portal is a three-tier VM testbed watched only by SMS and NMS: Apache httpd on web01 (192.168.124.11) proxies /petition/ to Tomcat on was01 and was02 (192.168.125.11, .12), whose Spring application reaches PostgreSQL 16 on db01 (192.168.126.11:5432) through the router rt-core01 with a Tomcat JDBC pool that keeps its connections for days (about 2 per WAS since the database restart of 2026-12-08, about 5 before it) and never sets a read-only flag itself, so every transaction takes the server's default. An operator account (sysop) logs in to db01 several times a day for read-only checks (sudo systemctl status, tail of the PostgreSQL log). This time its SQL session runs, as the postgres account, 'sudo -u postgres psql -X -d petition -c \"ALTER SYSTEM SET default_transaction_read_only = on\"' and 'sudo -u postgres psql -X -d petition -c \"SELECT pg_reload_conf()\"' (reconstruction: why it was set for the whole instance is stated neither by the source nor by the scenario). After the reload every backend starts its next transaction read-only. The portal's submission (PetitionRepository.create, @Transactional, INSERT INTO petition ... RETURNING) fails with 'ERROR: cannot execute INSERT in a read-only transaction' and the staff action (PetitionRepository.process, @Transactional, SELECT ... FOR UPDATE) with 'ERROR: cannot execute SELECT FOR UPDATE in a read-only transaction'; ApiExceptionHandler logs 'database access failed' at ERROR and answers 503 within milliseconds. Every read (receipt lookup, my list, public search, staff inbox, statistics) and every login runs as before on the same connections, which stay open; no FATAL, no wait, no pool exhaustion. About 17 % of the portal's HTTP requests fail (submission 8 % of the journeys, about 7 % of HTTP requests, and staff process 11 % of the journeys, about 10 % of HTTP requests). About ten minutes later the operator resets the setting (ALTER SYSTEM RESET, pg_reload_conf) and the next write succeeds.",
+   "cause": "ALTER SYSTEM SET default_transaction_read_only = on and SELECT pg_reload_conf() on db01 (operator session, sudo -u postgres psql) → every session's next transaction is read-only → the WAS pools' INSERT and SELECT ... FOR UPDATE fail with SQLSTATE 25006 'cannot execute ... in a read-only transaction' (ERROR in the PostgreSQL log the log monitor tails) → 'database access failed' ERROR on both WAS → POST /api/petitions and POST /api/staff/petitions/{id}/process answer 503 → reads, logins and connections unaffected",
+   "injection_summary": "vmdb.lock mode read-only-default on db01 (operator path). The executor checks over its management connection that default_transaction_read_only is off with no line in postgresql.auto.conf, that no database or role setting names it, and that the portal inserts into petition_history at 60 rows a minute or more (n_tup_ins over 15 s); it arms the guard (reset and reload whenever the setting is on or the file holds a line). Then the runner opens a new ssh login as the operator sysop and types the two psql lines. Cleanup has the operator type ALTER SYSTEM RESET default_transaction_read_only and SELECT pg_reload_conf(); what is left is done by root, then the guard is disarmed. No table, row, account, file of /etc, process or service is touched.",
+   "user_impact": "Citizens cannot submit petitions and staff cannot process them: every POST /petition/api/petitions and POST /petition/api/staff/petitions/{id}/process answers 503 within milliseconds for about ten minutes (about 17 % of all portal requests, about 2 to 5 failed writes a second at the resident load). Receipt lookups, my petitions, public search, the staff inbox, statistics and login keep answering 200. Open petitions accumulate because nothing can be processed; nothing is lost, the failed transactions are rolled back.",
+   "distinguishing_evidence": "The PostgreSQL log monitor of db01 carries 'petition_app@petition ERROR:  cannot execute INSERT in a read-only transaction' and '... SELECT FOR UPDATE in a read-only transaction' from the moment of the operator's two sudo psql lines (ALTER SYSTEM SET default_transaction_read_only = on, SELECT pg_reload_conf()) until the reset lines. Only write paths fail and they fail at once; reads on the same connections, the connection samples (WAS to 5432 unchanged), the postgres processes and db01's resources stay as before. A table lock (F86-R) would make writes wait and fill the pools; an account change (F89-R) would raise FATAL and drop connections; a schema or key change (F90-R, F88-R) names a column or a key, not read-only.",
+   "domain": "civil-petition",
+   "class": "B",
+   "observation_domains": [
+    "SMS",
+    "NMS"
+   ],
+   "root_cause": {
+    "target_kind": "node",
+    "target_id": "73343434-0302-468f-b738-643aec7ab84b",
+    "trigger_target_id": null,
+    "mechanism": "결함 보유 대상은 DB 서버 db01 의 PostgreSQL 인스턴스 설정 default_transaction_read_only 다: 운영자 sysop 의 SQL 세션이 sudo -u postgres psql 로 ALTER SYSTEM SET default_transaction_read_only = on 을 써 넣고 SELECT pg_reload_conf() 로 다시 읽혀, 인스턴스의 모든 세션이 다음 트랜잭션부터 읽기 전용이 됐다. 두 WAS 의 Tomcat JDBC 풀은 연결을 며칠씩 쥐고 읽기 전용 여부를 스스로 정하지 않아 서버 기본값을 따르므로, 열린 풀 연결 그대로 쓰기 문장만 SQLSTATE 25006 'cannot execute INSERT in a read-only transaction'(민원 신청), 'cannot execute SELECT FOR UPDATE in a read-only transaction'(담당자 처리)으로 바로 거절되고 앱이 'database access failed' ERROR 와 503 을 낸다. 읽기, 로그인, 연결, PostgreSQL 프로세스, 표와 계정, 서버 자원, 라우터, WAS 앱과 설정은 평시 그대로다. 원칙 6: 거절을 내보낸 PostgreSQL 은 설정을 따랐을 뿐이고 오류를 낸 WAS 와 웹 서버는 피해자다. 고쳐야 재발이 막히는 곳은 인스턴스 전체를 읽기 전용으로 만든 운영자의 설정 변경(설정값 하나)이다. 원본(Vapi 2025-01-21, 운영 DB 에 붙은 SQL 클라이언트의 읽기 전용 설정이 모든 세션에 퍼져 갱신, 삽입, 삭제가 막힘, 'A configuration error caused the production database to switch to read-only mode', DB 재시작으로 복구)과 같은 층위, 곧 'DB 인스턴스가 설정 오류로 읽기 전용' 이 정답이다(F38-R 과 같은 정답 위치 DB 인스턴스). 이 도메인에는 DB 대상(DPM)이 없고 관제 대상이 서버 단위라 F80-H, F89-R 과 같은 층위로 target_id 는 db01 SMS 서버 대상 번호, 입도 node 다(원인 줄이 남는 PostgreSQL 로그 감시 대상과 auth.log 감시 대상은 accept 에 둔다). 근본과 계기가 같은 곳이라 trigger_target_id 는 비운다. 관제 데이터로의 도달 경로: ① db01 auth.log 감시(WARN)와 119 syslog(db01)의 운영자 sudo 두 줄 \"USER=postgres ; COMMAND=/usr/bin/psql -X -d petition -c 'ALTER SYSTEM SET default_transaction_read_only = on'\" 과 \"... -c 'SELECT pg_reload_conf()'\"(빈칸 든 인자를 작은따옴표로 감싸는 꼴, 12-08 같은 감시의 COPY 줄 실측과 같음. 앞에 운영자 ssh 로그인) ② 몇 초 안에 PostgreSQL 로그 감시의 'petition_app@petition ERROR:  cannot execute INSERT in a read-only transaction' 과 SELECT FOR UPDATE 줄이 쓰기 시도마다 ③ was01, was02 앱 로그 'database access failed' ERROR(같은 문구), 접근 로그의 쓰기 경로 503 ④ 읽기 경로 200, 연결 표본, postgres 프로세스, db01 자원 평시. 운영자가 왜 인스턴스 전체에 걸었는지(자기 세션만 읽기 전용으로 하려 했는지 등)는 데이터에 없어 요구하지 않는다.",
+    "code_anchor": [
+     "scripts/scenarios/profiles/vmdb_lock_executor.py:89-96 (CONTRACTS, F38-P, read-only-default — 주입 계약: db01, default_transaction_read_only, 처리 이력 표 쓰기 분당 60 이상)",
+     "scripts/scenarios/profiles/vmdb_executor_common.py:662-665 (op_apply_script, read-only-default — 운영자 세션이 치는 두 줄 sudo -u postgres psql 'ALTER SYSTEM SET <setting> = on', 'SELECT pg_reload_conf()')",
+     "scripts/scenarios/profiles/vmdb_executor_common.py:666-671 (op_remove_script, read-only-default — cleanup 의 운영자 'ALTER SYSTEM RESET <setting>' 과 다시 읽기)",
+     "scripts/scenarios/profiles/vmdb_executor_common.py:640-649 (undo_body, read-only-default — 가드: 설정이 on 이거나 auto.conf 에 줄이 있을 때만 RESET 과 다시 읽기)",
+     "civil-petition/petition-web/src/main/java/com/civilpetition/web/PetitionRepository.java:28-36 (create, @Transactional — 민원 신청의 INSERT INTO petition ... RETURNING)",
+     "civil-petition/petition-web/src/main/java/com/civilpetition/web/PetitionRepository.java:78-83 (process, @Transactional — 담당자 처리의 SELECT ... FOR UPDATE)",
+     "civil-petition/petition-web/src/main/java/com/civilpetition/web/ApiExceptionHandler.java:23-26 (DataAccessException → 'database access failed' ERROR 와 503)",
+     "civil-petition/deploy/monitoring/log-monitors.json:74-79 (postgresql 감시 errorPattern '.*ERROR.*') 와 :23-27 (auth-log warnPattern 'sudo:.*COMMAND')"
+    ],
+    "infra_anchor": "db01(192.168.126.11, 관리 192.168.127.41) PostgreSQL 16 인스턴스(postgresql@16-main)의 설정 default_transaction_read_only(설치 기본 off, 데이터 디렉터리의 postgresql.auto.conf 에 줄 없음). ALTER SYSTEM 은 그 파일에 줄을 쓰고 pg_reload_conf() 가 모든 세션에 읽힌다. 파일은 재부팅 뒤에도 남는다"
+   },
+   "must_support": [
+    "db01 auth.log 감시(WARN)와 119 syslog(hostname db01)에 운영자 sysop 의 sudo 줄 두 개(USER=postgres, TTY=pts/N)가 쓰기 실패 시작 직전에 있다: COMMAND=/usr/bin/psql -X -d petition -c 'ALTER SYSTEM SET default_transaction_read_only = on' 줄과 -c 'SELECT pg_reload_conf()' 줄. 그 앞에 운영자 ssh 로그인이 있다. 녹화 앞 구간(pre_window)의 db01 운영자 줄(평시 꼴은 systemctl status 와 PostgreSQL 로그 tail)에는 ALTER SYSTEM 이 없다",
+    "그 뒤 cleanup 까지 PostgreSQL 로그 감시(postgresql-db01)에 'petition_app@petition ERROR:  cannot execute INSERT in a read-only transaction' 과 'petition_app@petition ERROR:  cannot execute SELECT FOR UPDATE in a read-only transaction' 이 쓰기 시도마다 한 줄씩 이어진다(상주 부하에서 초당 약 2 ~ 5줄). pre_window 에는 이 꼴이 없다",
+    "was01, was02 앱 로그(petition.log) 감시에 'database access failed' ERROR 가 두 서버에서 같은 때 함께 시작되고, 그 줄이 'read-only transaction' 을 담는다",
+    "web01 접근 로그 감시와 두 WAS 의 Tomcat 접근 로그 감시의 503 줄이 쓰기 경로(POST /petition/api/petitions, POST /petition/api/staff/petitions/<번호>/process)에 몰린다. 접수번호 조회, 내 민원, 공개 검색, 담당자 함, 통계, 로그인 경로에는 5xx 가 pre_window 보다 늘지 않는다",
+    "PostgreSQL 은 연결을 끊거나 거절하지 않는다: 같은 구간 PostgreSQL 로그 감시에 FATAL 이 없고, 연결 표본의 WAS java → 192.168.126.11:5432 ESTABLISHED 수가 pre_window 와 같은 꼴이다(지금 WAS 마다 약 2)",
+    "PostgreSQL 과 db01 은 멀쩡하다: syslog(db01)에 postgresql@16-main 의 Stopping, Stopped, Started 줄이 없고, 프로세스 표본의 postgres 프로세스와 db01 listen 수가 pre_window 와 같은 꼴이며, db01 의 ICMP, SMS 보고, CPU, 메모리, /pgdata 도 pre_window 와 같은 꼴이다",
+    "cleanup 의 운영자 sudo 두 줄(ALTER SYSTEM RESET default_transaction_read_only, SELECT pg_reload_conf()) 뒤 읽기 전용 ERROR 와 쓰기 경로 503 이 그친다"
+   ],
+   "must_rule_out": [
+    "표 잠금이나 잠금 대기가 아님(F86-R 꼴): 쓰기가 기다리지 않고 몇 ms 안에 ERROR 로 끝나며, 앱 로그에 풀 기다림 3초 끝의 연결 얻기 실패나 3초 넘는 느린 요청 WARN 이 pre_window 보다 늘지 않고, 읽기 경로도 풀이 차서 실패하지 않는다",
+    "DB 계정이나 접속 허용 문제가 아님(F89-R, F87-R 꼴): FATAL 로그인 거절이나 'no pg_hba.conf entry' 가 없고, 풀 연결이 그대로 남아 같은 연결로 읽기가 성공한다",
+    "스키마 변경이나 키 생성기 문제가 아님(F90-R, F88-R 꼴): 오류 문구가 없는 열이나 기본 키 중복이 아니라 'read-only transaction' 이고, 서로 다른 표와 문장(petition INSERT, petition SELECT FOR UPDATE)의 모든 쓰기가 같은 문구로 실패한다",
+    "PostgreSQL 멈춤, 재시작, 디스크 가득이 아님(F80-H, F85-R 꼴): systemd 줄, 'shutting down' FATAL, 'No space left on device' 가 없고 /pgdata 사용률과 postgres 프로세스가 pre_window 와 같다",
+    "망 경로나 라우터 접근 규칙이 아님(F72-P, F72-H 꼴): 같은 WAS → DB 경로의 읽기가 성공하고, 라우터 rt-core01 의 DB 쪽 포트 ens21 이 올라간 채이며 ens21 linkDown trap 과 라우터 설정 명령(nft -f, tc) 줄이 없다",
+    "WAS 배포나 앱 설정 변경(WAR 교체, petition.xml, tomcat10 재시작)이 아님: 두 WAS 가 같은 순간 함께 쓰기만 실패하고 오류가 DB 쪽 읽기 전용 문구이며, WAS 의 운영자 변경이 있더라도 그 시각과 실패 시작이 맞지 않고 cleanup 의 DB 쪽 ALTER SYSTEM RESET 줄과 함께 회복한다"
+   ],
+   "beyond_data": {
+    "detail": "Why the operator set read-only for the whole instance (for example whether only its own session was meant to be read-only) and what work it was about to do",
+    "missing_data": "the operator's intent and work ticket, the shell history beyond the sudo lines, the reload's 'received SIGHUP' and 'parameter \"default_transaction_read_only\" changed to \"on\"' lines and the ALTER SYSTEM statement line (LOG level, db01's local server log only), the load generator's step results and request rates",
+    "confirmed_by": "the executor contract (vmdb_lock_executor.py CONTRACTS F38-P), the operator session the runner opened, and the runner's load summary"
+   },
+   "beyond_data_ko": {
+    "detail": "운영자가 왜 인스턴스 전체를 읽기 전용으로 했는지(자기 세션만 읽기 전용으로 하려 했는지 등)와 무슨 작업을 하려 했는지",
+    "missing_data": "운영자의 의도와 작업 기록, sudo 줄 밖의 셸 기록, 다시 읽기의 'received SIGHUP' 과 'parameter \"default_transaction_read_only\" changed to \"on\"' 줄과 ALTER SYSTEM 문장 줄(LOG 수준, db01 로컬 서버 로그에만), 부하 생성기의 단계별 결과와 요청률",
+    "confirmed_by": "실행기 계약(vmdb_lock_executor.py CONTRACTS F38-P), 러너가 연 운영자 세션, 러너 부하 요약"
+   },
+   "difficulty": "easy",
+   "related_scenarios": {
+    "contrast_with": [
+     "F38-R (같은 원본 Vapi 2025-01-21, 같은 묶음 G, 같은 정답 위치 DB 인스턴스: 운영자 SQL 세션이 food MySQL 에 SET GLOBAL read_only=ON 을 쳐 앱 계정의 모든 쓰기가 1290 '--read-only option' 으로 거절. F38-P 는 SMS, NMS 데이터뿐인 VM 포털의 PostgreSQL 판이고, 설정이 ALTER SYSTEM 으로 파일에 남아 다시 읽기로 퍼지며 재부팅 뒤에도 남는다)",
+     "F86-R (같은 db01, 같은 '쓰기만 막히고 읽기는 지나감': 감사 내보내기가 다섯 표를 SHARE 로 잠가 쓰기가 기다리다 풀이 차고 나머지 요청도 3초 뒤 실패. F38-P 는 기다림 없이 쓰기만 즉시 ERROR 이고 풀이 차지 않으며 읽기는 끝까지 정상이다)",
+     "F89-R (같은 db01, 같은 운영자 sudo psql 줄: 앱 계정을 로그인 불가로 바꾸고 세션을 끊어 연결이 사라지고 모든 요청이 FATAL 로 실패. F38-P 는 연결이 그대로이고 FATAL 이 없으며 쓰기 문장만 실패한다)",
+     "F88-R (같은 '신청과 처리만 503, 읽기 정상' 증상: SMS 전용 dbsvr01 에서 처리 이력 키 생성기를 되돌려 기본 키 중복. F38-P 는 오류 문구가 읽기 전용이고 키, 표 상태가 아니라 인스턴스 설정이 바뀌었다)",
+     "F90-R (같은 '일부 경로만 즉시 503' 꼴: SMS 전용 dbsvr01 에서 열 이름을 먼저 바꿔 그 열을 부르는 조회와 신청만 실패. F38-P 는 조회가 정상이고 모든 쓰기가 같은 읽기 전용 문구로 실패한다)"
+    ]
+   },
+   "scoring": {
+    "granularity": "node",
+    "accept": [
+     "db01",
+     "73343434-0302-468f-b738-643aec7ab84b",
+     "17a5d386-4f83-42c2-9e05-e7eecbafeb74",
+     "0f14cf70-f160-46e8-be14-f050ee3b4de9"
+    ],
+    "partial": [
+     "was01",
+     "bda0dfa8-d90c-455f-b4ae-d20fcb0ae7bd",
+     "was02",
+     "ebdf15e2-477d-4c8f-9afc-f4c4b1baf69b",
+     "web01",
+     "c5f7161d-74ea-431d-90a7-09a9d534098f"
+    ]
+   },
+   "title_ko": "민원 포털 DB 서버 db01 에서 운영자의 SQL 세션이 sudo -u postgres psql 로 인스턴스 설정 default_transaction_read_only 를 on 으로 써 넣고(ALTER SYSTEM SET) 다시 읽혀(SELECT pg_reload_conf()) PostgreSQL 인스턴스 전체가 읽기 전용이 됨. 다음 트랜잭션부터 두 WAS 풀 연결을 포함한 모든 세션이 읽기 전용이라 민원 신청과 담당자 처리가 'cannot execute INSERT / SELECT FOR UPDATE in a read-only transaction' 으로 몇 ms 안에 503 이 되고, 조회, 목록, 검색, 로그인, 통계는 정상이며 PostgreSQL, db01, 망, WAS 는 멀쩡함",
+   "description_ko": "민원 포털은 SMS 와 NMS 로만 관제되는 VM 3계층 테스트베드다: web01(192.168.124.11)의 Apache httpd 가 /petition/ 을 was01, was02(192.168.125.11, .12)의 Tomcat 으로 넘기고, 그 Spring 앱이 라우터 rt-core01 너머 db01(192.168.126.11:5432)의 PostgreSQL 16 에 Tomcat JDBC 풀로 붙는다. 풀은 연결을 며칠씩 쥐고(2026-12-08 DB 재시작 뒤 WAS 마다 약 2, 그 전 약 5) 스스로 읽기 전용 여부를 정하지 않아 트랜잭션마다 서버 기본값을 따른다. 운영자 계정 sysop 은 하루에도 여러 번 db01 에 들어와 읽기 점검(sudo systemctl status, PostgreSQL 로그 tail)을 한다. 이번에는 그 SQL 세션이 postgres 계정으로 'sudo -u postgres psql -X -d petition -c \"ALTER SYSTEM SET default_transaction_read_only = on\"' 과 'sudo -u postgres psql -X -d petition -c \"SELECT pg_reload_conf()\"' 을 친다(재구성: 왜 인스턴스 전체에 걸었는지는 원본도 시나리오도 말하지 않는다). 다시 읽기 뒤 모든 백엔드가 다음 트랜잭션을 읽기 전용으로 시작한다. 민원 신청(PetitionRepository.create, @Transactional, INSERT INTO petition ... RETURNING)은 'ERROR: cannot execute INSERT in a read-only transaction', 담당자 처리(PetitionRepository.process, @Transactional, SELECT ... FOR UPDATE)는 'ERROR: cannot execute SELECT FOR UPDATE in a read-only transaction' 으로 실패하고 ApiExceptionHandler 가 'database access failed' ERROR 를 남기고 몇 ms 안에 503 을 낸다. 접수번호 조회, 내 민원, 공개 검색, 담당자 함, 통계, 로그인은 같은 연결로 그대로 성공하고 연결은 끊기지 않는다(FATAL, 기다림, 풀 고갈 없음). 포털 HTTP 요청의 약 17% 가 실패한다(여정 몫 신청 8%, 담당자 처리 11% 가 HTTP 요청 몫으로 각각 약 7%, 약 10%). 약 10분 뒤 운영자가 설정을 되돌리면(ALTER SYSTEM RESET, pg_reload_conf) 다음 쓰기부터 성공한다.",
+   "cause_ko": "db01 에서 ALTER SYSTEM SET default_transaction_read_only = on 과 SELECT pg_reload_conf()(운영자 세션, sudo -u postgres psql) → 모든 세션의 다음 트랜잭션이 읽기 전용 → WAS 풀의 INSERT 와 SELECT ... FOR UPDATE 가 SQLSTATE 25006 'cannot execute ... in a read-only transaction' 으로 실패(로그 감시가 읽는 PostgreSQL 로그의 ERROR) → 두 WAS 'database access failed' ERROR → POST /api/petitions 와 POST /api/staff/petitions/{id}/process 503 → 읽기, 로그인, 연결은 영향 없음",
+   "injection_summary_ko": "db01 에 vmdb.lock 모드 read-only-default(운영자 경로). 실행기가 관리 연결로 default_transaction_read_only 가 off 이고 postgresql.auto.conf 에 줄이 없으며 DB, 계정 단위 설정이 그 이름을 쓰지 않고, 포털이 처리 이력 표에 분당 60행 이상 넣고 있는지(15초 n_tup_ins) 확인한 뒤 가드(설정이 on 이거나 파일에 줄이 있으면 RESET 과 다시 읽기)를 건다. 그다음 러너가 운영자 sysop 의 새 ssh 로그인을 열어 psql 두 줄을 친다. cleanup 은 운영자가 ALTER SYSTEM RESET default_transaction_read_only 와 SELECT pg_reload_conf() 를 치고, 남은 것은 root 가 한 뒤 가드를 푼다. 표, 행, 계정, /etc 파일, 프로세스, 서비스는 건드리지 않는다.",
+   "user_impact_ko": "약 10분 동안 시민은 민원을 신청하지 못하고 담당자는 처리하지 못한다: POST /petition/api/petitions 와 POST /petition/api/staff/petitions/{id}/process 가 몇 ms 안에 503 (포털 전체 요청의 약 17%, 상주 부하에서 초당 약 2 ~ 5건의 쓰기 실패). 접수번호 조회, 내 민원, 공개 검색, 담당자 함, 통계, 로그인은 200 이다. 처리가 막혀 열린 민원이 쌓이며, 실패한 트랜잭션은 되돌려져 잃는 데이터는 없다.",
+   "distinguishing_evidence_ko": "db01 PostgreSQL 로그 감시에 운영자 sudo psql 두 줄(ALTER SYSTEM SET default_transaction_read_only = on, SELECT pg_reload_conf()) 시각부터 되돌림 줄까지 'petition_app@petition ERROR:  cannot execute INSERT in a read-only transaction' 과 '... SELECT FOR UPDATE in a read-only transaction' 이 이어진다. 쓰기 경로만 즉시 실패하고, 같은 연결의 읽기, 연결 표본(WAS → 5432 그대로), postgres 프로세스, db01 자원은 그대로다. 표 잠금(F86-R)이면 쓰기가 기다리다 풀이 차고, 계정 변경(F89-R)이면 FATAL 과 연결 끊김이 나고, 스키마나 키 변경(F90-R, F88-R)이면 오류가 열이나 키를 말한다.",
+   "injected_fault": {
+    "profile": "vmdb.lock",
+    "companions": [],
+    "levels": [
+     {
+      "id": "approved-fixed-f38-p",
+      "parameters": {
+       "host": "192.168.127.41",
+       "node": "db01",
+       "mode": "read-only-default",
+       "setting": "default_transaction_read_only",
+       "probe_table": "petition_history",
+       "min_writes_per_min": 60
+      }
+     }
+    ]
+   },
+   "story_ko": {
+    "overview": "운영자가 DB 서버(PostgreSQL, db01, 192.168.126.11)의 인스턴스 설정을 읽기 전용으로 바꾸고 다시 읽혀, 되돌릴 때까지 민원 포털의 신청과 담당자 처리만 모두 실패한다.",
+    "injected_fault": "운영자가 db01 에 로그인해 sudo -u postgres psql 로 default_transaction_read_only 를 on 으로 써 넣고(ALTER SYSTEM SET) 설정을 다시 읽힌 뒤, 약 10분 뒤 되돌리고(ALTER SYSTEM RESET) 다시 읽힌다.",
+    "propagation": [
+     {
+      "stage": "초기",
+      "text": "db01 auth.log 감시(auth-log-db01)와 syslog 에 운영자의 ALTER SYSTEM 과 다시 읽기 sudo 줄이 남고, 몇 초 안에 PostgreSQL 로그 감시(postgresql-db01)에 읽기 전용 트랜잭션에서 INSERT, SELECT FOR UPDATE 를 할 수 없다는 ERROR 가 쓰기마다 들어온다."
+     },
+     {
+      "stage": "쓰기 장애",
+      "text": "WAS 두 대(Tomcat, was01, 192.168.125.11, was02, 192.168.125.12)가 신청과 처리 요청마다 'database access failed' ERROR 와 503 을 내고 웹 서버(Apache, web01, 192.168.124.11) 접근 로그의 5xx 가 쓰기 경로에 몰린다. 조회, 목록, 검색, 로그인은 같은 연결로 정상이고 연결, postgres 프로세스, db01 자원은 평시 그대로다."
+     },
+     {
+      "stage": "회복",
+      "text": "운영자가 설정을 되돌리고 다시 읽히면 다음 쓰기부터 성공하고 오류 줄이 그친다."
+     }
+    ],
+    "root_cause": "근본 원인은 db01 에서 운영자의 SQL 세션이 인스턴스 전체를 읽기 전용으로 만든 설정 변경(default_transaction_read_only = on 과 다시 읽기)이다. 쓰기를 거절한 PostgreSQL 과 오류를 크게 남긴 WAS, 웹 서버는 피해자다.",
+    "design_notes": [
+     "주입: vmdb.lock 새 모드 read-only-default. 실행기 opsjob 이 가드(설정이 on 이거나 postgresql.auto.conf 에 줄이 있으면 ALTER SYSTEM RESET 과 다시 읽기)를 먼저 건 뒤 러너가 운영자 sysop 의 새 ssh 로그인으로 sudo -u postgres psql 두 줄(ALTER SYSTEM SET default_transaction_read_only = on, SELECT pg_reload_conf())을 친다. cleanup 은 운영자의 RESET 과 다시 읽기, 못 하면 root 가 같은 일을 한다",
+     "강도: preflight 가 설정이 설치 기본(off, 파일 줄 0)이고 DB, 계정 단위 덮어쓰기가 없으며 처리 이력 표 쓰기가 분당 60 이상일 때만 주입한다. ALTER SYSTEM 과 pg_reload_conf() 는 표 잠금을 잡지 않아 다른 세션을 줄 세우지 않는다",
+     "피해 꼴: 쓰기 경로만 몇 ms 안에 503(포털 HTTP 요청의 약 17%), 읽기와 로그인은 정상, 연결과 풀은 그대로. 기다림이 없어 부하기 10초 시간 초과(필수 중단)에 닿지 않는다. 판정은 로그인을 잃지 않아 장애 내내 실리는 민원 신청의 비정상 비율이다",
+     "관측 근거: db01 auth.log 감시와 syslog 의 운영자 sudo psql 두 줄, PostgreSQL 로그 감시의 읽기 전용 ERROR, 두 WAS 앱 로그 ERROR, 접근 로그의 쓰기 경로 503. FATAL 이 없고 연결, postgres 프로세스, db01 자원이 그대로인 것이 배제 근거다. 녹화 전이라 모두 설계 예상이다",
+     "원본 사례: Vapi 2025-01-21(운영 DB 에 붙은 SQL 클라이언트의 읽기 전용 설정이 모든 세션에 퍼져 갱신, 삽입, 삭제가 막히고 API 가 멈춤, DB 재시작으로 복구)",
+     "대조: F38-R 은 같은 원본을 음식배달 MySQL 의 SET GLOBAL read_only 로 낸다. F86-R 은 같은 db01 에서 쓰기가 표 잠금 뒤에 기다리다 풀이 찬다. F89-R 은 같은 db01 운영자 psql 줄이지만 계정이 막혀 연결이 끊기고 모든 요청이 실패한다"
+    ]
+   }
   }
  }
 }

@@ -141,7 +141,8 @@ class DataNetworkExecutorFoundationTests(unittest.TestCase):
             # 2026-12-08: F88-R(후보, 고정 evaluation, SMS 전용 민원 포털 운영자 처리 이력 시퀀스 되돌림)이 끝에 붙어 F80-H 가 끝 6개에서 빠졌다.
             # 2026-12-08: F89-R(후보, 고정 evaluation, 민원 포털 운영자 DB 앱 계정 로그인 불가)이 끝에 붙어 F84-R 이 끝 6개에서 빠졌다.
             # 2026-12-08: F90-R(후보, 고정 evaluation, SMS 전용 민원 포털 운영자 열 이름 선적용)이 끝에 붙어 F85-R 이 끝 6개에서 빠졌다.
-            ["F86-R", "F87-R", "F39-P", "F88-R", "F89-R", "F90-R"],
+            # 2026-12-08: F38-P(후보, 고정 evaluation, 민원 포털 운영자 인스턴스 읽기 전용 설정)가 끝에 붙어 F86-R 이 끝 6개에서 빠졌다.
+            ["F87-R", "F39-P", "F88-R", "F89-R", "F90-R", "F38-P"],
         )
 
         # F02-P was parked on 2026-07-27 (nothing in food queries

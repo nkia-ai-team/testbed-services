@@ -86,6 +86,14 @@ CONTRACTS: dict[str, dict[str, Any]] = {
         "probe_index": "petition_receipt_no_key",
         "min_reads_per_min": 60,
     },
+    "F38-P": {
+        "host": "192.168.127.41",
+        "node": "db01",
+        "mode": "read-only-default",
+        "setting": "default_transaction_read_only",
+        "probe_table": "petition_history",
+        "min_writes_per_min": 60,
+    },
 }
 KEYS = {"host", "node", "unit", "description", "app_name", "table", "lock_mode", "runtime_seconds"}
 DROP_INDEX_KEYS = {"host", "node", "mode", "table", "index", "load_pct"}
@@ -94,7 +102,8 @@ EXPORT_KEYS = {"host", "node", "mode", "unit", "description", "app_name", "table
 SEQUENCE_KEYS = {"host", "node", "mode", "table", "column", "rewind_rows", "min_writes_per_min"}
 ROLE_KEYS = {"host", "node", "mode", "role", "min_sessions"}
 COLUMN_KEYS = {"host", "node", "mode", "table", "column", "new_name", "probe_index", "min_reads_per_min"}
-MODES = ("drop-index", "export", "sequence-rewind", "login-disable", "column-rename")
+READONLY_KEYS = {"host", "node", "mode", "setting", "probe_table", "min_writes_per_min"}
+MODES = ("drop-index", "export", "sequence-rewind", "login-disable", "column-rename", "read-only-default")
 
 
 def check_drop_index(p: dict[str, Any]) -> list[str]:
@@ -219,6 +228,30 @@ def check_column_rename(p: dict[str, Any]) -> list[str]:
             str(db.LONG_XACT_SECONDS)]
 
 
+# Mode read-only-default (added for F38-P, the modes above stay as they were): an operator's SQL session makes the whole
+# instance read-only through the operator path. The operator logs in to the database VM and, with `sudo -u postgres psql`,
+# runs ALTER SYSTEM SET <setting> = on and SELECT pg_reload_conf() (vmdb_executor_common READONLY_BODY). Preflight refuses
+# unless the setting is off as installed with no database or role setting naming it, and the portal writes to the probe
+# table at the contract's rate now. The guard is armed first and resets the setting; cleanup has the operator do it, and
+# the executor does whatever is left as root.
+#
+# F38-P (Vapi 2025-01-21 rebuilt on db01, the PostgreSQL counterpart of F38-R): after the reload every session of the
+# instance starts its transactions read-only. The portal's submissions (INSERT) and staff actions (SELECT ... FOR UPDATE,
+# UPDATE) answer 503 within milliseconds ('cannot execute ... in a read-only transaction'); its lookups, lists, searches,
+# logins and statistics run as before.
+def check_read_only_default(p: dict[str, Any]) -> list[str]:
+    vm.exact_keys(p, READONLY_KEYS, PROFILE_ID)
+    node = vm.vm_named(p, ("db",))
+    if node != vm.testbed_of(p).role_vm("db"):
+        raise ExecutorError("vmdb executors run on the testbed's database VM")
+    if p["setting"] not in db.READONLY_SETTINGS:
+        raise ExecutorError(f"setting must be one of {db.READONLY_SETTINGS}")
+    if p["probe_table"] not in db.READONLY_PROBE_TABLES:
+        raise ExecutorError(f"probe_table must be one of {db.READONLY_PROBE_TABLES}")
+    writes = vm.integer(p["min_writes_per_min"], "min_writes_per_min", 10, 3000)
+    return [p["setting"], p["probe_table"], str(writes), str(db.READONLY_PROBE_SECONDS)]
+
+
 def check_parameters(p: dict[str, Any]) -> list[str]:
     if isinstance(p, dict) and "mode" in p:
         if p["mode"] not in MODES:
@@ -231,6 +264,8 @@ def check_parameters(p: dict[str, Any]) -> list[str]:
             return check_login_disable(p)
         if p["mode"] == "column-rename":
             return check_column_rename(p)
+        if p["mode"] == "read-only-default":
+            return check_read_only_default(p)
         return check_drop_index(p)
     vm.exact_keys(p, KEYS, PROFILE_ID)
     head = db.common_args(p)
@@ -264,6 +299,8 @@ def build_invocation(plan: dict[str, Any], action: str) -> tuple[list[str], byte
         return vm.vm_invocation(plan, action, p, db.ROLE_BODY, args, vm.operator_dispatch())
     if p.get("mode") == "column-rename":
         return vm.vm_invocation(plan, action, p, db.COLUMN_BODY, args, vm.operator_dispatch())
+    if p.get("mode") == "read-only-default":
+        return vm.vm_invocation(plan, action, p, db.READONLY_BODY, args, vm.operator_dispatch())
     return vm.vm_invocation(plan, action, p, db.NODE_BODY, args)
 
 

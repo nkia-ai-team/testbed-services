@@ -19,7 +19,7 @@ state as files and log every call:
   command runs in the background and the unit is active while it lives.
 - psql, conntrack, sysctl: just enough to answer the executors' queries (vmdb.lock drop-index: index-present, idx-scans;
   vmdb.lock export: the script on stdin, tup-ins; vmdb.lock login-disable: role-login, role-terminated;
-  vmdb.lock column-rename: col-state).
+  vmdb.lock column-rename: col-state; vmdb.lock read-only-default: ro-live, ro-file).
 The U8 guard keeps its own fake systemd (node_guard_fakes).
 """
 from __future__ import annotations
@@ -212,6 +212,16 @@ case "$sql" in
   *"RENAME COLUMN category TO "*) echo "0|1" >"$VM_SANDBOX/col-state"; echo "ALTER TABLE" ;;
   *"RENAME COLUMN "*" TO category") echo "1|0" >"$VM_SANDBOX/col-state"; echo "ALTER TABLE" ;;
   *"xact_start < now()"*) echo "${FAKE_LONG_XACTS:-0}" ;;
+  # vmdb.lock mode read-only-default: the setting in force is the file ro-live (absent = off), its lines in
+  # postgresql.auto.conf the file ro-file (absent = 0); ALTER SYSTEM writes the file, pg_reload_conf() makes it the
+  # setting in force. FAKE_SETTING_UNREADABLE for settings psql cannot read, FAKE_SETTING_OVERRIDES database or role
+  # settings naming it (default 0).
+  *"FROM pg_file_settings WHERE name"*) if [[ -n "${FAKE_SETTING_UNREADABLE:-}" ]]; then exit 2; fi
+    printf '%s|%s\n' "$(cat "$VM_SANDBOX/ro-live" 2>/dev/null || echo off)" "$(cat "$VM_SANDBOX/ro-file" 2>/dev/null || echo 0)" ;;
+  *"FROM pg_db_role_setting"*) echo "${FAKE_SETTING_OVERRIDES:-0}" ;;
+  "ALTER SYSTEM SET "*" = on") echo 1 >"$VM_SANDBOX/ro-file"; echo "ALTER SYSTEM" ;;
+  "ALTER SYSTEM RESET "*) echo 0 >"$VM_SANDBOX/ro-file"; echo "ALTER SYSTEM" ;;
+  "SELECT pg_reload_conf()") if [[ "$(cat "$VM_SANDBOX/ro-file" 2>/dev/null || echo 0)" == 0 ]]; then echo off; else echo on; fi >"$VM_SANDBOX/ro-live"; echo t ;;
   # vmdb.lock mode sequence-rewind: one identity sequence whose next key is the file seq-next (absent = newest + 1), the
   # table's newest key seq-newest (absent = 7000000), FAKE_SEQ_TAKEN keys taken below it, FAKE_NO_SEQ for no sequence.
   # setval with greatest() (the undo) moves it to the largest of its three values; the operator's literal setval moves it there.

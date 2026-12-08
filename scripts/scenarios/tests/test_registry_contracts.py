@@ -168,7 +168,8 @@ class RegistryContractTests(unittest.TestCase):
         # 2026-12-08: 155 → 156. F88-R(후보) 추가. vmdb.lock 에 새 모드 sequence-rewind 와 계약(프로파일 수는 그대로).
         # 2026-12-08: 156 → 157. F89-R(후보) 추가. vmdb.lock 에 새 모드 login-disable 과 계약(프로파일 수는 그대로).
         # 2026-12-08: 157 → 158. F90-R(후보) 추가. vmdb.lock 에 새 모드 column-rename 과 계약(프로파일 수는 그대로).
-        self.assertEqual(len(self.catalog["scenarios"]), 158)
+        # 2026-12-08: 158 → 159. F38-P(후보) 추가. vmdb.lock 에 새 모드 read-only-default 와 계약(프로파일 수는 그대로).
+        self.assertEqual(len(self.catalog["scenarios"]), 159)
         # 2026-11-19: 시나리오 수는 그대로. 프로파일 36 → 48(civil-petition VM 실행기 12개 신설, v4 T4S. 계약 0개라 시나리오가 아직 쓰지 않는다).
         self.assertEqual(len(self.profiles["profiles"]), 48)
         known = set(self.profiles["profiles"])
@@ -408,6 +409,8 @@ class RegistryContractTests(unittest.TestCase):
             "F89-R",
             # 2026-12-08: SMS 전용 민원 포털(civil-petition-sms) DB 서버 dbsvr01 에서 운영자가 다음 릴리스의 스키마 단계를 WAR 보다 먼저 적용(sudo -u postgres psql, ALTER TABLE petition RENAME COLUMN category TO petition_type)해 지금 도는 WAR 의 접수번호 조회와 민원 신청이 없는 열로 503(Onfido 2024-10-18 재구성, vmdb.lock 새 모드 column-rename 과 첫 계약). 새 후보, 설계 강도 1단 고정 evaluation.
             "F90-R",
+            # 2026-12-08: 민원 포털(civil-petition) DB 서버 db01 에서 운영자의 SQL 세션이 인스턴스 설정 default_transaction_read_only 를 on 으로 써 넣고 다시 읽혀(sudo -u postgres psql, ALTER SYSTEM SET 과 SELECT pg_reload_conf()) 모든 세션이 읽기 전용이 되어 민원 신청과 담당자 처리만 몇 ms 안에 503(Vapi 2025-01-21 재구성, F38-R 의 PostgreSQL 판, vmdb.lock 새 모드 read-only-default 와 첫 계약). 새 후보, 설계 강도 1단 고정 evaluation.
+            "F38-P",
         }
         for scenario in self.catalog["scenarios"]:
             plan = compile_plan_module.compile_plan(scenario["slug"])
@@ -1002,6 +1005,8 @@ class RegistryContractTests(unittest.TestCase):
             "F89-R",
             # 2026-12-08: SMS 전용 민원 포털(civil-petition-sms) DB 서버 dbsvr01 에서 운영자가 다음 릴리스의 스키마 단계를 WAR 보다 먼저 적용(sudo -u postgres psql, ALTER TABLE petition RENAME COLUMN category TO petition_type)해 지금 도는 WAR 의 접수번호 조회와 민원 신청이 없는 열로 503(Onfido 2024-10-18 재구성, vmdb.lock 새 모드 column-rename 과 첫 계약). 새 후보, 설계 강도 1단 고정 evaluation.
             "F90-R",
+            # 2026-12-08: 민원 포털(civil-petition) DB 서버 db01 에서 운영자의 SQL 세션이 인스턴스 설정 default_transaction_read_only 를 on 으로 써 넣고 다시 읽혀(sudo -u postgres psql, ALTER SYSTEM SET 과 SELECT pg_reload_conf()) 모든 세션이 읽기 전용이 되어 민원 신청과 담당자 처리만 몇 ms 안에 503(Vapi 2025-01-21 재구성, F38-R 의 PostgreSQL 판, vmdb.lock 새 모드 read-only-default 와 첫 계약). 새 후보, 설계 강도 1단 고정 evaluation.
+            "F38-P",
             },
         )
         self.assertEqual(
@@ -1240,6 +1245,8 @@ class RegistryContractTests(unittest.TestCase):
             "F89-R",
             # 2026-12-08: SMS 전용 민원 포털(civil-petition-sms) DB 서버 dbsvr01 에서 운영자가 다음 릴리스의 스키마 단계를 WAR 보다 먼저 적용(sudo -u postgres psql, ALTER TABLE petition RENAME COLUMN category TO petition_type)해 지금 도는 WAR 의 접수번호 조회와 민원 신청이 없는 열로 503(Onfido 2024-10-18 재구성, vmdb.lock 새 모드 column-rename 과 첫 계약). 새 후보, 설계 강도 1단 고정 evaluation.
             "F90-R",
+            # 2026-12-08: 민원 포털(civil-petition) DB 서버 db01 에서 운영자의 SQL 세션이 인스턴스 설정 default_transaction_read_only 를 on 으로 써 넣고 다시 읽혀(sudo -u postgres psql, ALTER SYSTEM SET 과 SELECT pg_reload_conf()) 모든 세션이 읽기 전용이 되어 민원 신청과 담당자 처리만 몇 ms 안에 503(Vapi 2025-01-21 재구성, F38-R 의 PostgreSQL 판, vmdb.lock 새 모드 read-only-default 와 첫 계약). 새 후보, 설계 강도 1단 고정 evaluation.
+            "F38-P",
             ],
         )
         for scenario in self.catalog["scenarios"]:
@@ -1472,8 +1479,9 @@ class RegistryContractTests(unittest.TestCase):
         # 2026-12-08: F88-R(후보, 고정 evaluation, SMS 전용 민원 포털 운영자 처리 이력 시퀀스 되돌림)이 끝에 붙어 F84-R 이 끝 5개에서 빠졌다.
         # 2026-12-08: F89-R(후보, 고정 evaluation, 민원 포털 운영자 DB 앱 계정 로그인 불가)이 끝에 붙어 F85-R 이 끝 5개에서 빠졌다.
         # 2026-12-08: F90-R(후보, 고정 evaluation, SMS 전용 민원 포털 운영자 열 이름 선적용)이 끝에 붙어 F86-R 이 끝 5개에서 빠졌다.
+        # 2026-12-08: F38-P(후보, 고정 evaluation, 민원 포털 운영자 인스턴스 읽기 전용 설정)가 끝에 붙어 F87-R 이 끝 5개에서 빠졌다.
         self.assertEqual(self.controllers["live_scenario_ids"][-5:],
-                         ["F87-R", "F39-P", "F88-R", "F89-R", "F90-R"])
+                         ["F39-P", "F88-R", "F89-R", "F90-R", "F38-P"])
 
     def test_every_live_primary_plan_binds_controller_levels_for_runtime_apply(self) -> None:
         catalog_by_id = {item["id"]: item for item in self.catalog["scenarios"]}

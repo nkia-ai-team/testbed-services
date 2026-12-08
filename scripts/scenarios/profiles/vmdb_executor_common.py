@@ -573,3 +573,100 @@ op_remove_script() {
   if [[ "$(cols)" == "0|1" ]]; then op_line sudo -u postgres psql -X -d "$db" -c "ALTER TABLE $table RENAME COLUMN $new TO $column"; fi
 }
 '''
+
+
+# vmdb.lock mode read-only-default (added for F38-P, the modes above stay as they were): an operator's SQL session makes
+# the whole instance read-only, through the operator path. The operator logs in to the database VM and, with
+# `sudo -u postgres psql`, writes the instance setting default_transaction_read_only = on into postgresql.auto.conf
+# (ALTER SYSTEM SET) and has the server read its settings again (SELECT pg_reload_conf()). Every session, the pools' open
+# connections included, starts its next transaction read-only, so every INSERT, UPDATE and SELECT ... FOR UPDATE of the
+# portal fails at once with 'cannot execute <statement> in a read-only transaction' (ERROR, in the server log the log
+# monitor tails) while every plain read, every login and every connection goes on as before. The sudo COMMAND= lines in
+# auth.log are the change's own trace; the reload's 'received SIGHUP' and 'parameter ... changed' lines are LOG level and
+# stay in the server's local log. ALTER SYSTEM and pg_reload_conf() run in a read-only transaction too (PostgreSQL counts
+# ALTER SYSTEM as strictly read-only), so the operator and the executor can take it back from the read-only state.
+#
+# No state file of its own: the change is a line of postgresql.auto.conf, which a reboot keeps (the server comes up
+# read-only), so state, cleanup and the guard read the setting in force and the file's lines (pg_settings,
+# pg_file_settings) and reset it whenever either is not as installed. A setting psql cannot read counts as the change
+# still there: cleanup then keeps the guard armed and recovery waits.
+#
+# Preflight measures whether the change will hurt (principle 9): the portal has to write to the probe table at the
+# contract's rate now (the statistics collector's n_tup_ins over the probe window). It also refuses when a database or
+# role setting names the parameter: such a setting outranks the instance's and the portal's sessions would not follow.
+READONLY_SETTINGS = ("default_transaction_read_only",)
+READONLY_PROBE_TABLES = ("petition", "petition_history")
+READONLY_PROBE_SECONDS = 15
+
+# set -- <act> <setting> <probe table> <min writes per minute> <probe seconds>
+READONLY_BODY = vm.OPERATOR_FUNCTIONS + br'''act="$1"; setting="$2"; table="$3"; min_writes="$4"; probe="$5"
+job="setting-$setting"
+db="${PETITION_DB:-petition}"
+pg_setpriv="${PG_SETPRIV:-setpriv}"
+probe="${READONLY_PROBE_SECONDS:-$probe}"
+as_postgres() { "$pg_setpriv" --reuid=postgres --regid=postgres --init-groups --reset-env -- "$@"; }
+pq() { as_postgres psql -X -q -At -d "$db" -c "$1"; }
+now_sql="SELECT (SELECT setting FROM pg_settings WHERE name = '$setting') || '|' || (SELECT count(*) FROM pg_file_settings WHERE name = '$setting' AND sourcefile LIKE '%postgresql.auto.conf')"
+# "<in force>|<lines in postgresql.auto.conf>": off|0 as installed; on|1 once the operator's change is read.
+current() { pq "$now_sql"; }
+state() {
+  local c
+  if ! c=$(current); then echo ours; return 0; fi
+  case "$c" in
+    "off|0") echo default ;;
+    "on|"*|*"|"[1-9]*) echo ours ;;
+    *) echo missing ;;
+  esac
+}
+written() { pq "SELECT coalesce(sum(n_tup_ins), 0) FROM pg_stat_user_tables WHERE relname = '$table'"; }
+overrides() { pq "SELECT count(*) FROM pg_db_role_setting WHERE array_to_string(setconfig, ',') LIKE '%$setting=%'"; }
+check() {
+  local c n a b t0 t1 per_min
+  command -v psql >/dev/null
+  [[ "$(pq 'SELECT 1')" == 1 ]] || { echo "psql cannot reach $db" >&2; exit 1; }
+  c=$(current) || { echo "cannot read $setting" >&2; exit 1; }
+  # Set already (or half set): not_default refuses next.
+  if [[ "$c" != "off|0" ]]; then return 0; fi
+  n=$(overrides)
+  if (( n > 0 )); then echo "$n database or role settings name $setting; the instance's setting would not reach the portal's sessions" >&2; exit 1; fi
+  if [[ -z "$op_home" || ! -d "$op_home" ]]; then echo "no home for $operator" >&2; exit 1; fi
+  t0=$(date +%s%N); a=$(written)
+  sleep "$probe"
+  b=$(written); t1=$(date +%s%N)
+  per_min=$(( (b - a) * 60000000000 / (t1 - t0) ))
+  echo "$setting off, writes to $table $(( b - a )) in $(( (t1 - t0) / 1000000 )) ms, ${per_min}/min (needs ${min_writes}/min)" >&2
+  if (( per_min < min_writes )); then echo "the portal writes too little to $table now; try at a busier hour" >&2; exit 1; fi
+}
+undo_body() {
+  printf 'ro_now=$(%q --reuid=postgres --regid=postgres --init-groups --reset-env -- psql -X -q -At -d %q -c %q || true)\n' \
+    "$pg_setpriv" "$db" "$now_sql"
+  printf 'if [[ "$ro_now" == "on|"* || "$ro_now" == *"|"[1-9]* ]]; then\n'
+  printf '  %q --reuid=postgres --regid=postgres --init-groups --reset-env -- psql -X -q -d %q -c %q\n' "$pg_setpriv" "$db" \
+    "ALTER SYSTEM RESET $setting"
+  printf '  %q --reuid=postgres --regid=postgres --init-groups --reset-env -- psql -X -q -d %q -c %q\n' "$pg_setpriv" "$db" \
+    "SELECT pg_reload_conf()"
+  printf 'fi\n'
+}
+apply() { echo "an operator change goes through the operator session" >&2; exit 2; }
+# What is left after the operator's undo (or all of it when the operator session could not run): root resets the line and
+# has the server read its settings again, then waits a few seconds for the reload to reach new sessions.
+remove() {
+  local c _
+  c=$(current)
+  if [[ "$c" == "off|0" ]]; then return 0; fi
+  pq "ALTER SYSTEM RESET $setting" >/dev/null
+  pq "SELECT pg_reload_conf()" >/dev/null
+  for _ in 1 2 3 4 5 6 7 8 9 10; do if [[ "$(current)" == "off|0" ]]; then return 0; fi; sleep 0.5; done
+}
+# The operator's commands: psql as the database's own account, one statement each.
+op_apply_script() {
+  op_line sudo -u postgres psql -X -d "$db" -c "ALTER SYSTEM SET $setting = on"
+  op_line sudo -u postgres psql -X -d "$db" -c "SELECT pg_reload_conf()"
+}
+op_remove_script() {
+  if [[ "$(current)" != "off|0" ]]; then
+    op_line sudo -u postgres psql -X -d "$db" -c "ALTER SYSTEM RESET $setting"
+    op_line sudo -u postgres psql -X -d "$db" -c "SELECT pg_reload_conf()"
+  fi
+}
+'''

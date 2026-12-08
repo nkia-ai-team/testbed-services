@@ -4534,6 +4534,8 @@ else:
             "F89-R",
             # 2026-12-08: SMS 전용 민원 포털(civil-petition-sms) DB 서버 dbsvr01 에서 운영자가 다음 릴리스의 스키마 단계를 WAR 보다 먼저 적용(sudo -u postgres psql, ALTER TABLE petition RENAME COLUMN category TO petition_type)해 지금 도는 WAR 의 접수번호 조회와 민원 신청이 없는 열로 503(Onfido 2024-10-18 재구성, vmdb.lock 새 모드 column-rename 과 첫 계약). 새 후보, 설계 강도 1단 고정 evaluation.
             "F90-R",
+            # 2026-12-08: 민원 포털(civil-petition) DB 서버 db01 에서 운영자의 SQL 세션이 인스턴스 설정 default_transaction_read_only 를 on 으로 써 넣고 다시 읽혀(sudo -u postgres psql, ALTER SYSTEM SET 과 SELECT pg_reload_conf()) 모든 세션이 읽기 전용이 되어 민원 신청과 담당자 처리만 몇 ms 안에 503(Vapi 2025-01-21 재구성, F38-R 의 PostgreSQL 판, vmdb.lock 새 모드 read-only-default 와 첫 계약). 새 후보, 설계 강도 1단 고정 evaluation.
+            "F38-P",
         }
         catalog = json.loads((ROOT / "catalog.json").read_text())
         actual = {row["id"] for row in catalog["scenarios"] if compiler.compile_plan(row["slug"])["live_allowed"]}
@@ -7434,6 +7436,180 @@ kill $server
         self.assertNotIn(b"F89", stdin)
         self.assertIn(b"op_session", stdin)
         self.assertIn(b"rolcanlogin", stdin)
+
+    def test_read_only_default_goes_the_operator_way_and_is_reset_again(self) -> None:
+        """vmdb.lock mode read-only-default (F38-P): preflight refuses while the portal writes too little to the probe table,
+        while a database or role setting names the parameter, or when the setting is not as installed; the operator logs in
+        and, with sudo -u postgres psql, writes the setting (ALTER SYSTEM SET) and has the server read it (pg_reload_conf):
+        the two auth.log COMMAND lines are the cause trace. Cleanup has the operator reset it and reload, root does what is
+        left, and the guard does it when cleanup never comes."""
+        lock = self.module("vmdb.lock")
+        params = json.loads(json.dumps(lock.CONTRACTS["F38-P"]))
+        env = {**self.env, "READONLY_PROBE_SECONDS": "1"}
+        call = lambda action: vm_sandbox.runner_call(lock, "vmdb.lock", params, action, env)  # noqa: E731
+        read = lambda name, dflt: (self.tmp / name).read_text().strip() if (self.tmp / name).exists() else dflt  # noqa: E731
+        now = lambda: f"{read('ro-live', 'off')}|{read('ro-file', '0')}"  # noqa: E731
+        logins = lambda: [l for l in vm_sandbox.logged(self.tmp, "ssh-log") if l.startswith("login ")]  # noqa: E731
+        prefix = f"sysop : TTY=pts/0 ; PWD={self.tmp / 'home'} ; USER=postgres ; COMMAND=psql -X -d petition -c "
+        # A quiet hour: the portal barely writes. Refused before anything changes.
+        env["FAKE_WRITE_STEP"] = "0"
+        rc, _, err = call("preflight")
+        self.assertEqual(rc, 1)
+        self.assertIn("the portal writes too little to petition_history now; try at a busier hour", err)
+        env["FAKE_WRITE_STEP"] = "20"
+        # A database or role setting names the parameter: the instance's setting would not reach the portal. Refused.
+        env["FAKE_SETTING_OVERRIDES"] = "1"
+        rc, _, err = call("preflight")
+        self.assertEqual(rc, 1)
+        self.assertIn("1 database or role settings name default_transaction_read_only", err)
+        del env["FAKE_SETTING_OVERRIDES"]
+        # A line already in postgresql.auto.conf (not read yet): not as installed. Refused.
+        (self.tmp / "ro-file").write_text("1\n")
+        rc, _, err = call("preflight")
+        self.assertEqual(rc, 1)
+        self.assertIn("the change is ours", err)
+        (self.tmp / "ro-file").unlink()
+        rc, _, err = call("preflight")
+        self.assertEqual(rc, 0, err)
+        self.assertRegex(err, r"default_transaction_read_only off, writes to petition_history 20 in \d+ ms, \d+/min \(needs 60/min\)")
+        self.assertFalse(logins())
+        # Run needs the control connection.
+        self.assertEqual(call("run")[0], 1)
+        vm_sandbox.master(self.tmp, "192.168.127.41")
+        rc, _, err = call("run")
+        self.assertEqual(rc, 0, err)
+        self.assertTrue(logins()[0].startswith("login sysop@192.168.127.41 bind=192.168.122.21 tty=yes "), logins()[0])
+        self.assertEqual(now(), "on|1")
+        self.assertEqual(vm_sandbox.logged(self.tmp, "sudo-syslog")[-2:], [
+            prefix + "ALTER SYSTEM SET default_transaction_read_only = on",
+            prefix + "SELECT pg_reload_conf()"])
+        # The guard is armed before the change; it resets only while the setting is not as installed, never names the operator.
+        undo = Path(self.env["OPSJOB_STATE_ROOT"]) / "setting-default_transaction_read_only.undo"
+        self.assertIn("ALTER\\ SYSTEM\\ RESET\\ default_transaction_read_only", undo.read_text())
+        self.assertIn("pg_reload_conf", undo.read_text())
+        self.assertNotIn("sysop", undo.read_text())
+        self.assertEqual(call("recovery")[0], 1)
+        rc, _, err = call("preflight")  # the change is there: refused
+        self.assertEqual(rc, 1)
+        self.assertIn("the change is ours", err)
+        self.assertEqual(call("run")[0], 1)  # idempotent: read-only already, the run refuses
+        self.assertEqual(len(logins()), 1)
+        rc, _, err = call("cleanup")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(vm_sandbox.logged(self.tmp, "sudo-syslog")[-2:], [
+            prefix + "ALTER SYSTEM RESET default_transaction_read_only",
+            prefix + "SELECT pg_reload_conf()"])
+        self.assertEqual(now(), "off|0")
+        self.assertEqual(call("recovery")[0], 0)
+        self.assertEqual(call("cleanup")[0], 0)  # nothing left: no operator login
+        self.assertEqual(len(logins()), 2)
+        # Cleanup without the operator: root resets it and reloads.
+        self.assertEqual(call("run")[0], 0)
+        (self.tmp / "operator-down").touch()
+        rc, _, err = call("cleanup")
+        self.assertEqual(rc, 0, err)
+        self.assertIn("the executor takes the change back", err)
+        self.assertEqual(now(), "off|0")
+        self.assertEqual(call("recovery")[0], 0)
+        (self.tmp / "operator-down").unlink()
+        # Self-recovery: set, the connection lost, the guard (root) resets it and reloads.
+        self.assertEqual(call("run")[0], 0)
+        self.assertEqual(node_guard_fakes.fire(self.env, "setting-default_transaction_read_only", extra_env=env).returncode, 0)
+        self.assertEqual(now(), "off|0")
+        self.assertEqual(call("recovery")[0], 0)
+        self.assertEqual(call("cleanup")[0], 0)
+
+    def test_read_only_default_is_taken_back_from_the_settings_not_the_files(self) -> None:
+        """vmdb.lock mode read-only-default (F38-P), the cases the plain run and cleanup do not show: (1) a reboot of db01
+        during the run wipes the guard's files, yet postgresql.auto.conf keeps the line and the server comes up read-only,
+        so cleanup resets it and the run recovers; (2) the guard firing after the operator already reset it issues no ALTER;
+        (3) guard files left over from an earlier run with the setting as installed do not stop preflight from measuring,
+        and the next run arms anew; (4) settings psql cannot read keep the guard armed: cleanup fails and recovery waits;
+        (5) a line written but not read yet (the reload never came) is still the change: cleanup resets and reloads."""
+        lock = self.module("vmdb.lock")
+        params = json.loads(json.dumps(lock.CONTRACTS["F38-P"]))
+        env = {**self.env, "READONLY_PROBE_SECONDS": "1", "FAKE_WRITE_STEP": "20"}
+        call = lambda action: vm_sandbox.runner_call(lock, "vmdb.lock", params, action, env)  # noqa: E731
+        read = lambda name, dflt: (self.tmp / name).read_text().strip() if (self.tmp / name).exists() else dflt  # noqa: E731
+        now = lambda: f"{read('ro-live', 'off')}|{read('ro-file', '0')}"  # noqa: E731
+        alters = lambda: [l for l in vm_sandbox.logged(self.tmp, "psql-log") if "ALTER SYSTEM" in l]  # noqa: E731
+        vm_sandbox.master(self.tmp, "192.168.127.41")
+        state = Path(self.env["OPSJOB_STATE_ROOT"])
+        job = "setting-default_transaction_read_only"
+        # (1) The run lands, then a boot removes the guard's files; the server reads the file again at start.
+        self.assertEqual(call("run")[0], 0)
+        self.assertEqual(now(), "on|1")
+        for name in (f"{job}.undo", f"{job}.unit"):
+            (state / name).unlink(missing_ok=True)
+        self.assertEqual(call("recovery")[0], 1)
+        rc, _, err = call("cleanup")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(now(), "off|0")
+        self.assertEqual(call("recovery")[0], 0)
+        rc, _, err = call("preflight")
+        self.assertEqual(rc, 0, err)
+        # (2) Set, then reset by hand before the guard fires: the guard reads the settings and changes nothing.
+        self.assertEqual(call("run")[0], 0)
+        (self.tmp / "ro-file").write_text("0\n")
+        (self.tmp / "ro-live").write_text("off\n")
+        before = len(alters())
+        self.assertEqual(node_guard_fakes.fire(self.env, job, extra_env=env).returncode, 0)
+        self.assertEqual(alters()[before:], [])
+        self.assertEqual(now(), "off|0")
+        self.assertEqual(call("recovery")[0], 0)
+        self.assertEqual(call("cleanup")[0], 0)
+        # (3) Guard files left over with the setting as installed: preflight still measures and refuses a quiet hour.
+        (state / f"{job}.undo").write_text("#!/bin/bash\nexit 0\n")
+        env["FAKE_WRITE_STEP"] = "0"
+        rc, _, err = call("preflight")
+        self.assertEqual(rc, 1)
+        self.assertIn("try at a busier hour", err)
+        env["FAKE_WRITE_STEP"] = "20"
+        rc, _, err = call("preflight")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(call("run")[0], 0)
+        self.assertIn("ALTER\\ SYSTEM\\ RESET\\ default_transaction_read_only", (state / f"{job}.undo").read_text())
+        self.assertEqual(now(), "on|1")
+        # (4) The settings cannot be read: cleanup keeps the guard armed and recovery waits; once readable it goes back.
+        env["FAKE_SETTING_UNREADABLE"] = "1"
+        self.assertNotEqual(call("cleanup")[0], 0)
+        self.assertTrue((state / f"{job}.undo").exists())
+        self.assertEqual(call("recovery")[0], 1)
+        del env["FAKE_SETTING_UNREADABLE"]
+        rc, _, err = call("cleanup")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(now(), "off|0")
+        self.assertFalse((state / f"{job}.undo").exists())
+        self.assertEqual(call("recovery")[0], 0)
+        # (5) Written but never read (the reload line did not come): the line alone is the change, cleanup resets it.
+        (self.tmp / "ro-file").write_text("1\n")
+        self.assertEqual(call("recovery")[0], 1)
+        rc, _, err = call("cleanup")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(now(), "off|0")
+        self.assertEqual(call("recovery")[0], 0)
+
+    def test_read_only_default_parameters(self) -> None:
+        lock = self.module("vmdb.lock")
+        contract = lock.CONTRACTS["F38-P"]
+        self.assertEqual(lock.check_parameters(contract), ["default_transaction_read_only", "petition_history", "60", "15"])
+        # The other modes keep their parameters and arguments.
+        self.assertEqual(lock.check_parameters(lock.CONTRACTS["F89-R"]), ["petition_app", "2"])
+        self.assertEqual(lock.check_parameters(lock.CONTRACTS["F88-R"]), ["petition_history", "history_id", "100000", "60", "15", "95"])
+        self.assertEqual(lock.check_parameters(lock.CONTRACTS["F81-R"]), ["petition", "petition_receipt_no_key", "120", "6"])
+        self.assertEqual(lock.check_parameters(self.params("vmdb.lock"))[3:],
+                         ["lock", "LOCK TABLE petition IN ACCESS EXCLUSIVE MODE", "1", "300"])
+        for change in ({"mode": "read-only"}, {"setting": "fsync"}, {"setting": "default_transaction_read_only; DROP"},
+                       {"probe_table": "app_user"}, {"min_writes_per_min": 5}, {"min_writes_per_min": 3001},
+                       {"min_writes_per_min": "60"}, {"host": "192.168.127.31", "node": "was01"}, {"runtime_seconds": 300}):
+            with self.subTest(change=change):
+                with self.assertRaises(ExecutorError):
+                    lock.check_parameters(dict(contract, **change))
+        # Nothing on the VM names the scenario (design principle 8): the run's stdin carries no scenario id.
+        _, stdin = lock.build_invocation(vm_sandbox.plan("vmdb.lock", "F38-P", contract), "run")
+        self.assertNotIn(b"F38", stdin)
+        self.assertIn(b"op_session", stdin)
+        self.assertIn(b"pg_file_settings", stdin)
 
     def test_server_job_service_and_database_units(self) -> None:
         job = load("vmhost_job_executor")
