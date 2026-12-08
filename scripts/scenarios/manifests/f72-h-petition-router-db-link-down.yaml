@@ -3,7 +3,7 @@
   "id": "F72-H",
   "slug": "f72-h-petition-router-db-link-down",
   "readiness": "ready",
-  "stage": "candidate",
+  "stage": "official",
   "authoritative_sources": {
     "catalog": "scripts/scenarios/catalog.json",
     "execution_matrix": "docs/spec-scenario-execution-matrix.md"
