@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- 두 WAS 가 로그인 세션을 복제한다(server.xml 의 Cluster). Tomcat 은 distributable 인 앱의 세션만 복제한다.
+     서블릿, 필터는 Spring Boot 가 코드로 등록하므로 여기에는 이 선언만 둔다(metadata-complete 거짓). -->
+<web-app xmlns="https://jakarta.ee/xml/ns/jakartaee"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="https://jakarta.ee/xml/ns/jakartaee https://jakarta.ee/xml/ns/jakartaee/web-app_6_0.xsd"
+         version="6.0" metadata-complete="false">
+  <distributable/>
+</web-app>

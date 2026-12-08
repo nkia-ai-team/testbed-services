@@ -32,6 +32,31 @@
                prefix="localhost_access_log" suffix=".txt"
                pattern="%h %l %u %t &quot;%r&quot; %s %b" />
       </Host>
+      <!-- 두 WAS 세션 복제: 한 WAS 가 재시작하는 동안 웹이 고정 세션을 다른 WAS 로 넘겨도 로그인이 풀리지 않게 한다
+           (v4 T4U-WARHARM, 2026-12-08 사용자 결정). 멤버는 업무망 주소의 고정 목록이고(멀티캐스트 없음) uniqueId 는
+           render.py 가 WAS 역할 안 순번으로 정해 T 와 S 의 같은 자리가 같은 값이 된다. 이 블록은 Host 뒤에 두어 위쪽 줄
+           번호(정답지 코드 위치)가 바뀌지 않게 한다. -->
+      <Cluster className="org.apache.catalina.ha.tcp.SimpleTcpCluster" channelSendOptions="6">
+        <Manager className="org.apache.catalina.ha.session.DeltaManager"
+                 expireSessionsOnShutdown="false" notifyListenersOnReplication="true" />
+        <Channel className="org.apache.catalina.tribes.group.GroupChannel">
+          <Membership className="org.apache.catalina.tribes.membership.StaticMembershipService">
+            <LocalMember className="org.apache.catalina.tribes.membership.StaticMember"
+                         uniqueId="{{cluster_local_id}}" />
+{{cluster_members}}
+          </Membership>
+          <Receiver className="org.apache.catalina.tribes.transport.nio.NioReceiver"
+                    address="{{biz_addr}}" port="{{cluster_port}}" autoBind="0" selectorTimeout="5000" maxThreads="6" />
+          <Sender className="org.apache.catalina.tribes.transport.ReplicationTransmitter">
+            <Transport className="org.apache.catalina.tribes.transport.nio.PooledParallelSender" />
+          </Sender>
+          <Interceptor className="org.apache.catalina.tribes.group.interceptors.TcpPingInterceptor" staticOnly="true" />
+          <Interceptor className="org.apache.catalina.tribes.group.interceptors.TcpFailureDetector" />
+          <Interceptor className="org.apache.catalina.tribes.group.interceptors.MessageDispatchInterceptor" />
+        </Channel>
+        <Valve className="org.apache.catalina.ha.tcp.ReplicationValve" filter="" />
+        <ClusterListener className="org.apache.catalina.ha.session.ClusterSessionListener" />
+      </Cluster>
     </Engine>
   </Service>
 </Server>

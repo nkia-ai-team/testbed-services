@@ -843,3 +843,4 @@ db 서버의 `pg-table-stats`(30분 타이머, 설치 단계 `db-backup`)는 추
 - 2026-11-26 KST, v4 PAIRMAC(ag-t4s): §15-5 차례 6-1 아래에 정규화 규칙이 바뀐 판을 올린 뒤 T, S VM 기록을 다시 하는 문단.
 - 2026-11-27 KST, v4 ARCH(ag-t4s): §15-7 보관 행 수 읽기의 다시 세기(추정이 문턱을 넘을 때만 count), db01 과 dbsvr01 적용 차례.
 - 2026-11-27 KST, v4 REVIVE(ag-t4s): §15-3 차례 1 되돌리기에 memprocs 의 정지에 걸린 유닛 처리(60초 뒤 그 유닛 SIGKILL, 합 180초 상한)와 손 순서.
+- 2026-12-08 KST, v4 SESREP: 두 WAS 세션 복제(설계 §2-3). 이미 선 테스트베드에 넣을 때는 WAR 를 다시 빌드하고(`mvn -B package`) `apply.sh --host was01 --host was02 --steps "was record" --war petition-web/target/petition.war` 로 WAS 만 다시 설치하고 설치 기록(러너 표류 점검의 기준)도 다시 쓴다(S 는 wassvr01, wassvr02). was 단계가 한 서버씩 돌므로 둘째 WAS 는 첫째에게서 세션 상태를 받는다. 확인: 두 WAS catalina.out 에 `Replication member added`, `Register manager [localhost#/petition] to cluster element`. 그다음 러너 사본의 `pair-expected.json` 을 새 판으로 바꾼다.

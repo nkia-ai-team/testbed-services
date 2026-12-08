@@ -490,7 +490,29 @@ def host_context(inventory: dict, host: dict) -> dict[str, str]:
             f"net.ipv4.conf.{nic['ifname']}.send_redirects = 0" for nic in host["nics"]
         )
         context["ifdiscards_augment"] = json.dumps([nic["ifname"] for nic in host["nics"] if nic.get("downlink")])
+    if host["role"] == "was":
+        # 세션 복제(server.xml Cluster): 업무망 주소의 고정 멤버. uniqueId 는 WAS 역할 안 순번이라 T 와 S 의 같은 자리가
+        # 같은 값이 된다(쌍 비교의 정규화는 주소와 이름만 바꾸므로 순번 값은 그대로 같아야 한다). 이 블록은 함수 끝에 두어
+        # 위쪽 줄 번호(정답지 코드 위치)가 바뀌지 않게 한다.
+        was_hosts = _hosts(inventory, "was")
+        context["cluster_port"] = str(CLUSTER_PORT)
+        context["cluster_local_id"] = _cluster_id(was_hosts.index(host))
+        context["cluster_members"] = "\n".join(
+            f'            <Member className="org.apache.catalina.tribes.membership.StaticMember"\n'
+            f'                    host="{_biz_nic(peer, inventory)["addr"]}" port="{CLUSTER_PORT}" '
+            f'uniqueId="{_cluster_id(index)}" />'
+            for index, peer in enumerate(was_hosts) if peer is not host
+        )
     return context
+
+
+# 두 WAS 세션 복제의 수신 포트(업무망, Tomcat 클러스터 기본값). 업무망 입력은 막지 않는다(nft 는 관리 NIC 만 지킨다).
+CLUSTER_PORT = 4000
+
+
+def _cluster_id(index: int) -> str:
+    """Tomcat 고정 멤버 uniqueId(16바이트). 역할 안 순번을 마지막 바이트에 둔다."""
+    return "{" + ",".join(["0"] * 15 + [str(index + 1)]) + "}"
 
 
 def render_text(text: str, context: dict[str, str], source: str) -> str:

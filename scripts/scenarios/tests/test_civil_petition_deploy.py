@@ -875,6 +875,24 @@ kill "$hv" "$srv"
         self.assertIn('jvmRoute="was02"', server)
         self.assertIn('autoDeploy="false"', server)
 
+    def test_was_pair_replicates_sessions_over_the_business_net(self) -> None:
+        # 한 WAS 가 재시작하는 동안 웹이 고정 세션을 다른 WAS 로 넘겨도 로그인이 풀리지 않게(v4 T4U-WARHARM, 12-08 결정).
+        was01 = file_of(self.t["was01"], "/etc/tomcat10/server.xml")
+        was02 = file_of(self.t["was02"], "/etc/tomcat10/server.xml")
+        for server in (was01, was02):
+            self.assertIn("org.apache.catalina.ha.tcp.SimpleTcpCluster", server)
+            self.assertIn("org.apache.catalina.ha.session.DeltaManager", server)
+            self.assertIn("StaticMembershipService", server)
+            self.assertNotIn("McastService", server)  # 멀티캐스트 없음: 고정 멤버만
+        self.assertIn('address="192.168.125.11" port="4000"', was01)
+        self.assertIn('host="192.168.125.12" port="4000" uniqueId="{0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,2}"', was01)
+        self.assertIn('host="192.168.125.11" port="4000" uniqueId="{0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1}"', was02)
+        self.assertNotIn('host="192.168.125.12"', was02)  # 자기 자신은 멤버로 두지 않는다
+        app = REPO / "civil-petition" / "petition-web" / "src" / "main"
+        self.assertIn("<distributable/>", (app / "webapp" / "WEB-INF" / "web.xml").read_text())
+        session_user = (app / "java" / "com" / "civilpetition" / "web" / "SessionUser.java").read_text()
+        self.assertRegex(session_user, r"record SessionUser\([^)]*\) implements Serializable")
+
     def test_no_apm_hooks_anywhere(self) -> None:
         for bundle in self.t.values():
             for entry in bundle["files"]:

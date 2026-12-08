@@ -149,13 +149,14 @@ Q7 을 원천별로 나눈 이유: v1 은 "러너 계정 로그인, `bash -s`, �
 | 계층 | 소프트웨어 | 실행 | 로그(119 로 가는 경로) |
 |---|---|---|---|
 | 웹 | Apache httpd 2.4 event MPM, mod_proxy_balancer 로 was01, was02 에 고정 세션(sticky) 분배, 정적 파일 제공 | `apache2.service` | access_log, error_log 파일(SMS 로그 감시), 데몬 메시지(rsyslog) |
-| WAS | Tomcat 10.1(Ubuntu 패키지 `tomcat10`), Java 17, Spring 6 WAR 하나, JNDI 데이터소스(Tomcat JDBC 풀) | `tomcat10.service` | catalina.out, 앱 로그 파일(logback, 파일), 접근 로그(SMS 로그 감시), systemd 메시지(rsyslog) |
+| WAS | Tomcat 10.1(Ubuntu 패키지 `tomcat10`), Java 17, Spring 6 WAR 하나, JNDI 데이터소스(Tomcat JDBC 풀), 두 WAS 사이 로그인 세션 복제(Tomcat 클러스터, 업무망 고정 멤버, 2026-12-08) | `tomcat10.service` | catalina.out, 앱 로그 파일(logback, 파일), 접근 로그(SMS 로그 감시), systemd 메시지(rsyslog) |
 | DB | PostgreSQL 16(Ubuntu 패키지), 데이터 디렉터리는 데이터 디스크 | `postgresql@16-main.service` | 서버 로그 파일(SMS 로그 감시), systemd 메시지(rsyslog). DPM 이 없으므로 세션, SQL 단위 사실은 119 에 가지 않는다 |
 | 배치 | 야간 통계 집계, 보존 건수 상한을 넘은 민원 보관 이동(was02 의 systemd 타이머가 앱의 관리 엔드포인트를 부름, 아래 데이터 크기), DB 야간 논리 백업(db01 systemd 타이머, 7일 보존) | systemd 타이머 | 배치 로그 파일, journal |
 
 선택 근거:
 
 - **Java, Tomcat, WAR**: 국내 전통 구성 고객의 WAS 는 Java 가 지배적이다. 독립 Tomcat 과 WAR 배포는 "WAR 교체 후 재시작"이라는 현실의 배포 흔적(catalina 의 배포 로그, systemd 재시작 줄)을 그대로 남긴다. 그래서 U7 미끼 배포와 평시 배포를 이 도메인에도 같은 의미로 넣을 수 있다. 저장소의 기존 Spring 코드 관례를 쓸 수 있다.
+- **두 WAS 세션 복제(2026-12-08 추가)**: 한 WAS 가 WAR 교체로 재시작하는 동안 웹의 균형기가 그 WAS 에 붙은 사용자를 다른 WAS 로 넘긴다. 세션이 한 WAS 에만 있으면 넘겨받은 WAS 가 세션을 몰라 약 30초 동안 401(로그인 풀림)이 몰렸다(v4 `agent-out/T4U-WARHARM.md`, was01 war 미끼 401 36건). 그러면 무해해야 할 war 미끼가 사용자 피해를 내고, 미끼를 빼면 "WAS 재시작 직후 401 몰림 = 운영자 배포" 가 찍기 단서가 된다. 국내 WAS 이중화가 흔히 쓰는 Tomcat 세션 클러스터(`DeltaManager`, 멀티캐스트 없는 고정 멤버, 업무망 4000 포트)로 두 WAS 가 세션을 나눠 갖게 했다. 앱은 세션 값(`SessionUser`)을 직렬화할 수 있게 하고 `web.xml` 에 `<distributable/>` 을 둔다. 104 에서 두 Tomcat 으로 잰 값: 한쪽 재시작 동안 다른 쪽이 같은 세션을 이어 받고(HTTP 200), 돌아온 쪽은 세션 상태를 104ms 에 받아 0.4초에 섰다. 재시작 동안 남은 WAS 의 catalina 에 `Member send is failing` WARNING 이 남는다(미끼와 주입 재시작 모두 같은 꼴). 두 WAS 가 같은 순간 처음 켜지면 서로의 세션을 60초 기다리고 SEVERE 한 줄을 남긴 뒤 선다(처음 설치, 둘 다 재부팅할 때만).
 - **Apache httpd**: 국내 OSS 3계층의 고전적 앞단이고 기존 도메인의 nginx 와 다른 로그 문구를 준다. 프록시 오류 문구가 error_log 에 남아 APM 없이도 사용자 피해의 근거가 된다.
 - **PostgreSQL**: 엔진은 commerce 도메인(쿠버네티스 위 `postgres-0`)과 겹친다. 이 도메인의 PostgreSQL 은 VM 위 systemd 서비스라 OS 프로세스(SMS 프로세스 표본), systemd 재시작 줄, 데이터 디스크 지표가 남아 운영 흔적은 다르다. Oracle 은 은행 도메인과 겹치고 Free 판 12GB 상한 장애(09-29)가 있었다. MySQL 은 음식배달과 겹친다. 결정 10. 이 도메인은 DPM 을 등록하지 않으므로(11-16 사용자 결정) DB 를 보는 원천은 db01 의 SMS 지표(CPU, 메모리, 데이터 디스크 IO 와 용량, 파일 시스템), 프로세스 표본(postgres 백엔드와 보조 프로세스의 이름, 사용자, 자원), 연결 표본, PostgreSQL 서버 로그의 감시 패턴에 맞는 줄, syslog 로 가는 데몬 메시지뿐이다.
 - **PostgreSQL 서버 로그 설정은 평시 속성이다.** DPM 이 없으면 서버 로그가 DB 안 사건이 119 에 닿는 거의 유일한 길이라, 어떤 사건을 서버 로그에 쓰는지(느린 문장, 잠금 대기, 연결과 끊김, 체크포인트 같은 설정)가 녹화에 무엇이 남는지를 정한다. T2 에서 출처 있는 흔한 운영값으로 한 번 정해 §2-5 의 설정 파일에 두고 시나리오별로 바꾸지 않는다(11-17 검토 세션 답 Q20-3: 한 번 정하고 고정). 시나리오에 맞춘 로그 설정은 로그 감시 패턴(§4)과 같은 이유로 정답 누설이고, 정한 뒤 시나리오가 안 보인다고 바꾸지 않는다. PostgreSQL 16 기본에서 바꾼 항목은 다섯이고 항목마다 출처와 기본보다 자세히 남기는 이유가 있다: `log_min_duration_statement = 1000`(GitLab 외부 DB 로깅 권장 목록), `log_lock_waits = on`(같은 목록, pgBadger 권장 설정), `log_connections`, `log_disconnections = on`(CIS PostgreSQL 16 Benchmark 3.1.20, 3.1.21, pgBadger), `log_statement = 'ddl'`(CIS 3.1.25, GitLab). 로그 위치, 줄 머리, 회전은 Ubuntu 패키지 기본 그대로다. 값, 출처의 이름과 위치, 이유의 정본은 `civil-petition/deploy/templates/db/logging.conf` 머리 주석과 [적용 runbook](runbook-civil-petition-apply.md) §9 표다.
@@ -1029,3 +1030,5 @@ T2 의 66 호스트 망 변경(브리지, wg0, NAT 와 FORWARD 규칙, 전용 �
 | 바뀐 곳 | 내용 |
 |---|---|
 | §6-4 보관 배치 상태 행 | 행 수는 추정치가 문턱 이하이면 그대로, 넘을 때만 같은 실행에서 `count(*)`(statement_timeout 30초, 실측 0.08 ~ 0.11초)로 다시 셈. 보관 삭제 뒤 추정이 15 ~ 20% 부푼 실측과 로그 줄 영향 |
+
+2026-12-08 KST, v4 SESREP(사용자 결정): §2-3 WAS 에 두 WAS 세션 복제를 더했다(war 미끼가 401 을 내던 문제, T4U-WARHARM 추천 (가)). 바뀐 코드: `civil-petition/deploy/templates/was/server.xml` 의 Cluster(Host 뒤, 정답지 코드 위치를 옮기지 않게), `deploy/render.py` 의 `cluster_*` 값(함수 끝), 앱 `SessionUser implements Serializable`, `petition-web/src/main/webapp/WEB-INF/web.xml`, `inventory/pair-expected.json` 다시 씀.

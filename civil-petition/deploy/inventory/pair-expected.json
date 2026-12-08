@@ -55,7 +55,7 @@
     "/etc/sudoers.d/60-ops": "ba2c8ec819d0360175c2f09fb7ec8fb54de950cc92421df9a23da7672e85177c",
     "/etc/sysctl.d/60-host.conf": "891deae10a930d1019d2a23fa7054179575f16b6f7c725b2cc7a1daf072bbd56",
     "/etc/systemd/system/lucida-agent.service": "55f478e76f52f73db173f9bcf726e8a23b9e4f043c1ca018d8280b7f9964e694",
-    "/etc/tomcat10/server.xml": "d13ac4fdad7c6db9f248e18245689502678c33ebb1165a39dab7803fc5778a0e",
+    "/etc/tomcat10/server.xml": "6840bd224caa46c79b36e0ebb81735a7e2f38622dd2f1b41987fa5ffc03bf120",
     "/opt/lucida-agent/agent.env": "40b1b300ccc918ea493173ea17e1d0ad2e096246a5393dfcd6742c166f806b0e",
     "/usr/local/sbin/netplan-rollback": "df26ef44f4cd50976fdda310d88e78299153c3344af72457b59fc02e7e19a46c"
    },
@@ -90,7 +90,7 @@
     "/etc/systemd/system/petition-archive.timer": "43b67b51744bc2c460bace51dbfa463631fa048b8f51f85d4daaef2f86b8fd24",
     "/etc/systemd/system/petition-batch@.service": "fb29efe8b44c52eae782eb0196e4915f596ddcb59eed3ebbb82cd653ceb31260",
     "/etc/systemd/system/petition-stats.timer": "7bd45f02cac8959c2df5444c4cc86f3945158aaac457d1e5e1d023720a006e2e",
-    "/etc/tomcat10/server.xml": "17626cc7e24ebf77f5c2395f91b196ee238cb120fee57543ba277c11c93a7ca6",
+    "/etc/tomcat10/server.xml": "8700cb1d4d0a713a4e9e8c5500629a46bf4ff40bd8cbbb2d61d2ac9f8ae93b48",
     "/opt/lucida-agent/agent.env": "40b1b300ccc918ea493173ea17e1d0ad2e096246a5393dfcd6742c166f806b0e",
     "/usr/local/sbin/netplan-rollback": "df26ef44f4cd50976fdda310d88e78299153c3344af72457b59fc02e7e19a46c",
     "/usr/local/sbin/petition-batch": "070c7e4a7fff0cec7e3b260f79f8126d1b6398d539017410a1ba13ecd9480669"
