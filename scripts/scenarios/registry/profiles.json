@@ -6137,7 +6137,8 @@
       "parameter_contract": {
         "allowed_scenarios": [
           "F81-R",
-          "F86-R"
+          "F86-R",
+          "F88-R"
         ]
       },
       "scenario_parameters": {
@@ -6162,6 +6163,15 @@
           "probe_table": "petition_history",
           "min_writes_per_min": 300,
           "runtime_seconds": 1200
+        },
+        "F88-R": {
+          "host": "192.168.133.31",
+          "node": "dbsvr01",
+          "mode": "sequence-rewind",
+          "table": "petition_history",
+          "column": "history_id",
+          "rewind_rows": 100000,
+          "min_writes_per_min": 60
         }
       },
       "scenario_levels": {}

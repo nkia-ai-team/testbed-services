@@ -288,3 +288,124 @@ apply() {
 }
 remove() { unit_stop; end_backends; rm -f "$out"; }
 '''
+
+
+# vmdb.lock mode sequence-rewind (added for F88-R, the modes above stay as they were): an operator's change to a key
+# generator through the operator path (design 6-1 change cause, 6-2 Q35). The operator logs in to the database VM and,
+# with `sudo -u postgres psql`, sets the identity sequence of an application table to a value behind the table's newest
+# key: SELECT pg_catalog.setval('<sequence>', <newest key - rewind rows>, true), the sequence line a dump carries for
+# the moment it was taken. Every insert that takes a key from the generator then gets a key that is already in the
+# table and the primary key refuses it (23505). The sudo COMMAND= line in auth.log is the change's own trace; setval is
+# a SELECT, so log_statement 'ddl' writes no statement line for it. The undo sets the generator to the value saved
+# right before the change, or the table's newest key if that is larger, never backwards.
+#
+# Preflight measures whether the change will hurt (principle 9): the keys below the newest one must be taken (at least
+# the contract's share of the rewound range, so nearly every rewound key collides) and the application must write to the
+# table at the contract's rate now (the statistics collector's n_tup_ins over a few seconds); at a quiet hour the run is
+# refused.
+SEQUENCE_KEYS = {"petition": "petition_id", "petition_history": "history_id", "petition_attachment": "attachment_id"}
+SEQUENCE_PROBE_SECONDS = 15
+SEQUENCE_TAKEN_PCT = 95
+
+# set -- <act> <table> <column> <rewind rows> <min writes per minute> <probe seconds> <min taken percent>
+SEQUENCE_BODY = vm.OPERATOR_FUNCTIONS + br'''act="$1"; table="$2"; column="$3"; rewind="$4"; min_writes="$5"; probe="$6"; taken_pct="$7"
+job="seq-$table"
+db="${PETITION_DB:-petition}"
+pg_setpriv="${PG_SETPRIV:-setpriv}"
+state_root="${OPSJOB_STATE_ROOT:-/var/lib/opsjobs}"
+savefile="$state_root/$job.value"
+targetfile="$state_root/$job.target"
+probe="${SEQUENCE_PROBE_SECONDS:-$probe}"
+seq=""
+as_postgres() { "$pg_setpriv" --reuid=postgres --regid=postgres --init-groups --reset-env -- "$@"; }
+pq() { as_postgres psql -X -q -At -d "$db" -c "$1"; }
+# The column's own sequence (an identity or serial column), schema qualified.
+need_seq() {
+  if [[ -z "$seq" ]]; then seq=$(pq "SELECT coalesce(pg_get_serial_sequence('$table', '$column'), '')"); fi
+  [[ -n "$seq" ]] || { echo "$table.$column has no sequence" >&2; exit 1; }
+}
+newest() { pq "SELECT coalesce(max($column), 0) FROM $table"; }
+# The next key the generator hands out, and the value that setval(v, true) needs to hand out the same next key.
+next_key() { need_seq; pq "SELECT CASE WHEN is_called THEN last_value + 1 ELSE last_value END FROM $seq"; }
+current_value() { need_seq; pq "SELECT CASE WHEN is_called THEN last_value ELSE last_value - 1 END FROM $seq"; }
+ahead() { local n t; n=$(next_key); t=$(newest); (( n > t )); }
+state() {
+  if ahead; then echo default; return 0; fi
+  if [[ -s "$savefile" ]]; then echo ours; return 0; fi
+  echo behind
+}
+written() { pq "SELECT coalesce(sum(n_tup_ins), 0) FROM pg_stat_user_tables WHERE relname = '$table'"; }
+check() {
+  local top low taken a b t0 t1 per_min
+  command -v psql >/dev/null
+  [[ "$(pq 'SELECT 1')" == 1 ]] || { echo "psql cannot reach $db" >&2; exit 1; }
+  need_seq
+  # Behind: not_default refuses next. Ahead with a saved value left from an earlier run (the files outlive a reboot) is
+  # measured like any other run; prepare writes the saved value and the target anew.
+  if ! ahead; then return 0; fi
+  if [[ -z "$op_home" || ! -d "$op_home" ]]; then echo "no home for $operator" >&2; exit 1; fi
+  top=$(newest)
+  if (( top <= rewind )); then echo "$table has fewer than $rewind keys" >&2; exit 1; fi
+  low=$(( top - rewind ))
+  taken=$(pq "SELECT count(*) FROM $table WHERE $column > $low AND $column <= $top")
+  if (( taken * 100 < rewind * taken_pct )); then
+    echo "only $taken of the $rewind keys below $top are taken (needs ${taken_pct} %)" >&2; exit 1
+  fi
+  t0=$(date +%s%N); a=$(written)
+  sleep "$probe"
+  b=$(written); t1=$(date +%s%N)
+  per_min=$(( (b - a) * 60000000000 / (t1 - t0) ))
+  echo "newest $column $top, $taken of the $rewind keys below it taken, writes to $table ${per_min}/min (needs ${min_writes}/min)" >&2
+  if (( per_min < min_writes )); then echo "the portal writes too little to $table now; try at a busier hour" >&2; exit 1; fi
+}
+prepare() {
+  local top
+  need_seq
+  mkdir -p "$state_root"; chmod 700 "$state_root"
+  current_value >"$savefile.tmp"
+  [[ -s "$savefile.tmp" ]] || { echo "cannot read $seq" >&2; exit 1; }
+  mv -T "$savefile.tmp" "$savefile"
+  top=$(newest)
+  echo $(( top - rewind )) >"$targetfile"
+  # The saved value and the target stay through a reboot (not boot_files): the rewound generator stays in the database
+  # across a reboot, so cleanup must still find what to set it forward to.
+}
+# Forward to the saved value or the newest key, never backwards from where the generator stands then, and only while
+# the generator is still behind the newest key: one statement, so a generator the operator already set forward (and
+# that other sessions draw from) is left alone.
+forward_sql() {
+  printf "SELECT setval('%s', greatest(%s, (SELECT coalesce(max(%s), 0) FROM %s), (SELECT CASE WHEN is_called THEN last_value ELSE last_value - 1 END FROM %s)), true) WHERE (SELECT CASE WHEN is_called THEN last_value + 1 ELSE last_value END FROM %s) <= (SELECT coalesce(max(%s), 0) FROM %s)" \
+    "$seq" "$1" "$column" "$table" "$seq" "$seq" "$column" "$table"
+}
+undo_body() {
+  need_seq
+  printf '%q --reuid=postgres --regid=postgres --init-groups --reset-env -- psql -X -q -At -d %q -c %q >/dev/null\n' \
+    "$pg_setpriv" "$db" "$(forward_sql "$(cat "$savefile")")"
+  printf 'rm -f %q %q\n' "$savefile" "$targetfile"
+}
+apply() { echo "an operator change goes through the operator session" >&2; exit 2; }
+# The saved value, or 0 when it is gone (forward_sql then takes the newest key or where the generator stands).
+saved_value() { if [[ -s "$savefile" ]]; then cat "$savefile"; else echo 0; fi; }
+# What is left after the operator's undo (or all of it when the operator session could not run): root sets it forward.
+# A generator behind the newest key is set forward even when the saved value is gone (a lost state directory): the
+# change is in the database, not in the files.
+remove() {
+  need_seq
+  if ! ahead; then pq "$(forward_sql "$(saved_value)")" >/dev/null; fi
+  if ahead; then rm -f "$savefile" "$targetfile"; fi
+}
+# The operator's commands: psql as the database's own account, the dump's sequence line with a literal value.
+op_apply_script() {
+  need_seq
+  op_line sudo -u postgres psql -X -d "$db" -c "SELECT pg_catalog.setval('$seq', $(cat "$targetfile"), true)"
+}
+op_remove_script() {
+  local saved top
+  need_seq
+  if ! ahead; then
+    saved=$(saved_value); top=$(newest)
+    if (( top > saved )); then saved=$top; fi
+    op_line sudo -u postgres psql -X -d "$db" -c "SELECT pg_catalog.setval('$seq', $saved, true)"
+  fi
+}
+'''

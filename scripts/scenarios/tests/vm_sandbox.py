@@ -194,6 +194,23 @@ case "$sql" in
   *"LOCK TABLE"*"COPY "*"TO STDOUT"*) echo 1 >"$VM_SANDBOX/backends"; printf '1\tCP00000001\n'
     sleep "${FAKE_EXPORT_SECONDS:-60}"; echo 0 >"$VM_SANDBOX/backends" ;;
   *"FROM pg_class WHERE relname"*"relkind"*) echo "${FAKE_TABLE_COUNT:-1}" ;;
+  # vmdb.lock mode sequence-rewind: one identity sequence whose next key is the file seq-next (absent = newest + 1), the
+  # table's newest key seq-newest (absent = 7000000), FAKE_SEQ_TAKEN keys taken below it, FAKE_NO_SEQ for no sequence.
+  # setval with greatest() (the undo) moves it to the largest of its three values; the operator's literal setval moves it there.
+  *pg_get_serial_sequence*) if [[ -n "${FAKE_NO_SEQ:-}" ]]; then echo ""; else echo public.petition_history_history_id_seq; fi ;;
+  # setval(seq, greatest(<saved>, <newest>, <current>), true) [WHERE behind]: the largest of the three, as PostgreSQL would.
+  *"setval("*"greatest("*) t=$(cat "$VM_SANDBOX/seq-newest" 2>/dev/null || echo 7000000)
+    c=$(( $(cat "$VM_SANDBOX/seq-next" 2>/dev/null || echo $(( t + 1 ))) - 1 ))
+    v=$(printf '%s' "$sql" | sed -E 's/.*greatest\(([0-9]+),.*/\1/')
+    (( t > v )) && v=$t; (( c > v )) && v=$c
+    # ... WHERE <next key> <= <newest key>: nothing happens (no row) once the generator is ahead.
+    if [[ "$sql" == *"WHERE (SELECT CASE WHEN is_called THEN last_value + 1"* ]] && (( c + 1 > t )); then exit 0; fi
+    echo $(( v + 1 )) >"$VM_SANDBOX/seq-next"; echo "$v" ;;
+  *"pg_catalog.setval("*) v=$(printf '%s' "$sql" | sed -E 's/.*, ([0-9]+), true.*/\1/'); echo $(( v + 1 )) >"$VM_SANDBOX/seq-next"; echo "$v" ;;
+  *"last_value + 1"*) t=$(cat "$VM_SANDBOX/seq-newest" 2>/dev/null || echo 7000000); cat "$VM_SANDBOX/seq-next" 2>/dev/null || echo $(( t + 1 )) ;;
+  *"last_value - 1 END FROM"*) t=$(cat "$VM_SANDBOX/seq-newest" 2>/dev/null || echo 7000000); n=$(cat "$VM_SANDBOX/seq-next" 2>/dev/null || echo $(( t + 1 ))); echo $(( n - 1 )) ;;
+  *"max(history_id), 0) FROM petition_history"*) cat "$VM_SANDBOX/seq-newest" 2>/dev/null || echo 7000000 ;;
+  *"count(*) FROM petition_history WHERE history_id >"*) echo "${FAKE_SEQ_TAKEN:-100000}" ;;
   *n_tup_ins*) n=$(cat "$VM_SANDBOX/tup-ins" 2>/dev/null || echo 0); n=$(( n + ${FAKE_WRITE_STEP:-0} )); echo "$n" >"$VM_SANDBOX/tup-ins"; echo "$n" ;;
   "SELECT 1") echo 1 ;;
   *"count(*) FROM pg_stat_activity"*) cat "$VM_SANDBOX/backends" 2>/dev/null || echo 0 ;;

@@ -54,12 +54,22 @@ CONTRACTS: dict[str, dict[str, Any]] = {
         "min_writes_per_min": 300,
         "runtime_seconds": 1200,
     },
+    "F88-R": {
+        "host": "192.168.133.31",
+        "node": "dbsvr01",
+        "mode": "sequence-rewind",
+        "table": "petition_history",
+        "column": "history_id",
+        "rewind_rows": 100000,
+        "min_writes_per_min": 60,
+    },
 }
 KEYS = {"host", "node", "unit", "description", "app_name", "table", "lock_mode", "runtime_seconds"}
 DROP_INDEX_KEYS = {"host", "node", "mode", "table", "index", "load_pct"}
 EXPORT_KEYS = {"host", "node", "mode", "unit", "description", "app_name", "tables", "lock_mode", "out_dir",
                "probe_table", "min_writes_per_min", "runtime_seconds"}
-MODES = ("drop-index", "export")
+SEQUENCE_KEYS = {"host", "node", "mode", "table", "column", "rewind_rows", "min_writes_per_min"}
+MODES = ("drop-index", "export", "sequence-rewind")
 
 
 def check_drop_index(p: dict[str, Any]) -> list[str]:
@@ -104,12 +114,41 @@ def check_export(p: dict[str, Any]) -> list[str]:
             str(writes), str(db.EXPORT_PROBE_SECONDS), str(db.EXPORT_MIN_FREE_MIB), str(runtime)]
 
 
+# Mode sequence-rewind (added for F88-R, the modes above stay as they were): an operator's change to a key generator
+# through the operator path. The operator logs in to the database VM and, with `sudo -u postgres psql`, runs the sequence
+# line of a dump taken earlier, SELECT pg_catalog.setval('<the column's sequence>', <newest key - rewind_rows>, true), so
+# the identity generator of the table stands behind its newest key and every insert that takes a key from it hits the
+# primary key (vmdb_executor_common SEQUENCE_BODY). Preflight refuses unless the rewound keys are taken and the portal
+# writes to the table at the contract's rate now. The guard is armed first with the value saved right before the
+# change; cleanup has the operator set it forward again, and the executor sets whatever is left as root.
+#
+# F88-R (RevenueCat 2022-11-23 rebuilt on the SMS testbed): the operator finishes a reload of petition_history by
+# running the sequence line of the dump taken when the work began; history_id's generator stands about 100,000 keys
+# (about nine hours of the portal's history writes) behind the newest row. Every submission and staff action inserts a
+# history row in its transaction, so all of them fail on petition_history_pkey with 503; reads are untouched.
+def check_sequence_rewind(p: dict[str, Any]) -> list[str]:
+    vm.exact_keys(p, SEQUENCE_KEYS, PROFILE_ID)
+    node = vm.vm_named(p, ("db",))
+    if node != vm.testbed_of(p).role_vm("db"):
+        raise ExecutorError("vmdb executors run on the testbed's database VM")
+    if p["table"] not in db.SEQUENCE_KEYS:
+        raise ExecutorError(f"table must be one of {tuple(db.SEQUENCE_KEYS)}")
+    if p["column"] != db.SEQUENCE_KEYS[p["table"]]:
+        raise ExecutorError(f"column must be the key of {p['table']} ({db.SEQUENCE_KEYS[p['table']]})")
+    rewind = vm.integer(p["rewind_rows"], "rewind_rows", 1000, 1000000)
+    writes = vm.integer(p["min_writes_per_min"], "min_writes_per_min", 10, 3000)
+    return [p["table"], p["column"], str(rewind), str(writes), str(db.SEQUENCE_PROBE_SECONDS),
+            str(db.SEQUENCE_TAKEN_PCT)]
+
+
 def check_parameters(p: dict[str, Any]) -> list[str]:
     if isinstance(p, dict) and "mode" in p:
         if p["mode"] not in MODES:
             raise ExecutorError(f"mode must be one of {MODES}")
         if p["mode"] == "export":
             return check_export(p)
+        if p["mode"] == "sequence-rewind":
+            return check_sequence_rewind(p)
         return check_drop_index(p)
     vm.exact_keys(p, KEYS, PROFILE_ID)
     head = db.common_args(p)
@@ -137,6 +176,8 @@ def build_invocation(plan: dict[str, Any], action: str) -> tuple[list[str], byte
         return vm.vm_invocation(plan, action, p, db.DDL_BODY, args, vm.operator_dispatch())
     if p.get("mode") == "export":
         return vm.vm_invocation(plan, action, p, db.EXPORT_BODY, args)
+    if p.get("mode") == "sequence-rewind":
+        return vm.vm_invocation(plan, action, p, db.SEQUENCE_BODY, args, vm.operator_dispatch())
     return vm.vm_invocation(plan, action, p, db.NODE_BODY, args)
 
 

@@ -1952,6 +1952,18 @@
       "load_mode": "fixed",
       "injection_location": "civil-petition web01",
       "prerequisite": ""
+    },
+    {
+      "id": "F88-R",
+      "slug": "f88-r-petition-sms-history-sequence-rewound",
+      "profiles": [
+        "vmdb.lock"
+      ],
+      "readiness": "ready",
+      "stage": "candidate",
+      "load_mode": "fixed",
+      "injection_location": "civil-petition-sms dbsvr01",
+      "prerequisite": ""
     }
   ]
 }

@@ -148,6 +148,15 @@
       "requested_at": "2026-12-08",
       "attempts": 0,
       "status": "waiting"
+    },
+    {
+      "scenario_id": "F88-R",
+      "reason": "new",
+      "note": "새 시나리오 첫 검증. 녹화 시각: KST 02~05시(야간 보관 배치, 백업, 쓰기 적음)를 피한다(실행기 preflight 가 분당 처리 이력 쓰기 60 미만이면 거절). 첫 실행 확인: dbsvr01 auth.log 감시의 운영자 sudo psql setval 줄 꼴, PostgreSQL 로그 감시의 'duplicate key value violates unique constraint \"petition_history_pkey\"' ERROR 줄 꼴과 속도, 두 WAS 앱 로그 ERROR 문구와 여러 줄 예외의 감시 줄 수, 접근 로그 503 이 대부분 쓰기 두 경로인지와 미끼 WAS 재시작 순간의 GET 5xx 유무, 신청 비정상 비율이 1.0 근처인지",
+      "requested_by": "testbed-scenario-create",
+      "requested_at": "2026-12-08",
+      "attempts": 0,
+      "status": "waiting"
     }
   ]
 }

@@ -165,7 +165,8 @@ class RegistryContractTests(unittest.TestCase):
         # 2026-12-08: 152 → 153. F86-R(후보) 추가. vmdb.lock 에 새 모드 export 와 계약(프로파일 수는 그대로).
         # 2026-12-08: 153 → 154. F87-R(후보) 추가. vm.service 기존 동작 config 에 계약(프로파일 수는 그대로).
         # 2026-12-08: 154 → 155. F39-P(후보) 추가. vm.service 기존 동작 config 에 web01 계약(프로파일 수는 그대로).
-        self.assertEqual(len(self.catalog["scenarios"]), 155)
+        # 2026-12-08: 155 → 156. F88-R(후보) 추가. vmdb.lock 에 새 모드 sequence-rewind 와 계약(프로파일 수는 그대로).
+        self.assertEqual(len(self.catalog["scenarios"]), 156)
         # 2026-11-19: 시나리오 수는 그대로. 프로파일 36 → 48(civil-petition VM 실행기 12개 신설, v4 T4S. 계약 0개라 시나리오가 아직 쓰지 않는다).
         self.assertEqual(len(self.profiles["profiles"]), 48)
         known = set(self.profiles["profiles"])
@@ -399,6 +400,8 @@ class RegistryContractTests(unittest.TestCase):
             "F87-R",
             # 2026-12-08: 민원 포털(civil-petition) 웹 서버 web01 에서 운영자가 Apache 의 /petition/ 프록시 대상을 WAS 두 대 균형기에서 서버 없는 주소 192.168.125.10:8080 으로 바꾸고 재시작해 포털 요청이 모두 web01 의 503(GitHub 2026-03-05 재구성, vm.service 기존 config 동작에 web01 계약). 새 후보, 설계 강도 1단 고정 evaluation.
             "F39-P",
+            # 2026-12-08: SMS 전용 민원 포털(civil-petition-sms) DB 서버 dbsvr01 에서 운영자가 처리 이력 표 재적재를 마무리하며 낡은 덤프의 시퀀스 맞춤 줄(sudo -u postgres psql, SELECT pg_catalog.setval)을 실행해 petition_history 키 생성기가 가장 최근 키보다 약 10만 뒤로 가고, 민원 신청과 담당자 처리가 모두 기본 키 위반으로 503(RevenueCat 2022-11-23 재구성, vmdb.lock 새 모드 sequence-rewind 와 첫 계약). 새 후보, 설계 강도 1단 고정 evaluation.
+            "F88-R",
         }
         for scenario in self.catalog["scenarios"]:
             plan = compile_plan_module.compile_plan(scenario["slug"])
@@ -987,6 +990,8 @@ class RegistryContractTests(unittest.TestCase):
             "F87-R",
             # 2026-12-08: 민원 포털(civil-petition) 웹 서버 web01 에서 운영자가 Apache 의 /petition/ 프록시 대상을 WAS 두 대 균형기에서 서버 없는 주소 192.168.125.10:8080 으로 바꾸고 재시작해 포털 요청이 모두 web01 의 503(GitHub 2026-03-05 재구성, vm.service 기존 config 동작에 web01 계약). 새 후보, 설계 강도 1단 고정 evaluation.
             "F39-P",
+            # 2026-12-08: SMS 전용 민원 포털(civil-petition-sms) DB 서버 dbsvr01 에서 운영자가 처리 이력 표 재적재를 마무리하며 낡은 덤프의 시퀀스 맞춤 줄(sudo -u postgres psql, SELECT pg_catalog.setval)을 실행해 petition_history 키 생성기가 가장 최근 키보다 약 10만 뒤로 가고, 민원 신청과 담당자 처리가 모두 기본 키 위반으로 503(RevenueCat 2022-11-23 재구성, vmdb.lock 새 모드 sequence-rewind 와 첫 계약). 새 후보, 설계 강도 1단 고정 evaluation.
+            "F88-R",
             },
         )
         self.assertEqual(
@@ -1219,6 +1224,8 @@ class RegistryContractTests(unittest.TestCase):
             "F87-R",
             # 2026-12-08: 민원 포털(civil-petition) 웹 서버 web01 에서 운영자가 Apache 의 /petition/ 프록시 대상을 WAS 두 대 균형기에서 서버 없는 주소 192.168.125.10:8080 으로 바꾸고 재시작해 포털 요청이 모두 web01 의 503(GitHub 2026-03-05 재구성, vm.service 기존 config 동작에 web01 계약). 새 후보, 설계 강도 1단 고정 evaluation.
             "F39-P",
+            # 2026-12-08: SMS 전용 민원 포털(civil-petition-sms) DB 서버 dbsvr01 에서 운영자가 처리 이력 표 재적재를 마무리하며 낡은 덤프의 시퀀스 맞춤 줄(sudo -u postgres psql, SELECT pg_catalog.setval)을 실행해 petition_history 키 생성기가 가장 최근 키보다 약 10만 뒤로 가고, 민원 신청과 담당자 처리가 모두 기본 키 위반으로 503(RevenueCat 2022-11-23 재구성, vmdb.lock 새 모드 sequence-rewind 와 첫 계약). 새 후보, 설계 강도 1단 고정 evaluation.
+            "F88-R",
             ],
         )
         for scenario in self.catalog["scenarios"]:
@@ -1448,8 +1455,9 @@ class RegistryContractTests(unittest.TestCase):
         # 2026-12-08: F86-R(후보, 고정 evaluation, 민원 포털 DB 서버 내보내기 작업의 표 잠금)이 끝에 붙어 F82-R 이 끝 5개에서 빠졌다.
         # 2026-12-08: F87-R(후보, 고정 evaluation, SMS 전용 민원 포털 운영자 DB 접속 허용 규칙 축소)이 끝에 붙어 F83-R 이 끝 5개에서 빠졌다.
         # 2026-12-08: F39-P(후보, 고정 evaluation, 민원 포털 웹 서버 Apache 프록시 대상 오설정)가 끝에 붙어 F80-H 가 끝 5개에서 빠졌다.
+        # 2026-12-08: F88-R(후보, 고정 evaluation, SMS 전용 민원 포털 운영자 처리 이력 시퀀스 되돌림)이 끝에 붙어 F84-R 이 끝 5개에서 빠졌다.
         self.assertEqual(self.controllers["live_scenario_ids"][-5:],
-                         ["F84-R", "F85-R", "F86-R", "F87-R", "F39-P"])
+                         ["F85-R", "F86-R", "F87-R", "F39-P", "F88-R"])
 
     def test_every_live_primary_plan_binds_controller_levels_for_runtime_apply(self) -> None:
         catalog_by_id = {item["id"]: item for item in self.catalog["scenarios"]}

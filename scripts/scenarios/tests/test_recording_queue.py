@@ -288,7 +288,8 @@ class StageTests(unittest.TestCase):
         # 2026-12-08: 12 → 13. F87-R(SMS 전용 민원 포털 DB 서버에서 운영자가 접속 허용 규칙을 좁혀 둘째 WAS 연결만 거부) 후보 추가.
         # 2026-12-08: 13 → 14. F39-P(민원 포털 웹 서버에서 운영자가 Apache 프록시 대상을 서버 없는 주소로 바꿔 포털 503) 후보 추가.
         # 2026-12-09: 14 → 13. F80-H 정식 승격(녹화 case-f80-h-v4-103a4cc3).
-        self.assertEqual(stages.count("candidate"), 13)
+        # 2026-12-09: 13 → 14. F88-R(SMS 전용 민원 포털 DB 서버에서 운영자가 처리 이력 표 키 생성기를 낡은 덤프 값으로 되돌려 신청과 처리가 기본 키 위반으로 503) 후보 추가.
+        self.assertEqual(stages.count("candidate"), 14)
 
 
 class RecordingQueueTests(unittest.TestCase):
