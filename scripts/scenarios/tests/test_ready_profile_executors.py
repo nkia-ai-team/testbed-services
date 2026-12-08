@@ -4526,6 +4526,8 @@ else:
             "F86-R",
             # 2026-12-08: SMS 전용 민원 포털(civil-petition-sms) DB 서버 dbsvr01 에서 운영자가 PostgreSQL 접속 허용 규칙(pg_hba.conf)의 앱 계정 줄을 업무망 전체에서 wassvr01 한 대 주소로 좁히고 재시작해 wassvr02 의 연결만 거부, 포털 요청 절반쯤 503, 500(Harness 2024-09-01 재구성, vm.service 기존 config 동작에 첫 계약). 새 후보, 설계 강도 1단 고정 evaluation.
             "F87-R",
+            # 2026-12-08: 민원 포털(civil-petition) 웹 서버 web01 에서 운영자가 Apache 의 /petition/ 프록시 대상을 WAS 두 대 균형기에서 서버 없는 주소 192.168.125.10:8080 으로 바꾸고 재시작해 포털 요청이 모두 web01 의 503(GitHub 2026-03-05 재구성, vm.service 기존 config 동작에 web01 계약). 새 후보, 설계 강도 1단 고정 evaluation.
+            "F39-P",
         }
         catalog = json.loads((ROOT / "catalog.json").read_text())
         actual = {row["id"] for row in catalog["scenarios"] if compiler.compile_plan(row["slug"])["live_allowed"]}
@@ -7539,7 +7541,8 @@ kill $server
         self.assertEqual(registry["scenario_parameters"]["F80-H"], params)
         # 2026-11-30: F84-R(vm.service 새 동작 rollout 의 첫 계약)이 허가 목록 끝에 붙었다.
         # 2026-12-08: F87-R(vm.service 기존 동작 config 의 첫 계약)이 허가 목록 끝에 붙었다.
-        self.assertEqual(registry["parameter_contract"]["allowed_scenarios"], ["F80-H", "F84-R", "F87-R"])
+        # 2026-12-08: F39-P(vm.service 기존 동작 config 의 web01 계약)가 허가 목록 끝에 붙었다.
+        self.assertEqual(registry["parameter_contract"]["allowed_scenarios"], ["F80-H", "F84-R", "F87-R", "F39-P"])
         self.assertEqual(svc.check_parameters(params), ["postgresql@16-main", "stop", "-", "-", "-", "-", "-"])
         units = self.tmp / "units"
         units.mkdir(exist_ok=True)
@@ -7594,6 +7597,102 @@ kill $server
         self.refused("vm.service", dict(params, unit="tomcat10"))
         with self.assertRaises(ExecutorError):
             svc.validate("F80-H", dict(params, action="restart"), registry)
+
+    def test_f39p_contract_points_the_web_proxy_at_a_host_with_no_server_and_puts_it_back(self) -> None:
+        """F39-P (2026-12-08, GitHub 2026-03-05 rebuilt on web01): the contract itself, unpatched. vm.service action
+        config on web01: the operator backs the site file up next to itself, writes an edited copy in which the ProxyPass
+        of /petition/ names a single backend at 192.168.125.10:8080 (no server there) instead of the balancer over both
+        WAS, copies it over the file and restarts apache2. Cleanup is the operator copying the backup back and restarting
+        again; root does it when the operator session cannot, and the guard does it when cleanup never comes."""
+        svc = load("vm_service_executor")
+        params = dict(svc.CONTRACTS["F39-P"])
+        registry = json.loads((ROOT / "registry" / "profiles.json").read_text())["profiles"]["vm.service"]
+        self.assertEqual(registry["scenario_parameters"]["F39-P"], params)
+        self.assertIn("F39-P", registry["parameter_contract"]["allowed_scenarios"])
+        conf_path = "/etc/apache2/sites-available/petition.conf"
+        old = '\tProxyPass        "/petition/" "balancer://wascluster/petition/" timeout=30'
+        new = '\tProxyPass        "/petition/" "http://192.168.125.10:8080/petition/" connectiontimeout=3 retry=30 timeout=30'
+        self.assertEqual(svc.check_parameters(params), ["apache2", "config", conf_path, old, new, "-", "-"])
+        # The line is the one render.py writes for the T inventory, and the decoys' proxy line is the same line.
+        spec = importlib.util.spec_from_file_location("petition_render_f39p", vm_common.INVENTORY.parents[1] / "render.py")
+        render = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = render  # render.py 의 dataclass 가 자기 모듈을 찾는다
+        spec.loader.exec_module(render)
+        inv = json.loads(vm_common.INVENTORY.read_text())
+        web = next(h for h in inv["hosts"] if h["role"] == "web")
+        rendered = {f["dest"]: f["text"] for f in render.render_host(inv, web)["files"]}
+        self.assertEqual(rendered[conf_path].splitlines().count(old), 1)
+        self.assertEqual(load("operator_session").PROXY_LINE, old)
+        # No VM of the testbed has the new backend's address; the WAS are .11 and .12 in the same network.
+        addresses = {nic["addr"] for h in inv["hosts"] for nic in h["nics"]}
+        self.assertNotIn("192.168.125.10", addresses)
+        self.assertIn("192.168.125.11", addresses)
+        units = self.tmp / "units"
+        units.mkdir(exist_ok=True)
+        (units / "apache2.service-state").write_text("active\n")
+        conf = self.tmp / "etc" / "apache2" / "sites-available" / "petition.conf"
+        conf.parent.mkdir(parents=True)
+        original = "<VirtualHost *:80>\n" + old + "\n" + '\tProxyPassReverse "/petition/" "balancer://wascluster/petition/"\n</VirtualHost>\n'
+        conf.write_text(original)
+        vm_sandbox.master(self.tmp, "192.168.127.21")
+        root = str(self.tmp)
+
+        def call(action: str) -> tuple[int, str]:
+            argv, stdin = svc.build_invocation(vm_sandbox.plan("vm.service", "F39-P", params), action)
+            argv = [str(conf) if a == conf_path else a for a in argv]
+            done = subprocess.run(argv, input=stdin, env=self.env, capture_output=True, timeout=120)
+            return done.returncode, done.stderr.decode()
+
+        def operator_lines(before: int) -> list[str]:
+            return [l.replace(root, "{root}").split(" ; COMMAND=")[1] for l in vm_sandbox.logged(self.tmp, "sudo-syslog")[before:]
+                    if l.startswith(f"sysop : TTY=pts/0 ; PWD={root}/home ")]
+
+        def count() -> int:
+            return len(vm_sandbox.logged(self.tmp, "sudo-syslog"))
+
+        n = count()
+        rc, err = call("run")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(conf.read_text(), original.replace(old, new))
+        self.assertEqual(operator_lines(n), [
+            "cp -p {root}/etc/apache2/sites-available/petition.conf {root}/etc/apache2/sites-available/petition.conf.bak",
+            f"awk -v m={old} -v r={new} $0 == m {{ print r; next }} {{ print }} {{root}}/etc/apache2/sites-available/petition.conf",
+            "cp {root}/home/petition.conf.new {root}/etc/apache2/sites-available/petition.conf",
+            "systemctl restart apache2",
+        ])
+        login = [l for l in vm_sandbox.logged(self.tmp, "ssh-log") if l.startswith("login ")][-1]
+        self.assertEqual(login.split(" opts=")[0], "login sysop@192.168.127.21 bind=192.168.122.21 tty=yes")
+        # A second run while the change is held is refused (the backup is there, the line is gone).
+        self.assertNotEqual(call("run")[0], 0)
+        n = count()
+        rc, err = call("cleanup")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(operator_lines(n), [
+            "cp {root}/etc/apache2/sites-available/petition.conf.bak {root}/etc/apache2/sites-available/petition.conf",
+            "systemctl restart apache2",
+            "rm -f {root}/etc/apache2/sites-available/petition.conf.bak"])
+        self.assertEqual(conf.read_text(), original)
+        self.assertFalse((self.tmp / "home" / "petition.conf.new").exists())  # the operator's own rm, no sudo line
+        self.assertFalse(Path(str(conf) + ".bak").exists())
+        self.assertEqual(call("recovery")[0], 0)
+        # The operator session cannot open at cleanup: root copies the backup back and restarts apache2.
+        self.assertEqual(call("run")[0], 0)
+        (self.tmp / "operator-down").touch()
+        rc, err = call("cleanup")
+        (self.tmp / "operator-down").unlink()
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(conf.read_text(), original)
+        self.assertEqual(call("recovery")[0], 0)
+        # Cleanup never comes: the guard's undo (root) copies the backup back and restarts the unit.
+        self.assertEqual(call("run")[0], 0)
+        self.assertEqual(self.fire("svc-apache2").returncode, 0)
+        self.assertEqual(conf.read_text(), original)
+        self.assertFalse(Path(str(conf) + ".bak").exists())
+        # The contract is exact: another backend address or another action on web01 is refused.
+        with self.assertRaises(ExecutorError):
+            svc.validate("F39-P", dict(params, replace=new.replace("125.10:", "125.13:")), registry)
+        with self.assertRaises(ExecutorError):
+            svc.validate("F39-P", dict(params, action="restart", file="-", match="-", replace="-"), registry)
 
     # ---------------------------------------------------------------- F85-R (vmhost.stress diskfull, router decoy)
 

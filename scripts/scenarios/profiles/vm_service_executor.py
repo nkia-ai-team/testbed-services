@@ -309,6 +309,25 @@ CONTRACTS["F87-R"] = {
     "release": "-", "release_sha256": "-",
 }
 
+
+# ---------------------------------------------------------------- config on the web VM (F39-P)
+#
+# F39-P (GitHub 2026-03-05 rebuilt on the portal's web VM): an operator changes the front's routing so that traffic goes
+# to the wrong host. The one ProxyPass line of the site configuration that hands /petition/ to the balancer over both WAS
+# becomes a line that hands it to a single backend at 192.168.125.10:8080, an address in the WAS network no server uses
+# (the new line carries the balancer members' connectiontimeout=3 retry=30), and the operator restarts apache2 (action
+# config: cp -p backup, the operator's edited copy, cp over the file, systemctl restart). Every connect to that address
+# fails within three seconds, Apache keeps the backend in error for 30 seconds at a time and answers /petition/ with 503;
+# the WAS, the database and the router are untouched and receive nothing. Cleanup is the operator copying the backup
+# back and restarting apache2 again.
+CONTRACTS["F39-P"] = {
+    "host": "192.168.127.21", "node": "web01", "unit": "apache2", "action": "config",
+    "file": "/etc/apache2/sites-available/petition.conf",
+    "match": '\tProxyPass        "/petition/" "balancer://wascluster/petition/" timeout=30',
+    "replace": '\tProxyPass        "/petition/" "http://192.168.125.10:8080/petition/" connectiontimeout=3 retry=30 timeout=30',
+    "release": "-", "release_sha256": "-",
+}
+
 def rollout_targets(p: dict[str, Any]) -> list[tuple[str, str]]:
     """(management address, VM name) of every VM the rollout goes to: the contract's VM first, then the testbed's other
     VMs of the same role in inventory order."""

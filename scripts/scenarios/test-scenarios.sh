@@ -100,7 +100,8 @@ total="$(jq '.scenarios | length' "$catalog")"
 # 2026-11-30: 151 → 152. F85-R(후보) 추가.
 # 2026-12-08: 152 → 153. F86-R(후보) 추가.
 # 2026-12-08: 153 → 154. F87-R(후보) 추가.
-[[ "$total" -eq 154 ]]
+# 2026-12-08: 154 → 155. F39-P(후보) 추가.
+[[ "$total" -eq 155 ]]
 # Internal consistency: ids, slugs and manifests track the catalog exactly, so
 # these are derived rather than pinned — a pinned copy is what went stale here
 # (the suite asserted 64 long after the catalog moved to 60, and failed silently
@@ -251,7 +252,8 @@ total="$(jq '.scenarios | length' "$catalog")"
 # 2026-11-30: ready 126→127. F85-R(민원 포털(civil-petition) DB 서버 db01 의 PostgreSQL 데이터 파일 시스템 /pgdata 가 백업 디렉터리에 남은 클러스터 사본으로 가득 차 PostgreSQL 이 새 쪽을 받지 못해 신청과 처리가 공간 부족으로 503, 검사점마다 PANIC 과 재시작, 약 3분 앞서 라우터 conntrack 상한을 늘린 무해한 운영자 변경이 미끼(GitLab.com 2026-11-04 재구성, vmhost.stress 새 모드 diskfull, router.config 미끼 계약)) 후보 추가.
 # 2026-12-08: ready 127→128. F86-R(민원 포털 DB 서버 db01 에서 감사 자료 내보내기 작업이 민원 표 다섯에 SHARE 잠금을 쥔 채 약 15분 내보내 신청과 처리가 풀 연결을 쥐고 기다려 두 WAS 풀 고갈, 포털 503, 500) 후보 추가.
 # 2026-12-08: ready 128→129. F87-R(SMS 전용 민원 포털(civil-petition-sms) DB 서버 dbsvr01 에서 운영자가 PostgreSQL 접속 허용 규칙(pg_hba.conf)의 앱 계정 줄을 업무망 전체에서 wassvr01 한 대 주소로 좁히고 재시작해 wassvr02 의 연결만 거부, 포털 요청 절반쯤 503, 500(Harness 2024-09-01 재구성, vm.service 기존 config 동작에 첫 계약).) 후보 추가.
-[[ "$(jq '[.scenarios[] | select(.readiness=="ready")] | length' "$catalog")" -eq 129 ]]
+# 2026-12-08: ready 129→130. F39-P(민원 포털(civil-petition) 웹 서버 web01 에서 운영자가 Apache 의 /petition/ 프록시 대상을 WAS 두 대 균형기에서 서버 없는 주소 192.168.125.10:8080 으로 바꾸고 재시작해 포털 요청이 모두 web01 의 503(GitHub 2026-03-05 재구성, vm.service 기존 config 동작에 web01 계약)) 후보 추가.
+[[ "$(jq '[.scenarios[] | select(.readiness=="ready")] | length' "$catalog")" -eq 130 ]]
 [[ "$(jq '[.scenarios[] | select(.readiness=="parked")] | length' "$catalog")" -eq 20 ]]
 [[ "$(jq '[.scenarios[] | select(.readiness=="cut")] | length' "$catalog")" -eq 4 ]]
 [[ "$(jq '[.scenarios[] | select(.readiness=="blocked")] | length' "$catalog")" -eq 0 ]]
@@ -376,7 +378,8 @@ total="$(jq '.scenarios | length' "$catalog")"
 # 2026-11-30: 145 → 146. F85-R 이 설계 강도 1단 고정 evaluation(approved-fixed-f85-r)으로 들어왔다.
 # 2026-12-08: 146 → 147. F86-R 이 설계 강도 1단 고정 evaluation(approved-fixed-f86-r)으로 들어왔다.
 # 2026-12-08: 147 → 148. F87-R 이 설계 강도 1단 고정 evaluation(approved-fixed-f87-r)으로 들어왔다.
-[[ "$(jq '[.scenarios[] | select(.load_mode=="fixed")] | length' "$catalog")" -eq 148 ]]
+# 2026-12-08: 148 → 149. F39-P 가 설계 강도 1단 고정 evaluation(approved-fixed-f39-p)으로 들어왔다.
+[[ "$(jq '[.scenarios[] | select(.load_mode=="fixed")] | length' "$catalog")" -eq 149 ]]
 [[ "$(jq '[.scenarios[] | select(.load_mode=="no-load")] | length' "$catalog")" -eq 0 ]]
 # 2026-07-29: 알려진 profile 목록을 손으로 적어두던 것을 레지스트리에서 유도하도록
 # 바꿨다. 손으로 적힌 목록은 profile을 신설할 때마다 조용히 낡고, 그 결과가 0f40dd7의

@@ -137,7 +137,8 @@ class DataNetworkExecutorFoundationTests(unittest.TestCase):
             # 2026-11-30: F85-R(후보, 고정 evaluation, 민원 포털 DB 데이터 디스크 가득 참)가 끝에 붙어 F72-H 가 끝 6개에서 빠졌다.
             # 2026-12-08: F86-R(후보, 고정 evaluation, 민원 포털 DB 서버 내보내기 작업의 표 잠금)이 끝에 붙어 F81-R 이 끝 6개에서 빠졌다.
             # 2026-12-08: F87-R(후보, 고정 evaluation, SMS 전용 민원 포털 운영자 DB 접속 허용 규칙 축소)이 끝에 붙어 F82-R 이 끝 6개에서 빠졌다.
-            ["F83-R", "F80-H", "F84-R", "F85-R", "F86-R", "F87-R"],
+            # 2026-12-08: F39-P(후보, 고정 evaluation, 민원 포털 웹 서버 Apache 프록시 대상 오설정)가 끝에 붙어 F83-R 이 끝 6개에서 빠졌다.
+            ["F80-H", "F84-R", "F85-R", "F86-R", "F87-R", "F39-P"],
         )
 
         # F02-P was parked on 2026-07-27 (nothing in food queries

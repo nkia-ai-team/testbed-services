@@ -164,7 +164,8 @@ class RegistryContractTests(unittest.TestCase):
         # 2026-11-30: 151 → 152. F85-R(후보) 추가. vmhost.stress 에 새 모드 diskfull, router.config 에 미끼 계약(프로파일 수는 그대로).
         # 2026-12-08: 152 → 153. F86-R(후보) 추가. vmdb.lock 에 새 모드 export 와 계약(프로파일 수는 그대로).
         # 2026-12-08: 153 → 154. F87-R(후보) 추가. vm.service 기존 동작 config 에 계약(프로파일 수는 그대로).
-        self.assertEqual(len(self.catalog["scenarios"]), 154)
+        # 2026-12-08: 154 → 155. F39-P(후보) 추가. vm.service 기존 동작 config 에 web01 계약(프로파일 수는 그대로).
+        self.assertEqual(len(self.catalog["scenarios"]), 155)
         # 2026-11-19: 시나리오 수는 그대로. 프로파일 36 → 48(civil-petition VM 실행기 12개 신설, v4 T4S. 계약 0개라 시나리오가 아직 쓰지 않는다).
         self.assertEqual(len(self.profiles["profiles"]), 48)
         known = set(self.profiles["profiles"])
@@ -396,6 +397,8 @@ class RegistryContractTests(unittest.TestCase):
             "F86-R",
             # 2026-12-08: SMS 전용 민원 포털(civil-petition-sms) DB 서버 dbsvr01 에서 운영자가 PostgreSQL 접속 허용 규칙(pg_hba.conf)의 앱 계정 줄을 업무망 전체에서 wassvr01 한 대 주소로 좁히고 재시작해 wassvr02 의 연결만 거부, 포털 요청 절반쯤 503, 500(Harness 2024-09-01 재구성, vm.service 기존 config 동작에 첫 계약). 새 후보, 설계 강도 1단 고정 evaluation.
             "F87-R",
+            # 2026-12-08: 민원 포털(civil-petition) 웹 서버 web01 에서 운영자가 Apache 의 /petition/ 프록시 대상을 WAS 두 대 균형기에서 서버 없는 주소 192.168.125.10:8080 으로 바꾸고 재시작해 포털 요청이 모두 web01 의 503(GitHub 2026-03-05 재구성, vm.service 기존 config 동작에 web01 계약). 새 후보, 설계 강도 1단 고정 evaluation.
+            "F39-P",
         }
         for scenario in self.catalog["scenarios"]:
             plan = compile_plan_module.compile_plan(scenario["slug"])
@@ -982,6 +985,8 @@ class RegistryContractTests(unittest.TestCase):
             "F86-R",
             # 2026-12-08: SMS 전용 민원 포털(civil-petition-sms) DB 서버 dbsvr01 에서 운영자가 PostgreSQL 접속 허용 규칙(pg_hba.conf)의 앱 계정 줄을 업무망 전체에서 wassvr01 한 대 주소로 좁히고 재시작해 wassvr02 의 연결만 거부, 포털 요청 절반쯤 503, 500(Harness 2024-09-01 재구성, vm.service 기존 config 동작에 첫 계약). 새 후보, 설계 강도 1단 고정 evaluation.
             "F87-R",
+            # 2026-12-08: 민원 포털(civil-petition) 웹 서버 web01 에서 운영자가 Apache 의 /petition/ 프록시 대상을 WAS 두 대 균형기에서 서버 없는 주소 192.168.125.10:8080 으로 바꾸고 재시작해 포털 요청이 모두 web01 의 503(GitHub 2026-03-05 재구성, vm.service 기존 config 동작에 web01 계약). 새 후보, 설계 강도 1단 고정 evaluation.
+            "F39-P",
             },
         )
         self.assertEqual(
@@ -1212,6 +1217,8 @@ class RegistryContractTests(unittest.TestCase):
             "F86-R",
             # 2026-12-08: SMS 전용 민원 포털(civil-petition-sms) DB 서버 dbsvr01 에서 운영자가 PostgreSQL 접속 허용 규칙(pg_hba.conf)의 앱 계정 줄을 업무망 전체에서 wassvr01 한 대 주소로 좁히고 재시작해 wassvr02 의 연결만 거부, 포털 요청 절반쯤 503, 500(Harness 2024-09-01 재구성, vm.service 기존 config 동작에 첫 계약). 새 후보, 설계 강도 1단 고정 evaluation.
             "F87-R",
+            # 2026-12-08: 민원 포털(civil-petition) 웹 서버 web01 에서 운영자가 Apache 의 /petition/ 프록시 대상을 WAS 두 대 균형기에서 서버 없는 주소 192.168.125.10:8080 으로 바꾸고 재시작해 포털 요청이 모두 web01 의 503(GitHub 2026-03-05 재구성, vm.service 기존 config 동작에 web01 계약). 새 후보, 설계 강도 1단 고정 evaluation.
+            "F39-P",
             ],
         )
         for scenario in self.catalog["scenarios"]:
@@ -1440,8 +1447,9 @@ class RegistryContractTests(unittest.TestCase):
         # 2026-11-30: F85-R(후보, 고정 evaluation, 민원 포털 DB 데이터 디스크 가득 참과 라우터 미끼)이 끝에 붙어 F81-R 이 끝 5개에서 빠졌다.
         # 2026-12-08: F86-R(후보, 고정 evaluation, 민원 포털 DB 서버 내보내기 작업의 표 잠금)이 끝에 붙어 F82-R 이 끝 5개에서 빠졌다.
         # 2026-12-08: F87-R(후보, 고정 evaluation, SMS 전용 민원 포털 운영자 DB 접속 허용 규칙 축소)이 끝에 붙어 F83-R 이 끝 5개에서 빠졌다.
+        # 2026-12-08: F39-P(후보, 고정 evaluation, 민원 포털 웹 서버 Apache 프록시 대상 오설정)가 끝에 붙어 F80-H 가 끝 5개에서 빠졌다.
         self.assertEqual(self.controllers["live_scenario_ids"][-5:],
-                         ["F80-H", "F84-R", "F85-R", "F86-R", "F87-R"])
+                         ["F84-R", "F85-R", "F86-R", "F87-R", "F39-P"])
 
     def test_every_live_primary_plan_binds_controller_levels_for_runtime_apply(self) -> None:
         catalog_by_id = {item["id"]: item for item in self.catalog["scenarios"]}

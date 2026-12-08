@@ -6071,7 +6071,8 @@
         "allowed_scenarios": [
           "F80-H",
           "F84-R",
-          "F87-R"
+          "F87-R",
+          "F39-P"
         ]
       },
       "scenario_parameters": {
@@ -6105,6 +6106,17 @@
           "file": "/etc/postgresql/16/main/pg_hba.conf",
           "match": "host    petition        petition_app    192.168.131.0/24        scram-sha-256",
           "replace": "host    petition        petition_app    192.168.131.21/32       scram-sha-256",
+          "release": "-",
+          "release_sha256": "-"
+        },
+        "F39-P": {
+          "host": "192.168.127.21",
+          "node": "web01",
+          "unit": "apache2",
+          "action": "config",
+          "file": "/etc/apache2/sites-available/petition.conf",
+          "match": "\tProxyPass        \"/petition/\" \"balancer://wascluster/petition/\" timeout=30",
+          "replace": "\tProxyPass        \"/petition/\" \"http://192.168.125.10:8080/petition/\" connectiontimeout=3 retry=30 timeout=30",
           "release": "-",
           "release_sha256": "-"
         }
