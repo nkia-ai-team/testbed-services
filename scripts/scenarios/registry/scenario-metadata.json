@@ -6509,11 +6509,11 @@
     "propagation": [
      {
       "stage": "초기",
-      "text": "약 25초 뒤 음식 배달 결제 서비스(Spring Boot, food-delivery-payment)와 주문 서비스(Spring Boot, food-delivery-order)에 429 실패가 쌓이기 시작한다. 거의 같은 때 커머스 API 게이트웨이(Spring Boot, commerce-gateway)에서 상품 조회 실패가 쏟아진다."
+      "text": "약 7초 뒤 음식 배달 결제 서비스(Spring Boot, food-delivery-payment)와 주문 서비스(Spring Boot, food-delivery-order)에 429 실패가 쌓이기 시작한다. 약 30초 뒤 커머스 주문 서비스(Spring Boot, commerce-order)의 체크아웃이 실패하기 시작하고, 커머스 API 게이트웨이(Spring Boot, commerce-gateway)에서 체크아웃과 상품 조회 실패가 쏟아진다."
      },
      {
       "stage": "확산",
-      "text": "약 1분 뒤 커머스 재고 서비스(Spring Boot, commerce-inventory)의 DB 연결이 다 차고, 커머스 주문 서비스(Spring Boot, commerce-order)의 체크아웃이 502 로 실패한다. 약 2분 뒤 재고 서비스 컨테이너가 재시작된다."
+      "text": "약 1분 뒤 커머스 재고 서비스(Spring Boot, commerce-inventory)의 DB 연결이 다 찬다. 약 2분 뒤 재고 서비스 컨테이너가 재시작된다."
      },
      {
       "stage": "회복",
@@ -6527,6 +6527,7 @@
      "음식 배달: MockServer(testbed-external-pg-mock)의 /pay 기대값을 429 로 바꾼다. PgApiClient 가 4xx 를 그대로 전파해 5xx 로 승격되지 않는다",
      "부하: load.north_south 는 food-delivery surge.js 5rps(30181)만 돈다. 커머스는 상주 기준선 트래픽뿐이다",
      "녹화(case-f15-h-v3-2ba8a6dc): food 429 로그 353건(+25초~), commerce inventory Hikari 시간 초과(+63초~), inventory liveness 재시작(+107초)",
+     "녹화(case-f15-h-v4-820aa0d6): food payment 429 첫 줄 +7초(139줄, food 5xx 0), commerce order Read timed out +27초, gateway 체크아웃 하류 실패(Downstream unavailable) +32초(502 상태코드 문자열은 로그에 없음), inventory Hikari 시간 초과 +62초~(42줄), inventory liveness Killing +104초, inventory 표 잠금 대기 세션 10~11(평시 0)",
      "대조: 같은 두 결함을 4분 시차로 거는 것은 F15-T2 다"
     ]
    }

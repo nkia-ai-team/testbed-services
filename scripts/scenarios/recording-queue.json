@@ -96,15 +96,6 @@
       "status": "waiting"
     },
     {
-      "scenario_id": "F15-H",
-      "reason": "recapture",
-      "note": "v4 재녹화(Q45 남은 셋). 11-30 실행은 119 재부팅(12:12 KST)으로 버림. Q45 나눔 test",
-      "requested_by": "user-session-20261208",
-      "requested_at": "2026-12-08",
-      "attempts": 0,
-      "status": "waiting"
-    },
-    {
       "scenario_id": "F33-R",
       "reason": "recapture",
       "note": "v4 재녹화(Q45 남은 셋). 11-30 큐에 넣으려다 119 재부팅으로 못 돎. Q45 나눔 train",
