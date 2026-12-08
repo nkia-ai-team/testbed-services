@@ -107,7 +107,8 @@ class StageTests(unittest.TestCase):
         # 2026-10-26: 111 → 112. F47-R 정식 승격(녹화 case-f47-r-v3-9d4f0378).
         # 2026-10-26: 112 → 113. F63-R 정식 승격(녹화 case-f63-r-v3-797189da).
         # 2026-10-27: 113 → 114. F72-R 정식 승격(녹화 case-f72-r-v3-bf50d2b7).
-        self.assertEqual(stages.count("official"), 114)
+        # 2026-12-08: 114 → 115. F69-P 정식 승격(녹화 case-f69-p-v4-d6e9737d).
+        self.assertEqual(stages.count("official"), 115)
         # 2026-10-08: 후보 5종 중 F10-P, F15-R, F15-T2, F20-Q 를 폐기(정상 녹화 없음, 사용자 결정)해 F30-R 하나만 남았다.
         # 2026-10-08: 1 → 2. F32-R(food dispatch 배차 한도 설정 배포) 후보 추가.
         # 2026-10-08: 2 → 3. F33-R(food dispatches 인덱스 제거) 후보 추가.
@@ -279,7 +280,8 @@ class StageTests(unittest.TestCase):
         # 2026-11-30: 10 → 11. F80-H(민원 포털 DB 서버에서 운영자가 점검 중 PostgreSQL 서비스를 멈춤) 후보 추가.
         # 2026-11-30: 11 → 12. F84-R(SMS 전용 민원 포털 운영자가 WAS 두 대에 낡은 DB 데이터소스 설정을 다시 내보내 포털 503, 500) 후보 추가.
         # 2026-11-30: 12 → 13. F85-R(민원 포털 DB 서버 데이터 디스크가 가득 차 PostgreSQL 쓰기 실패, 라우터 무해 변경 미끼) 후보 추가.
-        self.assertEqual(stages.count("candidate"), 13)
+        # 2026-12-08: 13 → 12. F69-P 정식 승격(녹화 case-f69-p-v4-d6e9737d).
+        self.assertEqual(stages.count("candidate"), 12)
 
 
 class RecordingQueueTests(unittest.TestCase):

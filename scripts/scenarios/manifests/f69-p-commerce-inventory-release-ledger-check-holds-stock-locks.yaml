@@ -3,7 +3,7 @@
   "id": "F69-P",
   "slug": "f69-p-commerce-inventory-release-ledger-check-holds-stock-locks",
   "readiness": "ready",
-  "stage": "candidate",
+  "stage": "official",
   "authoritative_sources": {
     "catalog": "scripts/scenarios/catalog.json",
     "execution_matrix": "docs/spec-scenario-execution-matrix.md"
