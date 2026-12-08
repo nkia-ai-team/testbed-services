@@ -4522,6 +4522,8 @@ else:
             "F84-R",
             # 2026-11-30: 민원 포털(civil-petition) DB 서버 db01 의 데이터 파일 시스템 /pgdata 가 백업 디렉터리에 남은 클러스터 사본으로 가득 차 PostgreSQL 쓰기 실패와 검사점 PANIC 재시작, 약 3분 앞서 라우터 conntrack 상한을 늘린 무해한 운영자 변경이 미끼(GitLab.com 2026-11-04 재구성, vmhost.stress 새 모드 diskfull, router.config 미끼 계약). 새 후보, 설계 강도 1단 고정 evaluation.
             "F85-R",
+            # 2026-12-08: 민원 포털(civil-petition) DB 서버 db01 에서 감사 자료 내보내기 작업이 민원 표 다섯에 SHARE 잠금을 잡은 채 xz 로 약 15분 내보내 신청과 처리가 풀 연결을 쥔 채 기다리고 두 WAS 풀이 차 포털 503, 500(KnowBe4 2025-10-13 재구성, vmdb.lock 새 모드 export 와 첫 계약). 새 후보, 설계 강도 1단 고정 evaluation.
+            "F86-R",
         }
         catalog = json.loads((ROOT / "catalog.json").read_text())
         actual = {row["id"] for row in catalog["scenarios"] if compiler.compile_plan(row["slug"])["live_allowed"]}
@@ -7168,6 +7170,105 @@ kill $server
         # Nothing on the VM names the scenario (design principle 8): the run's stdin carries no scenario id.
         _, stdin = job.build_invocation(vm_sandbox.plan("vmhost.job", "F83-R", contract), "run")
         self.assertNotIn(b"F83", stdin)
+
+    def test_export_job_locks_the_tables_while_it_copies_and_is_taken_back(self) -> None:
+        """vmdb.lock mode export (F86-R): preflight refuses while the portal writes too little for the lock to fill the
+        pools, or when a table, the directory or the space is missing; run arms the guard and starts the named job,
+        whose psql reads one script (the lock over every table, one COPY each) and writes through xz; cleanup stops the
+        job, ends its session and removes the file; the guard does the same when cleanup never comes."""
+        lock = self.module("vmdb.lock")
+        params = json.loads(json.dumps(lock.CONTRACTS["F86-R"]))
+        out = self.tmp / "backup"
+        out.mkdir()
+        env = {**self.env, "PG_EXPORT_DIR": str(out), "EXPORT_PROBE_SECONDS": "1", "FAKE_EXPORT_SECONDS": "60"}
+        call = lambda action: vm_sandbox.runner_call(lock, "vmdb.lock", params, action, env)  # noqa: E731
+        # A quiet hour: few writes, refused before anything changes.
+        env["FAKE_WRITE_STEP"] = "2"
+        rc, _, err = call("preflight")
+        self.assertEqual(rc, 1)
+        self.assertIn("try at a busier hour", err)
+        env["FAKE_WRITE_STEP"] = "20"
+        env["FAKE_TABLE_COUNT"] = "0"
+        rc, _, err = call("preflight")
+        self.assertEqual(rc, 1)
+        self.assertIn("no table petition", err)
+        env["FAKE_TABLE_COUNT"] = "1"
+        rc, _, err = call("preflight")
+        self.assertEqual(rc, 0, err)
+        self.assertRegex(err, r"writes to petition_history \d+/min \(needs 300/min\)")
+        self.assertFalse([l for l in vm_sandbox.logged(self.tmp, "unit-log") if l.startswith("start ")])
+        # Run needs the control connection.
+        self.assertEqual(call("run")[0], 1)
+        vm_sandbox.master(self.tmp, "192.168.127.41")
+        rc, _, err = call("run")
+        self.assertEqual(rc, 0, err)
+        start = [l for l in vm_sandbox.logged(self.tmp, "unit-log") if l.startswith("start ")][-1]
+        self.assertTrue(start.startswith("start records-audit-export|Petition records export for the audit office|"
+                                         "RuntimeMaxSec=1200|/usr/bin/env PGAPPNAME=records-export "), start)
+        script = ("records-export|BEGIN; LOCK TABLE petition, petition_history, petition_answer, petition_archive, "
+                  "petition_history_archive IN SHARE MODE; COPY petition TO STDOUT; COPY petition_history TO STDOUT; "
+                  "COPY petition_answer TO STDOUT; COPY petition_archive TO STDOUT; COPY petition_history_archive TO "
+                  "STDOUT; COMMIT;")
+        for _ in range(50):
+            if script in vm_sandbox.logged(self.tmp, "psql-log"):
+                break
+            time.sleep(0.1)
+        self.assertIn(script, vm_sandbox.logged(self.tmp, "psql-log"))
+        self.assertTrue((out / "records-audit-export.tsv.xz").exists())
+        self.assertEqual(call("recovery")[0], 1)
+        self.assertEqual(call("run")[0], 1)  # idempotent: the job is there, a second run refuses
+        rc, _, err = call("cleanup")
+        self.assertEqual(rc, 0, err)
+        self.assertFalse((out / "records-audit-export.tsv.xz").exists())
+        self.assertTrue(any("pg_terminate_backend" in l and "application_name = 'records-export'" in l
+                            for l in vm_sandbox.logged(self.tmp, "psql-log")))
+        self.assertEqual(call("recovery")[0], 0)
+        self.assertEqual(call("cleanup")[0], 0)  # nothing left
+        # A job that ended by itself leaves its file: the change is still ours until cleanup removes it.
+        env["FAKE_EXPORT_SECONDS"] = "0"
+        self.assertEqual(call("run")[0], 0)
+        pid = int((self.tmp / "units" / "records-audit-export.pid").read_text())
+        for _ in range(100):
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.1)
+        self.assertTrue((out / "records-audit-export.tsv.xz").exists())
+        self.assertEqual(call("recovery")[0], 1)
+        self.assertEqual(call("cleanup")[0], 0)
+        self.assertEqual(call("recovery")[0], 0)
+        # Self-recovery: cleanup never comes, the guard stops the job, ends its session, removes the file.
+        env["FAKE_EXPORT_SECONDS"] = "60"
+        self.assertEqual(call("run")[0], 0)
+        self.assertEqual(node_guard_fakes.fire(self.env, "records-audit-export", extra_env=env).returncode, 0)
+        self.assertFalse((out / "records-audit-export.tsv.xz").exists())
+        self.assertEqual(call("recovery")[0], 0)
+
+    def test_export_parameters(self) -> None:
+        lock = self.module("vmdb.lock")
+        contract = lock.CONTRACTS["F86-R"]
+        args = lock.check_parameters(contract)
+        self.assertEqual(args[:3], ["records-audit-export", "Petition records export for the audit office", "records-export"])
+        self.assertEqual(args[3].splitlines()[:2], ["BEGIN;", "LOCK TABLE petition, petition_history, petition_answer, "
+                                                    "petition_archive, petition_history_archive IN SHARE MODE;"])
+        self.assertEqual(args[3].splitlines()[-1], "COMMIT;")
+        self.assertEqual(args[4:], ["petition petition_history petition_answer petition_archive petition_history_archive",
+                                    "/pgdata/backup", "petition_history", "300", "15", "2048", "1200"])
+        # The lock mode and the drop-index mode keep their parameters and arguments.
+        self.assertEqual(lock.check_parameters(self.params("vmdb.lock"))[3:],
+                         ["lock", "LOCK TABLE petition IN ACCESS EXCLUSIVE MODE", "1", "300"])
+        for change in ({"lock_mode": "ACCESS EXCLUSIVE"}, {"tables": "petition pg_class"}, {"tables": "petition petition"},
+                       {"tables": ""}, {"out_dir": "/var/tmp"}, {"probe_table": "app_user"},
+                       {"min_writes_per_min": 10}, {"runtime_seconds": 60}, {"unit": "tb-export"},
+                       {"host": "192.168.127.31", "node": "was01"}, {"load_pct": 120}):
+            with self.subTest(change=change):
+                with self.assertRaises(ExecutorError):
+                    lock.check_parameters(dict(contract, **change))
+        # Nothing on the VM names the scenario (design principle 8): the run's stdin carries no scenario id.
+        _, stdin = lock.build_invocation(vm_sandbox.plan("vmdb.lock", "F86-R", contract), "run")
+        self.assertNotIn(b"F86", stdin)
+        self.assertIn(b"xz -T1", stdin)
 
     def test_server_job_service_and_database_units(self) -> None:
         job = load("vmhost_job_executor")

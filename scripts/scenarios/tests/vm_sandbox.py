@@ -17,7 +17,8 @@ state as files and log every call:
 - setpriv, sudo: setpriv (the database executors' account switch) logs and runs; sudo logs its syslog line.
 - systemd-run, systemctl (UNIT_SYSTEMD_RUN, UNIT_SYSTEMCTL): named units and services; a unit's
   command runs in the background and the unit is active while it lives.
-- psql, conntrack, sysctl: just enough to answer the executors' queries (vmdb.lock drop-index: index-present, idx-scans).
+- psql, conntrack, sysctl: just enough to answer the executors' queries (vmdb.lock drop-index: index-present, idx-scans;
+  vmdb.lock export: the script on stdin, tup-ins).
 The U8 guard keeps its own fake systemd (node_guard_fakes).
 """
 from __future__ import annotations
@@ -184,8 +185,16 @@ esac
 PSQL = r'''#!/usr/bin/env bash
 sql=""
 while (( $# )); do case "$1" in -c) sql="$2"; shift 2 ;; -d) shift 2 ;; *) shift ;; esac; done
+# vmdb.lock mode export: the job's script comes on stdin (psql reads a file of statements); every other call uses -c.
+if [[ -z "$sql" && ! -t 0 ]]; then sql=$(cat); sql="${sql//$'\n'/ }"; fi
 printf '%s|%s\n' "${PGAPPNAME:-}" "$sql" >>"$VM_SANDBOX/psql-log"
 case "$sql" in
+  # vmdb.lock mode export: the copy holds a session (backends 1) and writes rows for FAKE_EXPORT_SECONDS; a table
+  # count per name (FAKE_TABLE_COUNT, 1 = there) and a row counter of the probe table that grows by FAKE_WRITE_STEP.
+  *"LOCK TABLE"*"COPY "*"TO STDOUT"*) echo 1 >"$VM_SANDBOX/backends"; printf '1\tCP00000001\n'
+    sleep "${FAKE_EXPORT_SECONDS:-60}"; echo 0 >"$VM_SANDBOX/backends" ;;
+  *"FROM pg_class WHERE relname"*"relkind"*) echo "${FAKE_TABLE_COUNT:-1}" ;;
+  *n_tup_ins*) n=$(cat "$VM_SANDBOX/tup-ins" 2>/dev/null || echo 0); n=$(( n + ${FAKE_WRITE_STEP:-0} )); echo "$n" >"$VM_SANDBOX/tup-ins"; echo "$n" ;;
   "SELECT 1") echo 1 ;;
   *"count(*) FROM pg_stat_activity"*) cat "$VM_SANDBOX/backends" 2>/dev/null || echo 0 ;;
   *pg_terminate_backend*) echo 0 >"$VM_SANDBOX/backends"; echo 0 ;;

@@ -40,10 +40,26 @@ CONTRACTS: dict[str, dict[str, Any]] = {
         "index": "petition_receipt_no_key",
         "load_pct": 120,
     },
+    "F86-R": {
+        "host": "192.168.127.41",
+        "node": "db01",
+        "mode": "export",
+        "unit": "records-audit-export",
+        "description": "Petition records export for the audit office",
+        "app_name": "records-export",
+        "tables": "petition petition_history petition_answer petition_archive petition_history_archive",
+        "lock_mode": "SHARE",
+        "out_dir": "/pgdata/backup",
+        "probe_table": "petition_history",
+        "min_writes_per_min": 300,
+        "runtime_seconds": 1200,
+    },
 }
 KEYS = {"host", "node", "unit", "description", "app_name", "table", "lock_mode", "runtime_seconds"}
 DROP_INDEX_KEYS = {"host", "node", "mode", "table", "index", "load_pct"}
-MODES = ("drop-index",)
+EXPORT_KEYS = {"host", "node", "mode", "unit", "description", "app_name", "tables", "lock_mode", "out_dir",
+               "probe_table", "min_writes_per_min", "runtime_seconds"}
+MODES = ("drop-index", "export")
 
 
 def check_drop_index(p: dict[str, Any]) -> list[str]:
@@ -58,10 +74,42 @@ def check_drop_index(p: dict[str, Any]) -> list[str]:
     return [p["table"], index, str(load), str(db.PROBE_SECONDS)]
 
 
+# Mode export (added for F86-R, the modes above stay as they were): a records export job on the database VM (no operator
+# path: a named data job, started as root like the other named jobs). The named transient unit runs psql as the postgres
+# account under the contract's application_name; psql reads one script (BEGIN; LOCK TABLE <tables> IN <mode> MODE; COPY
+# <table> TO STDOUT per table; COMMIT) and its output goes through xz into <out_dir>/<unit>.tsv.xz, so the lock lasts as
+# long as the copy and the compressor take. Preflight refuses unless the portal writes to the probe table at the
+# contract's rate now (vmdb_executor_common EXPORT_BODY). The guard is armed first (stop the unit, end the sessions of the
+# application_name, remove the file); cleanup does the same.
+#
+# F86-R (KnowBe4 2025-10-13 rebuilt on db01): an export for the audit office locks the five petition tables IN SHARE MODE
+# for one consistent copy and streams about 3.2 GB of text through xz (about 15 minutes on db01). SHARE lets readers
+# through but not writers: every submission and staff action waits behind it holding its pool connection, both pools of
+# 40 fill within about 20 seconds in the busy hours and every further request fails after the pool's 3-second wait.
+def check_export(p: dict[str, Any]) -> list[str]:
+    vm.exact_keys(p, EXPORT_KEYS, PROFILE_ID)
+    head = db.common_args(p)
+    tables = p["tables"].split(" ") if isinstance(p["tables"], str) else []
+    if not tables or len(set(tables)) != len(tables) or any(t not in db.EXPORT_TABLES for t in tables):
+        raise ExecutorError(f"tables must be distinct names from {db.EXPORT_TABLES}, space separated")
+    if p["lock_mode"] not in db.EXPORT_LOCK_MODES:
+        raise ExecutorError(f"lock_mode must be one of {db.EXPORT_LOCK_MODES}")
+    if p["out_dir"] not in db.EXPORT_OUT_DIRS:
+        raise ExecutorError(f"out_dir must be one of {db.EXPORT_OUT_DIRS}")
+    if p["probe_table"] not in tables:
+        raise ExecutorError("probe_table must be one of the exported tables")
+    writes = vm.integer(p["min_writes_per_min"], "min_writes_per_min", 60, 3000)
+    runtime = vm.integer(p["runtime_seconds"], "runtime_seconds", 300, 1800)
+    return [*head, db.export_script(tables, p["lock_mode"]), " ".join(tables), p["out_dir"], p["probe_table"],
+            str(writes), str(db.EXPORT_PROBE_SECONDS), str(db.EXPORT_MIN_FREE_MIB), str(runtime)]
+
+
 def check_parameters(p: dict[str, Any]) -> list[str]:
     if isinstance(p, dict) and "mode" in p:
         if p["mode"] not in MODES:
             raise ExecutorError(f"mode must be one of {MODES}")
+        if p["mode"] == "export":
+            return check_export(p)
         return check_drop_index(p)
     vm.exact_keys(p, KEYS, PROFILE_ID)
     head = db.common_args(p)
@@ -87,6 +135,8 @@ def build_invocation(plan: dict[str, Any], action: str) -> tuple[list[str], byte
     vm.check_vm_location(instance, p)
     if p.get("mode") == "drop-index":
         return vm.vm_invocation(plan, action, p, db.DDL_BODY, args, vm.operator_dispatch())
+    if p.get("mode") == "export":
+        return vm.vm_invocation(plan, action, p, db.EXPORT_BODY, args)
     return vm.vm_invocation(plan, action, p, db.NODE_BODY, args)
 
 

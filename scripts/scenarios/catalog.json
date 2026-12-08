@@ -1916,6 +1916,18 @@
       "load_mode": "fixed",
       "injection_location": "civil-petition db01",
       "prerequisite": ""
+    },
+    {
+      "id": "F86-R",
+      "slug": "f86-r-petition-audit-export-share-lock-stalls-writes",
+      "profiles": [
+        "vmdb.lock"
+      ],
+      "readiness": "ready",
+      "stage": "candidate",
+      "load_mode": "fixed",
+      "injection_location": "civil-petition db01",
+      "prerequisite": ""
     }
   ]
 }

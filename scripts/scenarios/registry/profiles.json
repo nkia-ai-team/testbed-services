@@ -6112,7 +6112,8 @@
       ],
       "parameter_contract": {
         "allowed_scenarios": [
-          "F81-R"
+          "F81-R",
+          "F86-R"
         ]
       },
       "scenario_parameters": {
@@ -6123,6 +6124,20 @@
           "table": "petition",
           "index": "petition_receipt_no_key",
           "load_pct": 120
+        },
+        "F86-R": {
+          "host": "192.168.127.41",
+          "node": "db01",
+          "mode": "export",
+          "unit": "records-audit-export",
+          "description": "Petition records export for the audit office",
+          "app_name": "records-export",
+          "tables": "petition petition_history petition_answer petition_archive petition_history_archive",
+          "lock_mode": "SHARE",
+          "out_dir": "/pgdata/backup",
+          "probe_table": "petition_history",
+          "min_writes_per_min": 300,
+          "runtime_seconds": 1200
         }
       },
       "scenario_levels": {}

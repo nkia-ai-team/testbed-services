@@ -199,3 +199,92 @@ op_remove_script() {
   if ! present && [[ -s "$deffile" ]]; then op_line sudo -u postgres psql -X -d "$db" -c "$(cat "$deffile")"; fi
 }
 '''
+
+
+# vmdb.lock mode export (added for F86-R, the modes above stay as they were): a records export job on the database VM.
+# A named transient unit (the contract's name and description, a data job's plain words, started as root like the
+# other named jobs) runs psql as the postgres account with the contract's application_name; psql reads one script from
+# stdin (BEGIN; LOCK TABLE <tables> IN <mode> MODE; COPY <table> TO STDOUT, once per table; COMMIT) and its output goes
+# through xz into <out_dir>/<unit>.tsv.xz. The lock is a real one held for as long as the copy and the compressor take:
+# what the job holds and for how long is set by the data, not by a sleep. The unit carries RuntimeMaxSec (the contract's
+# runtime) so it ends by itself if nothing stops it.
+#
+# What reaches 119 (no DPM, design §1): the unit's start and stop lines (syslog), psql and xz run by postgres in the
+# process sample, db01's CPU (xz) and the application's side (connections, its own log lines). Lock waits are LOG level
+# and stay in db01's local server log.
+#
+# Preflight measures whether the lock will hurt (principle 9): how many rows the application writes to the contract's
+# probe table now (the statistics collector's n_tup_ins over a few seconds). Below the contract's rate the run is
+# refused: at a quiet hour the pools fill slowly and the submissions that wait first time out at the client.
+EXPORT_TABLES = TABLES + ("petition_archive", "petition_history_archive")
+EXPORT_LOCK_MODES = ("SHARE", "SHARE ROW EXCLUSIVE", "EXCLUSIVE")
+EXPORT_PROBE_SECONDS = 15
+EXPORT_MIN_FREE_MIB = 2048
+EXPORT_OUT_DIRS = ("/pgdata/backup",)
+
+
+def export_script(tables: list[str], lock_mode: str) -> str:
+    """The job's psql script: one transaction, the lock over every table it copies, one COPY per table."""
+    lines = ["BEGIN;", f"LOCK TABLE {', '.join(tables)} IN {lock_mode} MODE;"]
+    lines += [f"COPY {table} TO STDOUT;" for table in tables]
+    lines.append("COMMIT;")
+    return "\n".join(lines)
+
+
+# set -- <act> <unit> <description> <app name> <script> <tables, space separated> <out dir> <probe table>
+#        <min writes per minute> <probe seconds> <min free MiB> <runtime>
+EXPORT_BODY = vm.UNIT_FUNCTIONS + br'''act="$1"; unit="$2"; description="$3"; app="$4"; script="$5"; tables="$6"; out_dir="$7"
+probe_table="$8"; min_writes="$9"; probe="${10}"; min_free="${11}"; runtime="${12}"
+job="$unit"
+db="${PETITION_DB:-petition}"
+pg_setpriv="${PG_SETPRIV:-setpriv}"
+out_dir="${PG_EXPORT_DIR:-$out_dir}"
+probe="${EXPORT_PROBE_SECONDS:-$probe}"
+out="$out_dir/$unit.tsv.xz"
+as_postgres() { "$pg_setpriv" --reuid=postgres --regid=postgres --init-groups --reset-env -- "$@"; }
+pq() { as_postgres psql -X -q -At -d "$db" -c "$1"; }
+backends() { pq "SELECT count(*) FROM pg_stat_activity WHERE application_name = '$app' AND pid <> pg_backend_pid()"; }
+end_backends() {
+  pq "SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE application_name = '$app' AND pid <> pg_backend_pid()" >/dev/null
+}
+state() {
+  if unit_active || [[ "$(backends)" != 0 ]] || [[ -e "$out" ]]; then echo ours; return 0; fi
+  echo default
+}
+written() { pq "SELECT coalesce(sum(n_tup_ins), 0) FROM pg_stat_user_tables WHERE relname = '$probe_table'"; }
+check() {
+  local t a b t0 t1 per_min free
+  command -v psql >/dev/null
+  command -v xz >/dev/null || { echo "xz is not installed" >&2; exit 1; }
+  [[ "$(pq 'SELECT 1')" == 1 ]] || { echo "psql cannot reach $db" >&2; exit 1; }
+  if unit_active; then echo "$unit is already running" >&2; exit 1; fi
+  if [[ "$(backends)" != 0 ]]; then echo "a session named $app is already there" >&2; exit 1; fi
+  for t in $tables; do
+    [[ "$(pq "SELECT count(*) FROM pg_class WHERE relname = '$t' AND relkind = 'r'")" == 1 ]] || { echo "no table $t" >&2; exit 1; }
+  done
+  as_postgres test -d "$out_dir" -a -w "$out_dir" || { echo "postgres cannot write $out_dir" >&2; exit 1; }
+  free=$(df -Pm "$out_dir" | awk 'NR == 2 { print $4 }')
+  if (( free < min_free )); then echo "only ${free} MiB free under $out_dir" >&2; exit 1; fi
+  t0=$(date +%s%N); a=$(written)
+  sleep "$probe"
+  b=$(written); t1=$(date +%s%N)
+  per_min=$(( (b - a) * 60000000000 / (t1 - t0) ))
+  echo "writes to $probe_table ${per_min}/min (needs ${min_writes}/min), ${free} MiB free" >&2
+  if (( per_min < min_writes )); then echo "the portal writes too little now for the lock to fill the pools; try at a busier hour" >&2; exit 1; fi
+}
+undo_body() {
+  unit_undo
+  printf '%q --reuid=postgres --regid=postgres --init-groups --reset-env -- psql -X -q -At -d %q -c %q >/dev/null || true\n' \
+    "$pg_setpriv" "$db" "SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE application_name = '$app' AND pid <> pg_backend_pid()"
+  printf 'rm -f %q\n' "$out"
+}
+apply() {
+  unit_start --property=RuntimeMaxSec="$runtime" /usr/bin/env PGAPPNAME="$app" "$pg_setpriv" --reuid=postgres --regid=postgres --init-groups -- \
+    /bin/bash -c 'set -o pipefail; printf "%s\n" "$1" | psql -X -q -v ON_ERROR_STOP=1 -d "$2" | xz -T1 >"$3"' export "$script" "$db" "$out"
+  # Started when its session is there; a job that already ended has left its file (state reads it as ours).
+  local _
+  for _ in $(seq 1 50); do if [[ "$(backends)" != 0 ]]; then return 0; fi; sleep 0.2; done
+  unit_active || [[ -e "$out" ]]
+}
+remove() { unit_stop; end_backends; rm -f "$out"; }
+'''
