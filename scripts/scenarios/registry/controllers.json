@@ -128,7 +128,8 @@
     "F80-H",
     "F84-R",
     "F85-R",
-    "F86-R"
+    "F86-R",
+    "F87-R"
   ],
   "controllers": {
     "F01-R": {
@@ -29828,6 +29829,178 @@
         "required": true,
         "order": "reverse",
         "timeout": "10m"
+      },
+      "capture": {
+        "enabled": true,
+        "pre_window": "10m",
+        "post_window": "20m",
+        "model_snapshot": "/var/lib/lucida/ai-models/stream-anomaly/global/v1/model.json",
+        "create_golden_anomaly": false
+      }
+    },
+    "F87-R": {
+      "dispatcher_mode": "trusted",
+      "live_enabled": true,
+      "mode": "evaluation",
+      "tick_interval": "15s",
+      "settle_after_change": "30s",
+      "max_injection_duration": "20m",
+      "preflight": [
+        "coordinator-clean",
+        "clean-window",
+        "baseline-traffic",
+        "target-health",
+        "vm-sms-entry-health"
+      ],
+      "baseline": {
+        "clean_window": "30m",
+        "required": [
+          {
+            "check": "coordinator-clean"
+          },
+          {
+            "check": "clean-window"
+          },
+          {
+            "check": "baseline-traffic"
+          },
+          {
+            "check": "target-health"
+          },
+          {
+            "check": "vm-sms-entry-health"
+          }
+        ]
+      },
+      "profile": {
+        "kind": "fixed",
+        "primary_ref": "vm.service",
+        "companion_refs": [],
+        "approved_profile_id": "vm.service",
+        "levels": [
+          {
+            "id": "approved-fixed-f87-r",
+            "parameters": {
+              "host": "192.168.133.31",
+              "node": "dbsvr01",
+              "unit": "postgresql@16-main",
+              "action": "config",
+              "file": "/etc/postgresql/16/main/pg_hba.conf",
+              "match": "host    petition        petition_app    192.168.131.0/24        scram-sha-256",
+              "replace": "host    petition        petition_app    192.168.131.21/32       scram-sha-256",
+              "release": "-",
+              "release_sha256": "-"
+            },
+            "min_hold": "10m",
+            "settle": "60s",
+            "timeout": "15m"
+          }
+        ]
+      },
+      "observations": [
+        {
+          "id": "entry_status",
+          "adapter": "http_probe",
+          "query_id": "http.entry_health",
+          "parameters": {
+            "domain": "civil-petition-sms"
+          },
+          "_note": "SMS 전용 민원 포털 상주 부하기(loadgen VM)의 마지막 민원 신청 상태. wassvr02 로 간 신청은 DB 연결이 인증 단계에서 바로 거부되어 몇 ms 안에 500, wassvr01 로 간 신청은 200 이다. 0(응답 없음)은 PostgreSQL 재시작 몇 초 동안에도 나지 않는다: 재시작 중 새 연결은 바로 거부되고 PgJDBC 연결 상한이 3초라 부하기 10초 시간 초과에 닿지 않는다",
+          "freshness": "15s"
+        },
+        {
+          "id": "target_health",
+          "adapter": "http_probe",
+          "query_id": "http.target_health",
+          "freshness": "15s",
+          "_note": "전역 회복 조건(다른 테스트베드 진입). 이 시나리오는 건드리지 않는다"
+        },
+        {
+          "id": "lookup_nonok_rate",
+          "adapter": "loadgen_summary",
+          "query_id": "loadgen.read_step_status_rate",
+          "parameters": {
+            "domain": "civil-petition-sms"
+          },
+          "_note": "상주 부하의 접수번호 조회(단계 lookup, 여정 30%, websvr01 → wassvr01, wassvr02 → dbsvr01 기본 키 조회) 비정상 비율. 쿠키 단지 없이 부르는 공개 경로라 균형기가 요청마다 두 WAS 에 나눈다. 평시 약 0.01(없는 번호 1% 가 404). 규칙이 wassvr02 를 빠뜨린 동안 wassvr02 로 간 몫이 503 이라 약 0.5",
+          "freshness": "30s"
+        },
+        {
+          "id": "achieved_rps",
+          "adapter": "loadgen_summary",
+          "query_id": "loadgen.achieved_rps",
+          "parameters": {
+            "domain": "civil-petition-sms"
+          },
+          "freshness": "30s"
+        }
+      ],
+      "success": {
+        "all": [
+          {
+            "id": "lookups-failing",
+            "observation": "lookup_nonok_rate",
+            "op": "gte",
+            "value": 0.3,
+            "_note": "wassvr02 의 DB 연결이 PostgreSQL 에 거부되어 그리로 나뉜 접수번호 조회가 503"
+          }
+        ],
+        "consecutive_ticks": 3,
+        "_note": "설계 예상 약 0.5(byrequests 가 쿠키 없는 요청을 두 WAS 에 번갈아 나눔). 문턱 0.3 은 평시 창별 최대 약 0.087(이 시나리오 모의, 저점 5rps 30초 창 2000개)보다 충분히 크고, 나눔이 한쪽으로 치우쳐도 0.5 에서 0.2 이상 떨어지지 않는 한 선다. 신청 단계는 성공 조건에 쓰지 않는다(장애 중 로그인 상태가 바뀌면 신청 수가 흔들린다). min_hold 10m 은 피해와 원인 흔적(dbsvr01 auth.log 감시의 운영자 줄, postgres 새 pid, PostgreSQL 로그 감시의 pg_hba 거부 FATAL, 연결 표본의 wassvr02 출발 연결 사라짐, wassvr02 앱 로그 ERROR 와 접근 로그 5xx)이 쌓일 길이다"
+      },
+      "must_rule_out": {
+        "any": [
+          {
+            "id": "load-not-delivered",
+            "observation": "achieved_rps",
+            "op": "lt",
+            "value": 2.0,
+            "_note": "상주 부하 저점(KST 4시) 목표 5rps 의 40%. 부하가 실제로 끊겼을 때만 발화한다(빠른 503 은 도착률을 바꾸지 않는다)"
+          }
+        ],
+        "consecutive_ticks": 2
+      },
+      "abort": {
+        "any": [
+          {
+            "id": "entry-unreachable",
+            "observation": "entry_status",
+            "op": "eq",
+            "value": 0
+          }
+        ],
+        "consecutive_ticks": 2
+      },
+      "recovery": {
+        "all": [
+          {
+            "id": "target-recovered",
+            "observation": "target_health",
+            "op": "eq",
+            "value": 200
+          },
+          {
+            "id": "entry-recovered",
+            "observation": "entry_status",
+            "op": "eq",
+            "value": 200
+          },
+          {
+            "id": "lookups-recovered",
+            "observation": "lookup_nonok_rate",
+            "op": "lt",
+            "value": 0.1,
+            "_note": "평시 창별 비정상 비율은 없는 번호 1% 때문에 저점 5rps 30초 창에서 최대 약 0.087(이 시나리오 모의)라 0.1 로 둔다"
+          }
+        ],
+        "consecutive_ticks": 2,
+        "timeout": "10m",
+        "_note": "cleanup 은 운영자가 백업을 되돌리고 PostgreSQL 을 다시 재시작한다(못 하면 root). 재시작 몇 초 동안 두 WAS 모두 실패한 뒤 두 풀이 다시 붙는다. entry_status 200 은 그 뒤의 첫 신청이다"
+      },
+      "cleanup": {
+        "required": true,
+        "order": "reverse",
+        "timeout": "15m"
       },
       "capture": {
         "enabled": true,

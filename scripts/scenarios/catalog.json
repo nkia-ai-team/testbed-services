@@ -1928,6 +1928,18 @@
       "load_mode": "fixed",
       "injection_location": "civil-petition db01",
       "prerequisite": ""
+    },
+    {
+      "id": "F87-R",
+      "slug": "f87-r-petition-sms-db-access-rule-omits-second-was",
+      "profiles": [
+        "vm.service"
+      ],
+      "readiness": "ready",
+      "stage": "candidate",
+      "load_mode": "fixed",
+      "injection_location": "civil-petition-sms dbsvr01",
+      "prerequisite": ""
     }
   ]
 }

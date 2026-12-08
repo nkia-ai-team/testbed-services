@@ -291,6 +291,24 @@ CONTRACTS["F84-R"] = {
 }
 
 
+# ---------------------------------------------------------------- config on the database VM (F87-R)
+#
+# F87-R (Harness 2024-09-01 rebuilt on the SMS-only portal's database VM): an operator tightens the database server's
+# client access rule to "the application server" and leaves the second WAS out. The one pg_hba.conf line that lets the
+# application account in from the whole business network (192.168.131.0/24) becomes a line for wassvr01's address alone
+# (192.168.131.21/32), and the operator restarts the PostgreSQL unit to apply it (action config: cp -p backup, the
+# operator's edited copy, cp over the file, systemctl restart). The restart ends every open pool connection; wassvr01
+# opens its connections again, and every new connection from wassvr02 (192.168.131.22) is refused by PostgreSQL itself
+# with FATAL 'no pg_hba.conf entry for host'. Requests the balancer sends or sticks to wassvr02 answer 503 or 500.
+# Cleanup is the operator copying the backup back and restarting the unit again.
+CONTRACTS["F87-R"] = {
+    "host": "192.168.133.31", "node": "dbsvr01", "unit": "postgresql@16-main", "action": "config",
+    "file": "/etc/postgresql/16/main/pg_hba.conf",
+    "match": "host    petition        petition_app    192.168.131.0/24        scram-sha-256",
+    "replace": "host    petition        petition_app    192.168.131.21/32       scram-sha-256",
+    "release": "-", "release_sha256": "-",
+}
+
 def rollout_targets(p: dict[str, Any]) -> list[tuple[str, str]]:
     """(management address, VM name) of every VM the rollout goes to: the contract's VM first, then the testbed's other
     VMs of the same role in inventory order."""

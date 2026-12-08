@@ -6070,7 +6070,8 @@
       "parameter_contract": {
         "allowed_scenarios": [
           "F80-H",
-          "F84-R"
+          "F84-R",
+          "F87-R"
         ]
       },
       "scenario_parameters": {
@@ -6093,6 +6094,17 @@
           "file": "/etc/tomcat10/Catalina/localhost/petition.xml",
           "match": "192.168.131.31:5432/petition;initialSize=\"5\" minIdle=\"5\"",
           "replace": "192.168.131.31:5433/petition;initialSize=\"0\" minIdle=\"0\"",
+          "release": "-",
+          "release_sha256": "-"
+        },
+        "F87-R": {
+          "host": "192.168.133.31",
+          "node": "dbsvr01",
+          "unit": "postgresql@16-main",
+          "action": "config",
+          "file": "/etc/postgresql/16/main/pg_hba.conf",
+          "match": "host    petition        petition_app    192.168.131.0/24        scram-sha-256",
+          "replace": "host    petition        petition_app    192.168.131.21/32       scram-sha-256",
           "release": "-",
           "release_sha256": "-"
         }

@@ -4524,6 +4524,8 @@ else:
             "F85-R",
             # 2026-12-08: 민원 포털(civil-petition) DB 서버 db01 에서 감사 자료 내보내기 작업이 민원 표 다섯에 SHARE 잠금을 잡은 채 xz 로 약 15분 내보내 신청과 처리가 풀 연결을 쥔 채 기다리고 두 WAS 풀이 차 포털 503, 500(KnowBe4 2025-10-13 재구성, vmdb.lock 새 모드 export 와 첫 계약). 새 후보, 설계 강도 1단 고정 evaluation.
             "F86-R",
+            # 2026-12-08: SMS 전용 민원 포털(civil-petition-sms) DB 서버 dbsvr01 에서 운영자가 PostgreSQL 접속 허용 규칙(pg_hba.conf)의 앱 계정 줄을 업무망 전체에서 wassvr01 한 대 주소로 좁히고 재시작해 wassvr02 의 연결만 거부, 포털 요청 절반쯤 503, 500(Harness 2024-09-01 재구성, vm.service 기존 config 동작에 첫 계약). 새 후보, 설계 강도 1단 고정 evaluation.
+            "F87-R",
         }
         catalog = json.loads((ROOT / "catalog.json").read_text())
         actual = {row["id"] for row in catalog["scenarios"] if compiler.compile_plan(row["slug"])["live_allowed"]}
@@ -7536,7 +7538,8 @@ kill $server
         registry = json.loads((ROOT / "registry" / "profiles.json").read_text())["profiles"]["vm.service"]
         self.assertEqual(registry["scenario_parameters"]["F80-H"], params)
         # 2026-11-30: F84-R(vm.service 새 동작 rollout 의 첫 계약)이 허가 목록 끝에 붙었다.
-        self.assertEqual(registry["parameter_contract"]["allowed_scenarios"], ["F80-H", "F84-R"])
+        # 2026-12-08: F87-R(vm.service 기존 동작 config 의 첫 계약)이 허가 목록 끝에 붙었다.
+        self.assertEqual(registry["parameter_contract"]["allowed_scenarios"], ["F80-H", "F84-R", "F87-R"])
         self.assertEqual(svc.check_parameters(params), ["postgresql@16-main", "stop", "-", "-", "-", "-", "-"])
         units = self.tmp / "units"
         units.mkdir(exist_ok=True)
@@ -8849,6 +8852,91 @@ class SmsVmExecutorTests(unittest.TestCase):
         self.refused_because("vm.service", dict(params, host="192.168.133.11", node="websvr01", unit="apache2",
                                                  file="/etc/apache2/sites-available/petition.conf"), "two or more VMs")
         self.refused_because("vm.service", dict(params, release="/tmp/x.war"), "names no release")
+
+    def test_f87r_contract_narrows_the_db_access_rule_through_the_operator_and_puts_it_back(self) -> None:
+        """F87-R (2026-12-08, Harness 2024-09-01 rebuilt on the S portal's database VM): the contract itself, unpatched.
+        vm.service action config on dbsvr01: the operator backs pg_hba.conf up next to itself, writes an edited copy in
+        which the application account's line names wassvr01's address alone instead of the business network, copies it
+        over the file and restarts PostgreSQL. Cleanup is the operator copying the backup back and restarting again; root
+        does it when the operator session cannot, and the guard does it when cleanup never comes."""
+        svc = self.module("vm.service")
+        params = dict(svc.CONTRACTS["F87-R"])
+        registry = json.loads((ROOT / "registry" / "profiles.json").read_text())["profiles"]["vm.service"]
+        self.assertEqual(registry["scenario_parameters"]["F87-R"], params)
+        self.assertIn("F87-R", registry["parameter_contract"]["allowed_scenarios"])
+        conf_path = "/etc/postgresql/16/main/pg_hba.conf"
+        old = "host    petition        petition_app    192.168.131.0/24        scram-sha-256"
+        new = "host    petition        petition_app    192.168.131.21/32       scram-sha-256"
+        self.assertEqual(svc.check_parameters(params), ["postgresql@16-main", "config", conf_path, old, new, "-", "-"])
+        # The line is the one render.py writes for the S inventory (one business network for both WAS).
+        spec = importlib.util.spec_from_file_location("petition_render_f87r", self.S_INV.parents[1] / "render.py")
+        render = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = render  # render.py 의 dataclass 가 자기 모듈을 찾는다
+        spec.loader.exec_module(render)
+        inv = json.loads(self.S_INV.read_text())
+        db = next(h for h in inv["hosts"] if h["role"] == "db")
+        rendered = {f["dest"]: f["text"] for f in render.render_host(inv, db)["files"]}
+        self.assertEqual(rendered[conf_path].splitlines().count(old), 1)
+        units = self.tmp / "units"
+        units.mkdir(exist_ok=True)
+        unit = units / "postgresql@16-main.service-state"
+        unit.write_text("active\n")
+        conf = self.tmp / "etc" / "postgresql" / "16" / "main" / "pg_hba.conf"
+        conf.parent.mkdir(parents=True)
+        original = ("local   all             postgres                                peer\n"
+                    "host    all             all             127.0.0.1/32            scram-sha-256\n" + old + "\n")
+        conf.write_text(original)
+        vm_sandbox.master(self.tmp, "192.168.133.31")
+        root = str(self.tmp)
+
+        def call(action: str) -> tuple[int, str]:
+            argv, stdin = svc.build_invocation(vm_sandbox.plan("vm.service", "F87-R", params), action)
+            argv = [str(conf) if a == conf_path else a for a in argv]
+            done = subprocess.run(argv, input=stdin, env=self.env, capture_output=True, timeout=120)
+            return done.returncode, done.stderr.decode()
+
+        def operator_lines(before: int) -> list[str]:
+            return [l.replace(root, "{root}").split(" ; COMMAND=")[1] for l in vm_sandbox.logged(self.tmp, "sudo-syslog")[before:]
+                    if l.startswith(f"sysop : TTY=pts/0 ; PWD={root}/home ")]
+
+        def count() -> int:
+            return len(vm_sandbox.logged(self.tmp, "sudo-syslog"))
+
+        n = count()
+        rc, err = call("run")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(conf.read_text(), original.replace(old, new))
+        self.assertEqual(operator_lines(n), [
+            "cp -p {root}/etc/postgresql/16/main/pg_hba.conf {root}/etc/postgresql/16/main/pg_hba.conf.bak",
+            f"awk -v m={old} -v r={new} $0 == m {{ print r; next }} {{ print }} {{root}}/etc/postgresql/16/main/pg_hba.conf",
+            "cp {root}/home/pg_hba.conf.new {root}/etc/postgresql/16/main/pg_hba.conf",
+            "systemctl restart postgresql@16-main",
+        ])
+        login = [l for l in vm_sandbox.logged(self.tmp, "ssh-log") if l.startswith("login ")][-1]
+        self.assertTrue(login.startswith("login sysop@192.168.133.31 bind=192.168.122.21 tty=yes "), login)
+        self.assertIn("known_hosts_civil-petition-sms", login)
+        # A second run while the change is held is refused (the backup is there, the line is gone).
+        self.assertNotEqual(call("run")[0], 0)
+        n = count()
+        rc, err = call("cleanup")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(operator_lines(n), ["cp {root}/etc/postgresql/16/main/pg_hba.conf.bak {root}/etc/postgresql/16/main/pg_hba.conf",
+                                             "systemctl restart postgresql@16-main",
+                                             "rm -f {root}/etc/postgresql/16/main/pg_hba.conf.bak"])
+        self.assertEqual(conf.read_text(), original)
+        self.assertFalse((self.tmp / "home" / "pg_hba.conf.new").exists())  # the operator's own rm, no sudo line
+        self.assertFalse(Path(str(conf) + ".bak").exists())
+        self.assertEqual(call("recovery")[0], 0)
+        # Cleanup never comes: the guard's undo (root) copies the backup back and restarts the unit.
+        self.assertEqual(call("run")[0], 0)
+        self.assertEqual(node_guard_fakes.fire(self.env, "svc-postgresql", extra_env=self.env).returncode, 0)
+        self.assertEqual(conf.read_text(), original)
+        self.assertFalse(Path(str(conf) + ".bak").exists())
+        # The contract is exact: another address or another unit on dbsvr01 is refused.
+        with self.assertRaises(ExecutorError):
+            svc.validate("F87-R", dict(params, replace=new.replace("131.21/32", "131.22/32")), registry)
+        with self.assertRaises(ExecutorError):
+            svc.validate("F87-R", dict(params, action="restart", file="-", match="-", replace="-"), registry)
 
     def test_s_index_drop_goes_the_operator_way_and_is_built_again(self) -> None:
         """vmdb.lock mode drop-index (F81-R): preflight refuses while the reads through the index would fit in the

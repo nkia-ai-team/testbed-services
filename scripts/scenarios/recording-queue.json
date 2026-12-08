@@ -139,6 +139,15 @@
       "requested_at": "2026-12-08",
       "attempts": 0,
       "status": "waiting"
+    },
+    {
+      "scenario_id": "F87-R",
+      "reason": "new",
+      "note": "새 시나리오 첫 검증. 녹화 시각: KST 02~05시(야간 보관 배치, 백업)를 피한다. 피해는 비율이라 그 밖의 시간대 어디든 선다. 첫 실행 확인: dbsvr01 PostgreSQL 로그 감시에 'no pg_hba.conf entry for host \"192.168.131.22\"' FATAL 이 오는지(문구, 시도마다 한 줄인지 두 줄인지), wassvr01 이 재시작 뒤 몇 초 안에 다시 붙는지, 접수번호 조회 비정상 비율이 약 0.5 인지(byrequests 나눔), 연결 표본의 wassvr02 출발 5432 연결이 0 으로 남는지",
+      "requested_by": "testbed-scenario-create",
+      "requested_at": "2026-12-08",
+      "attempts": 0,
+      "status": "waiting"
     }
   ]
 }

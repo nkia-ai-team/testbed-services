@@ -19653,6 +19653,152 @@
      "대조: F69-R 은 쿠버네티스 MySQL 의 mysqldump 표 잠금, F81-R 은 같은 풀 고갈이지만 DB CPU 100%, F83-R 은 같은 db01 작업 유닛이지만 메모리 바닥 먹통"
     ]
    }
+  },
+  "F87-R": {
+   "title": "An operator tightens the PostgreSQL client access rule of the SMS-only civil-petition portal's database server to the address of one application server and restarts PostgreSQL: the pg_hba.conf line that let the application account in from the whole business network (192.168.131.0/24) becomes a line for wassvr01 alone (192.168.131.21/32); after the restart wassvr01 connects again, but every new connection from wassvr02 is refused by PostgreSQL with FATAL 'no pg_hba.conf entry for host', so the requests the balancer sends or sticks to wassvr02 answer 503 and 500 until the operator puts the old file back",
+   "description": "The SMS-only civil-petition portal is a three-tier VM testbed watched only by SMS agents: Apache httpd on websvr01 (192.168.131.11) balances /petition/ over Tomcat on wassvr01 and wassvr02 (192.168.131.21, .22; byrequests with JSESSIONID sticky sessions, a member whose connection fails is left out for 30 seconds, a member that answers is never left out whatever it answers), and both applications reach PostgreSQL 16 on dbsvr01 (192.168.131.31:5432) as the account petition_app through a Tomcat JDBC pool (initialSize 5, minIdle 5, maxActive 40, maxWait 3 s, testOnBorrow with a 30 s validation interval, no maximum connection age). PostgreSQL decides who may connect with /etc/postgresql/16/main/pg_hba.conf, where one line lets petition_app into the database petition from the business network 192.168.131.0/24 (scram-sha-256); the file is read when PostgreSQL starts or reloads, and an open connection is never checked again. An operator (sysop) tightens that rule to 'the application server': on dbsvr01 the operator backs the file up next to itself ('sudo cp -p'), writes an edited copy in which the line names 192.168.131.21/32 instead of the /24 ('sudo awk -v m=... -v r=...'), copies it over the file and applies it with 'sudo systemctl restart postgresql@16-main' (a reload would do; the operator restarts). Why only wassvr01's address was written is not in the data. The restart ends every open pool connection ('terminating connection due to administrator command'). wassvr01's address matches the new line, so its pool connects again after at most a few seconds of failures on dead pooled connections. wassvr02's address matches no line, so every new connection from it is refused by PostgreSQL at authentication time with FATAL 'no pg_hba.conf entry for host \"192.168.131.22\", user \"petition_app\", database \"petition\"' (once or twice per attempt, with and without encryption): its read paths answer 503 'database unavailable' within milliseconds with the ERROR 'database access failed', submission and processing answer 500, and websvr01 hands these to the users. The balancer does not leave a member out for a 503, so about half of the portal requests (those balanced or stuck to wassvr02) fail for the ten minutes the change is held, until the operator copies the backup back and restarts PostgreSQL again. dbsvr01's CPU, memory, disk and ICMP, both WAS, websvr01, the application settings and the WAR stay as they were.",
+   "cause": "An operator narrows the PostgreSQL client access rule on dbsvr01 (pg_hba.conf: petition_app from 192.168.131.0/24 → from 192.168.131.21/32 only) and restarts PostgreSQL to apply it → every open pool connection ends → wassvr01 reconnects, while PostgreSQL refuses every new connection from wassvr02 (192.168.131.22) with FATAL 'no pg_hba.conf entry for host' → wassvr02's requests that need the database answer 503 (submission and processing 500) with an ERROR line each; websvr01's balancer does not leave a WAS out for a 503 → about half of the portal requests fail until the operator restores the file and restarts PostgreSQL again.",
+   "injection_summary": "The vm.service executor runs in the runner with action config on dbsvr01 (unit postgresql@16-main, file /etc/postgresql/16/main/pg_hba.conf, the line 'host    petition        petition_app    192.168.131.0/24        scram-sha-256' becomes 'host    petition        petition_app    192.168.131.21/32       scram-sha-256'). Preflight checks over the executor's always-open management connection (192.168.133.31) that the operator has a home, the unit is active and the line is in the file exactly once. Run arms the server's self-undo guard (copy the backup back and restart when the backup is still there), then the runner opens an operator ssh session from the operator terminal address and types 'sudo cp -p <file> <file>.bak', 'sudo awk -v m=<old line> -v r=<new line> ... <file> > ~/pg_hba.conf.new', 'sudo cp ~/pg_hba.conf.new <file>' and 'sudo systemctl restart postgresql@16-main'. The change is held for 10 minutes. Cleanup is the operator typing 'sudo cp <file>.bak <file>', 'sudo systemctl restart postgresql@16-main', 'sudo rm -f <file>.bak' and removing the edited copy; root does the same when the operator session cannot, and the guard does it when cleanup never comes.",
+   "user_impact": "From the restart until the operator restores the rule (about ten minutes) about half of the portal requests fail: every request the balancer sends to wassvr02, and every request of a session stuck to wassvr02, gets 503 or 500, so those citizens cannot log in, submit, look up a receipt, list their petitions or search, and those staff cannot open their inbox or process petitions; requests that land on wassvr01 work. During the two restarts themselves almost every request fails for a few seconds. The static front page still loads. Nothing committed is lost; refused submissions are retried by users. About 14 requests a second on average (about 2.5 to 15 over the day) fail for the whole outage.",
+   "distinguishing_evidence": "The change is typed on the database server and recorded there: dbsvr01's auth.log watch gets the operator's sudo lines 'COMMAND=/usr/bin/cp -p /etc/postgresql/16/main/pg_hba.conf /etc/postgresql/16/main/pg_hba.conf.bak', the awk line whose two values are the old line with 192.168.131.0/24 and the new line with 192.168.131.21/32, 'COMMAND=/usr/bin/cp /home/sysop/pg_hba.conf.new /etc/postgresql/16/main/pg_hba.conf' and 'COMMAND=/usr/bin/systemctl restart postgresql@16-main' (WARN; on ordinary days that watch also has operator sudo lines for checks and log reading, but none that changes a configuration file or restarts PostgreSQL). In the same second the postgres processes start anew (new pids and start times in the process sample), and dbsvr01's PostgreSQL log watch, silent on ordinary days, gets the restart's FATAL 'terminating connection due to administrator command' lines and then, for the rest of the change, FATAL 'no pg_hba.conf entry for host \"192.168.131.22\", user \"petition_app\", database \"petition\"' lines naming only wassvr02's address. The connection sample on dbsvr01 keeps the 5432 connections from 192.168.131.21 while those from 192.168.131.22 drop from five to almost none (an attempt about to be refused can be caught briefly by the 30-second sample; five each on ordinary days). Only wassvr02's application log watch gets 'database access failed' ERROR lines quoting that FATAL, and only wassvr02's Tomcat access log watch turns to 503 and 500 together with websvr01's access log watch; wassvr01 keeps answering. dbsvr01's CPU, memory, /pgdata, ICMP and SMS reports stay as before, and nothing changes on the two WAS or websvr01 (no operator change line there, same java pid).",
+   "domain": "civil-petition-sms",
+   "class": "B",
+   "observation_domains": [
+    "SMS"
+   ],
+   "root_cause": {
+    "target_kind": "config",
+    "target_id": "ef2e9ef9-936c-4a8e-afc8-b4e1a19b715d",
+    "trigger_target_id": null,
+    "mechanism": "결함 보유 대상은 DB 서버 dbsvr01 의 PostgreSQL 접속 허용 규칙 /etc/postgresql/16/main/pg_hba.conf 이다. 운영자 sysop 이 앱 계정 petition_app 을 업무망 전체(192.168.131.0/24)에서 받던 줄을 '앱 서버' 한 대의 주소(192.168.131.21/32, wassvr01)로 좁히면서 둘째 WAS(wassvr02, 192.168.131.22)를 빠뜨리고, 적용하려고 PostgreSQL 유닛을 재시작했다(sudo cp -p 백업, sudo awk 로 고친 사본, sudo cp, sudo systemctl restart postgresql@16-main). pg_hba.conf 는 기동이나 reload 때 읽히고 이미 열린 연결은 다시 검사하지 않는데, 재시작이 열린 풀 연결을 모두 끊었다. wassvr01 은 새 줄에 맞아 다시 붙고, wassvr02 의 새 연결은 PostgreSQL 이 인증 단계에서 FATAL 'no pg_hba.conf entry for host \"192.168.131.22\"' 로 거부한다. 그래서 wassvr02 의 DB 를 쓰는 요청이 몇 ms 안에 503(신청과 처리는 500)과 ERROR 'database access failed' 를 내고, 웹 서버 균형기는 응답한 503 을 빼지 않아 포털 요청 절반쯤이 운영자가 백업을 되돌려 다시 재시작할 때까지 실패한다. DB 서버 자원, PostgreSQL 프로세스(재시작 뒤 그대로 뜸), 두 WAS 의 앱 설정과 WAR, 웹 서버는 그대로다. 원칙 6: 오류를 낸 wassvr02 앱과 그것을 돌려준 웹 서버는 피해자이고, PostgreSQL 은 받은 규칙대로 거부했을 뿐이다. 원본 사후 보고(Harness 2024-09-01: 너무 넓던 레지스트리 방화벽 규칙을 좁히면서 레지스트리를 쓰는 구성 요소 하나의 NAT 주소를 빠뜨려 그 구성 요소가 다시 연결할 때부터 실패)와 같은 층위, 곧 '좁힌 접속 허용 규칙이 빠뜨린 정당한 클라이언트' 를 정답으로 둔다.",
+    "code_anchor": [
+     "scripts/scenarios/profiles/vm_service_executor.py:294-310 (CONTRACTS, F87-R — 주입 계약: dbsvr01 pg_hba.conf 의 앱 계정 줄 192.168.131.0/24 를 192.168.131.21/32 로, 유닛 postgresql@16-main)",
+     "scripts/scenarios/profiles/vm_service_executor.py:158-166 (op_apply_script, config — 운영자가 치는 cp -p 백업, awk 로 고친 사본, cp, systemctl restart 줄)",
+     "civil-petition/deploy/templates/db/pg_hba.conf:6 (pg_hba_app_lines — 앱 계정 접속 허용 줄 자리)",
+     "civil-petition/deploy/render.py:471-474 (pg_hba_app_lines, was_cidrs — 맞는 값은 WAS 업무망 전체, S 는 192.168.131.0/24 한 줄)",
+     "civil-petition/deploy/render.py:159 (FileSpec, pg_hba.conf — /etc/postgresql/16/main/pg_hba.conf, postgres 0640)",
+     "civil-petition/deploy/templates/was/petition-context.xml:9-15 (Resource, initialSize, testOnBorrow, validationInterval — 풀이 연결을 오래 쥐고 maxAge 가 없어, 열린 연결은 다음 재연결 전까지 규칙 변경의 영향을 받지 않는다)",
+     "civil-petition/deploy/templates/db/logging.conf:37-51 (log_connections, lc_messages — 서버 로그가 영어 문구로 남고 FATAL 은 로그 감시로 119 에 간다)",
+     "civil-petition/petition-web/src/main/java/com/civilpetition/web/ApiExceptionHandler.java:23-26 (DataAccessException, log.error, SERVICE_UNAVAILABLE — 연결을 얻지 못한 요청은 'database access failed' ERROR 와 503)",
+     "civil-petition/petition-web/src/main/java/com/civilpetition/web/PetitionRepository.java:29 (Transactional — 신청과 처리는 트랜잭션을 열 때 연결을 못 얻으면 500)",
+     "civil-petition/deploy/render.py:463-464 (BalancerMember, retry — websvr01 균형기는 연결 실패한 WAS 만 30초 뺀다)",
+     "civil-petition/deploy/monitoring/log-monitors.json:77 (fatalPattern — PostgreSQL 서버 로그의 FATAL 줄이 119 로 간다)",
+     "civil-petition/deploy/monitoring/log-monitors.json:26 (warnPattern — 운영자 sudo COMMAND 줄이 WARN 으로 간다)",
+     "civil-petition/deploy/monitoring/log-monitors.json:56 (errorPattern — 앱 로그의 ERROR 와 Exception 줄이 119 로 간다)",
+     "civil-petition/deploy/monitoring/log-monitors.json:35 (errorPattern — websvr01 접근 로그의 5xx 줄이 119 로 간다)",
+     "civil-petition/deploy/monitoring/log-monitors.json:69 (errorPattern — Tomcat 접근 로그의 5xx 줄이 119 로 간다)"
+    ],
+    "infra_anchor": "DB dbsvr01(업무 192.168.131.31, 관리 192.168.133.31), 4 vCPU, 메모리 8GB, PostgreSQL 16(postgresql@16-main, 5432), 접속 허용 /etc/postgresql/16/main/pg_hba.conf(postgres 0640, 앱 줄 'host petition petition_app 192.168.131.0/24 scram-sha-256'), 서버 로그 /var/log/postgresql/postgresql-16-main.log(log_connections on, 영어 문구). WAS wassvr01(192.168.131.21), wassvr02(192.168.131.22), Tomcat JDBC 풀 initialSize 5, minIdle 5, maxActive 40, maxWait 3초, testOnBorrow, validationInterval 30초, maxAge 없음. 웹 websvr01(192.168.131.11) Apache 균형기(byrequests, JSESSIONID 고정, BalancerMember connectiontimeout=3 retry=30). 운영자 계정 sysop(운영자 단말 출발 ssh), S 는 syslog 를 보내지 않아 운영자 줄은 auth.log 감시의 sudo COMMAND 줄로만 119 에 간다. 평시(2026-12-08 KST 119 조회): dbsvr01 PostgreSQL 로그 감시 7일 0줄, dbsvr01 auth.log 감시의 sudo COMMAND 줄 하루 8~18(운영자의 점검, 로그 읽기 줄, 설정 파일 변경과 restart 줄 없음), 연결 표본의 dbsvr01 쪽 5432 들어온 연결 192.168.131.21 에서 5, 192.168.131.22 에서 5(1시간 표본 120 모두), postgres 프로세스 표본마다 16, wassvr02 앱 로그 감시 7일 ERROR 0(WARN 9 은 배치 느린 요청), wassvr01 앱 로그 감시 0, websvr01 접근 로그 5xx 7일 12줄과 error.log 21줄(12-08 12:36 ~ 12:48 KST 세 번의 502 와 같은 때의 AH00957)."
+   },
+   "must_support": [
+    "dbsvr01 auth.log 감시(WARN)에 운영자 sysop 의 sudo 줄 'COMMAND=/usr/bin/cp -p /etc/postgresql/16/main/pg_hba.conf /etc/postgresql/16/main/pg_hba.conf.bak', 두 값이 192.168.131.0/24 줄과 192.168.131.21/32 줄인 awk 줄, 'COMMAND=/usr/bin/cp /home/sysop/pg_hba.conf.new /etc/postgresql/16/main/pg_hba.conf', 'COMMAND=/usr/bin/systemctl restart postgresql@16-main' 이 실패 시작 직전에 있다. 녹화 앞 구간(pre_window)의 dbsvr01 sudo 줄에는 설정 파일(pg_hba.conf)을 바꾸거나 PostgreSQL 을 재시작한 줄이 없다(평시에도 운영자 점검, 로그 읽기 sudo 줄은 있으므로 sudo 줄이 있다는 것이 아니라 그 내용이 근거다)",
+    "같은 초에 dbsvr01 의 postgres 프로세스가 새 pid 와 시작 시각으로 바뀌고(프로세스 표본), PostgreSQL 로그 감시(녹화 앞 구간 0줄)에 재시작의 FATAL 'terminating connection due to administrator command' 줄이 들어온다",
+    "그 뒤 cleanup 까지 PostgreSQL 로그 감시에 FATAL 'no pg_hba.conf entry for host \"192.168.131.22\", user \"petition_app\", database \"petition\"' 줄이 이어지고, 그 줄이 가리키는 주소는 wassvr02 하나뿐이다(192.168.131.21 의 거부 줄은 없다)",
+    "연결 표본에서 dbsvr01 쪽 5432 의 192.168.131.21 출발 연결은 재시작 뒤 다시 생기고 192.168.131.22 출발 연결은 평시 5 에서 cleanup 까지 거의 0 으로 준다(거부되는 연결 시도가 30초 표본에 짧게 잡힐 수 있음, 녹화 앞 구간에는 둘 다 5)",
+    "wassvr02 앱 로그 감시에만 요청마다 'database access failed' ERROR 와 위 FATAL 을 담은 원인 줄이 들어오고, wassvr02 Tomcat 접근 로그 감시와 websvr01 접근 로그 감시에 /petition/api 요청의 503, 500 줄이 cleanup 까지 이어진다. wassvr01 은 재시작 직후 몇 초를 빼면 앱 ERROR 와 5xx 가 녹화 앞 구간 꼴이다",
+    "dbsvr01 의 CPU, 메모리, /pgdata 사용률, ICMP, SMS 보고는 녹화 앞 구간과 같고, 두 WAS 와 websvr01 에는 운영자 변경 줄과 java 또는 apache 새 pid 가 없다"
+   ],
+   "must_rule_out": [
+    "DB 서버나 PostgreSQL 이 멈춘 장애가 아님: 재시작 뒤 postgres 프로세스가 떠 있고 dbsvr01 쪽 5432 에 wassvr01 출발 연결이 다시 맺어지며, 거부가 TCP 연결 실패가 아니라 PostgreSQL 이 쓴 인증 단계 FATAL 'no pg_hba.conf entry' 다(F80-P 는 커널 OOM 이 PostgreSQL 을 죽이고 유닛이 멈춘 채 남아 두 WAS 모두 실패하며 메모리 급등과 OOM 줄이 있다)",
+    "WAS 쪽 설정 배포가 아님: 두 WAS auth.log 감시에 설정 파일을 바꾸거나 tomcat10 을 재시작한 sudo 줄이 없고 java pid 가 그대로이며, 앱 오류가 가리키는 대상이 DB 서버의 맞는 포트 5432 에서 온 인증 거부다(F84-R 은 운영자가 두 WAS 의 petition.xml 을 5433 으로 바꿔 'Connection to 192.168.131.31:5433 refused' 가 나고 dbsvr01 에는 변경 줄이 없다)",
+    "DB 계정 자체의 잠금이나 비밀번호 문제가 아님: 같은 계정 petition_app 으로 wassvr01 은 계속 붙고, 거부 문구가 'password authentication failed' 나 'role ... is not permitted to log in' 이 아니라 접속 주소에 맞는 규칙이 없다는 'no pg_hba.conf entry for host' 이며 그 주소가 wassvr02 하나다",
+    "망 경로 장애가 아님: wassvr02 와 dbsvr01 의 ICMP 와 SMS 보고가 이어지고, wassvr02 의 연결 시도가 PostgreSQL 까지 닿아 서버 로그에 그 주소로 FATAL 이 남으며, websvr01 → 두 WAS 8080 연결과 wassvr02 Tomcat 접근 로그의 503, 500 이 이어진다",
+    "DB 자원 고갈이나 느린 질의가 아님: dbsvr01 CPU, 메모리, 디스크 IO 가 녹화 앞 구간 꼴이고, 오류가 풀 대기 시간 초과('Unable to fetch a connection in 3 seconds')나 3초 넘는 느린 요청이 아니라 바로 난 인증 거부다(F81-R 은 DB CPU 100% 와 두 WAS 풀 고갈)"
+   ],
+   "beyond_data": {
+    "detail": "Why the operator wrote only wassvr01's address (the rebuild assumes an asset list that still named one application server, as the original's rule missed one component's NAT address) and why the operator restarted PostgreSQL instead of reloading it",
+    "missing_data": "the operator's intent and change ticket, the list the address came from, the shell history beyond the sudo lines, the content of pg_hba.conf itself (the awk line shows only the old and new line), the load generator's step results and request rates",
+    "confirmed_by": "the executor contract (vm_service_executor.py CONTRACTS F87-R), the operator session the runner opened, and the runner's load summary"
+   },
+   "beyond_data_ko": {
+    "detail": "운영자가 왜 wassvr01 주소만 적었는지(재구성은 원본에서 규칙이 구성 요소 하나의 NAT 주소를 빠뜨린 것처럼, 앱 서버를 한 대로 적은 낡은 자산 목록을 가정)와 reload 대신 재시작한 까닭",
+    "missing_data": "운영자의 의도와 변경 기록, 주소를 가져온 목록, sudo 줄 밖의 셸 기록, pg_hba.conf 내용 자체(awk 줄은 옛 줄과 새 줄만 보인다), 부하 생성기의 단계별 결과와 요청률",
+    "confirmed_by": "실행기 계약(vm_service_executor.py CONTRACTS F87-R), 러너가 연 운영자 세션, 러너 부하 요약"
+   },
+   "difficulty": "medium",
+   "related_scenarios": {
+    "contrast_with": [
+     "F71-H (같은 원본 Harness 2024-09-01, 같은 묶음 G, 같은 정답 위치 DB 인스턴스, 같은 기전: 운영자가 commerce PostgreSQL pg_hba.conf 를 좁히며 클라이언트 대역(앱 파드 주소)을 빠뜨려 새 로그인이 'FATAL: no pg_hba.conf entry for host' 로 거절. F87-R 은 그 다른 도메인 R 변형이다: Apache 고정 세션 균형기 뒤 WAS 두 대 진입 경로에서 두 클라이언트 중 하나만 빠져 요청 절반쯤만 실패하고, 관측은 SMS 데이터뿐(DPM, KCM 없음)이며 변경이 운영자 sudo 줄로 보이고, 적용이 reload 가 아니라 restart 라 열린 연결이 곧바로 끊긴다. F71 의 R 칸이 차 있어 새 사례군 F87 로 두었다(F84-R 선례))",
+     "F84-R (같은 SMS 전용 포털, 같은 'WAS 가 DB 에 못 붙어 포털 503, 500': 운영자가 두 WAS 의 앱 데이터소스를 5433 으로 바꿔 두 WAS 모두 연결이 TCP 로 거부되고 DB 서버에는 변경이 없다. F87-R 은 운영자 줄이 DB 서버에 있고 PostgreSQL 이 wassvr02 하나만 인증 단계에서 거부해 요청 절반쯤만 실패한다)",
+     "F80-P (같은 포털: dbsvr01 커널 OOM 이 PostgreSQL 을 죽이고 유닛이 멈춘 채 남아 두 WAS 모두 실패, 메모리 급등과 OOM 줄. F87-R 은 PostgreSQL 이 다시 떠 wassvr01 은 정상이다)",
+     "F72-R, F72-P (같은 원본 Harness 2024-09-01: 쿠버네티스 노드 방화벽과 라우터 ACL 이 앱 클라이언트를 빠뜨려 연결이 망에서 끊김. F87-R 은 DB 서버 안의 접속 허용 규칙이 클라이언트 하나를 빠뜨리고 거부가 PostgreSQL 인증 단계에서 FATAL 로 남는다)",
+     "F80-H (SMS + NMS 포털에서 운영자가 db01 PostgreSQL 유닛을 멈춰 두 WAS 모두 즉시 거부. F87-R 은 운영자가 재시작한 뒤 PostgreSQL 이 떠 있고 한 WAS 만 거부된다)",
+     "F81-R (같은 포털, dbsvr01 에서 운영자가 psql 로 접수번호 유일 제약을 지워 DB CPU 100%, 두 WAS 풀 고갈)"
+    ]
+   },
+   "scoring": {
+    "granularity": "node",
+    "accept": [
+     "dbsvr01",
+     "ef2e9ef9-936c-4a8e-afc8-b4e1a19b715d",
+     "0fb375aa-e758-4101-a680-6cfb43b719a1",
+     "fb2b26aa-3056-4c45-a0c9-eea0d766271e"
+    ],
+    "partial": [
+     "wassvr02",
+     "ae050ba5-a15b-45d9-a346-f947ffe1a764",
+     "c97d51e4-d004-407c-bc55-31b3aaf45c92",
+     "websvr01",
+     "dc676773-1fe4-4aae-899f-966f6677d37a"
+    ]
+   },
+   "title_ko": "SMS 전용 민원 포털에서 운영자가 DB 서버 PostgreSQL 의 접속 허용 규칙을 '앱 서버' 한 대 주소로 좁히고 재시작: pg_hba.conf 의 앱 계정 줄이 업무망 전체(192.168.131.0/24)에서 wassvr01 하나(192.168.131.21/32)로 바뀌어, 재시작 뒤 wassvr01 은 다시 붙지만 wassvr02 의 새 연결마다 PostgreSQL 이 FATAL 'no pg_hba.conf entry for host' 로 거부해, 운영자가 옛 파일을 되돌릴 때까지 wassvr02 로 가는 요청이 503, 500 으로 실패한다",
+   "description_ko": "SMS 전용 민원 포털은 SMS 에이전트로만 관제되는 VM 3계층 테스트베드다. websvr01(192.168.131.11)의 Apache httpd 가 /petition/ 을 wassvr01, wassvr02(192.168.131.21, .22)의 Tomcat 으로 나누고(byrequests, JSESSIONID 고정 세션, 연결이 실패한 구성원만 30초 빼고 응답한 구성원은 무엇을 응답하든 빼지 않는다), 두 앱은 Tomcat JDBC 풀(initialSize 5, minIdle 5, maxActive 40, maxWait 3초, testOnBorrow 와 검증 간격 30초, 연결 수명 상한 없음)로 dbsvr01(192.168.131.31:5432)의 PostgreSQL 16 에 계정 petition_app 으로 붙는다. PostgreSQL 은 /etc/postgresql/16/main/pg_hba.conf 로 누가 붙을 수 있는지 정하고, 거기서 한 줄이 petition_app 을 업무망 192.168.131.0/24 에서 받는다(scram-sha-256). 이 파일은 PostgreSQL 이 시작하거나 reload 할 때 읽히고 이미 열린 연결은 다시 검사하지 않는다. 운영자(sysop)가 이 규칙을 '앱 서버' 로 좁힌다: dbsvr01 에서 파일을 옆에 백업하고('sudo cp -p'), 그 줄이 /24 대신 192.168.131.21/32 를 적은 사본을 만들어('sudo awk -v m=... -v r=...') 파일 위에 복사하고, 'sudo systemctl restart postgresql@16-main' 으로 적용한다(reload 로 충분하지만 재시작한다). 왜 wassvr01 주소만 적었는지는 데이터에 없다. 재시작이 열린 풀 연결을 모두 끊는다('terminating connection due to administrator command'). wassvr01 주소는 새 줄에 맞아 그 풀은 끊긴 연결로 몇 초 실패한 뒤 다시 붙는다. wassvr02 주소는 어느 줄에도 맞지 않아 그 새 연결마다 PostgreSQL 이 인증 단계에서 FATAL 'no pg_hba.conf entry for host \"192.168.131.22\", user \"petition_app\", database \"petition\"' 로 거부한다(시도마다 암호화 여부만 다른 한두 줄): 읽기 경로는 몇 ms 안에 503 'database unavailable' 과 ERROR 'database access failed' 를, 신청과 처리는 500 을 내고 websvr01 이 그대로 돌려준다. 균형기는 503 을 빼지 않아 바꾼 채 둔 10분 동안 포털 요청 절반쯤(wassvr02 로 나뉘거나 고정된 몫)이 실패하고, 운영자가 백업을 되돌려 다시 재시작하면 돌아온다. dbsvr01 의 CPU, 메모리, 디스크, ICMP, 두 WAS, websvr01, 앱 설정과 WAR 는 그대로다.",
+   "cause_ko": "운영자가 dbsvr01 PostgreSQL 의 접속 허용 규칙을 좁히고(pg_hba.conf: petition_app 을 192.168.131.0/24 에서 → 192.168.131.21/32 에서만) 적용하려고 재시작 → 열린 풀 연결이 모두 끊김 → wassvr01 은 다시 붙고 wassvr02(192.168.131.22)의 새 연결은 PostgreSQL 이 FATAL 'no pg_hba.conf entry for host' 로 모두 거부 → wassvr02 의 DB 를 쓰는 요청이 503(신청과 처리 500)과 요청마다 ERROR 줄, websvr01 균형기는 503 을 내는 WAS 를 빼지 않음 → 운영자가 파일을 되돌려 다시 재시작할 때까지 포털 요청 절반쯤 실패.",
+   "injection_summary_ko": "vm.service 실행기가 dbsvr01 에서 action config(유닛 postgresql@16-main, 파일 /etc/postgresql/16/main/pg_hba.conf, 줄 'host    petition        petition_app    192.168.131.0/24        scram-sha-256' 을 'host    petition        petition_app    192.168.131.21/32       scram-sha-256' 으로)로 러너에서 돈다. preflight 는 실행기 상시 관리 연결(192.168.133.31)로 운영자 홈, 유닛 활성, 그 줄이 파일에 꼭 하나인지 본다. run 은 서버 자기 되돌림 가드(백업이 남아 있으면 되돌리고 재시작)를 먼저 건 뒤, 러너가 운영자 단말 주소에서 운영자 ssh 세션을 열어 'sudo cp -p <파일> <파일>.bak', 'sudo awk -v m=<옛 줄> -v r=<새 줄> ... <파일> > ~/pg_hba.conf.new', 'sudo cp ~/pg_hba.conf.new <파일>', 'sudo systemctl restart postgresql@16-main' 을 친다. 10분 둔다. cleanup 은 운영자가 'sudo cp <파일>.bak <파일>', 'sudo systemctl restart postgresql@16-main', 'sudo rm -f <파일>.bak' 을 치고 고친 사본을 지우며, 운영자 세션이 못 하면 root 가, cleanup 이 오지 않으면 가드가 같은 일을 한다.",
+   "user_impact_ko": "재시작부터 운영자가 규칙을 되돌릴 때까지(약 10분) 포털 요청 절반쯤이 실패한다: 균형기가 wassvr02 로 보내는 요청과 wassvr02 에 고정된 세션의 요청이 모두 503, 500 이라 그 민원인은 로그인, 신청, 접수번호 조회, 내 민원 목록, 공개 민원 검색을, 그 담당자는 함 열기와 처리를 못 한다. wassvr01 로 간 요청은 된다. 두 번의 재시작 순간에는 몇 초 동안 거의 모든 요청이 실패한다. 정적 첫 화면은 뜬다. 커밋된 것을 잃지 않으며 거절된 신청은 사용자가 다시 한다. 평균 초당 약 14건(하루 중 약 2.5~15)이 장애 내내 실패한다.",
+   "distinguishing_evidence_ko": "바꿈이 DB 서버에서 쳐지고 거기 남는다: dbsvr01 auth.log 감시에 운영자의 sudo 줄 'COMMAND=/usr/bin/cp -p /etc/postgresql/16/main/pg_hba.conf .../pg_hba.conf.bak', 두 값이 192.168.131.0/24 줄과 192.168.131.21/32 줄인 awk 줄, 'COMMAND=/usr/bin/cp /home/sysop/pg_hba.conf.new /etc/postgresql/16/main/pg_hba.conf', 'COMMAND=/usr/bin/systemctl restart postgresql@16-main'(WARN)이 들어온다(평시 이 감시에도 운영자의 점검, 로그 읽기 sudo 줄은 있지만 설정 파일을 바꾸거나 PostgreSQL 을 재시작한 줄은 없다). 같은 초에 postgres 프로세스가 새 pid 로 뜨고, 평시 조용한 PostgreSQL 로그 감시에 재시작의 FATAL 'terminating connection due to administrator command' 와 그 뒤 cleanup 까지 wassvr02 주소만 적힌 FATAL 'no pg_hba.conf entry for host \"192.168.131.22\", user \"petition_app\", database \"petition\"' 이 들어온다. 연결 표본의 dbsvr01 쪽 5432 는 192.168.131.21 출발 연결이 남고 192.168.131.22 출발 연결이 평시 5 에서 거의 0 으로 준다(거부되는 시도가 짧게 잡힐 수 있음). wassvr02 앱 로그 감시에만 그 FATAL 을 담은 'database access failed' ERROR 가, wassvr02 Tomcat 과 websvr01 접근 로그 감시에 503, 500 이 들어오고 wassvr01 은 계속 답한다. dbsvr01 의 CPU, 메모리, /pgdata, ICMP, SMS 보고는 그대로이고 두 WAS 와 websvr01 에는 변경 줄도 새 pid 도 없다.",
+   "injected_fault": {
+    "profile": "vm.service",
+    "companions": [],
+    "levels": [
+     {
+      "id": "approved-fixed-f87-r",
+      "parameters": {
+       "host": "192.168.133.31",
+       "node": "dbsvr01",
+       "unit": "postgresql@16-main",
+       "action": "config",
+       "file": "/etc/postgresql/16/main/pg_hba.conf",
+       "match": "host    petition        petition_app    192.168.131.0/24        scram-sha-256",
+       "replace": "host    petition        petition_app    192.168.131.21/32       scram-sha-256",
+       "release": "-",
+       "release_sha256": "-"
+      }
+     }
+    ]
+   },
+   "story_ko": {
+    "overview": "운영자가 DB 서버(PostgreSQL, dbsvr01, 192.168.131.31)의 접속 허용 규칙을 앱 서버 한 대 주소로 좁히고 재시작하자, 첫째 WAS(Tomcat, wassvr01, 192.168.131.21)는 계속 답하지만 둘째 WAS(Tomcat, wassvr02, 192.168.131.22)의 연결은 거부되어, 웹 서버(Apache, websvr01, 192.168.131.11)가 그리로 보낸 민원 포털 요청 절반쯤이 실패한다.",
+    "injected_fault": "운영자가 pg_hba.conf 의 앱 계정 줄을 192.168.131.0/24 에서 192.168.131.21/32 로 바꾸고 PostgreSQL 을 재시작하며, 약 10분 뒤 백업을 되돌리고 다시 재시작한다.",
+    "propagation": [
+     {
+      "stage": "규칙 변경",
+      "text": "dbsvr01 auth.log 에 운영자의 cp, awk, cp, restart 줄이 남고, 같은 초에 postgres 프로세스가 새로 뜨며 열린 풀 연결이 'terminating connection due to administrator command' 로 끊긴다."
+     },
+     {
+      "stage": "한 WAS 거부",
+      "text": "wassvr01 은 다시 붙지만 wassvr02 의 새 연결마다 PostgreSQL 이 'no pg_hba.conf entry for host \"192.168.131.22\"' FATAL 로 거부해 wassvr02 앱이 503, 500 과 ERROR 를 낸다."
+     },
+     {
+      "stage": "부분 장애",
+      "text": "웹 서버 균형기는 503 을 내는 wassvr02 를 빼지 않아 포털 요청 절반쯤이 실패하고, 연결 표본에서 wassvr02 출발 5432 연결만 거의 0 으로 준다."
+     },
+     {
+      "stage": "회복",
+      "text": "운영자가 백업을 되돌려 PostgreSQL 을 다시 재시작하면 wassvr02 도 붙어 포털이 돌아온다."
+     }
+    ],
+    "root_cause": "근본 원인은 DB 서버에서 좁힌 PostgreSQL 접속 허용 규칙(pg_hba.conf)이 둘째 WAS 를 빠뜨린 것이다. wassvr02 앱과 웹 서버는 오류를 드러낸 피해자이고 PostgreSQL 은 받은 규칙대로 거부했다.",
+    "design_notes": [
+     "주입: vm.service 의 기존 동작 config 에 첫 계약. 실행기 opsjob 이 가드를 먼저 건 뒤 러너가 운영자 단말 주소에서 운영자 sysop 세션을 열어 cp -p 백업, awk 로 고친 사본, cp, systemctl restart postgresql@16-main 을 친다. cleanup 은 백업 되돌리기와 재시작",
+     "실패 꼴: pg_hba.conf 는 이미 열린 연결을 다시 검사하지 않는다(원본의 지속 연결처럼). 운영자의 재시작이 모든 연결을 끊어 빠뜨린 클라이언트가 곧바로 드러난다. reload 였다면 wassvr02 풀이 새 연결을 맺을 때까지 피해가 늦게, 들쭉날쭉 났을 것이다",
+     "피해: 균형기가 응답한 503 을 빼지 않아 wassvr02 몫(공개 경로는 요청마다 나뉘어 약 절반)이 실패한다. 러너 성공 조건은 쿠키 없이 두 WAS 에 나뉘는 접수번호 조회 비정상 비율 0.3 이상(설계 예상 약 0.5)",
+     "관측 예상: dbsvr01 auth.log 감시의 운영자 줄, postgres 새 pid, PostgreSQL 로그 감시의 재시작 FATAL 과 wassvr02 주소만 적힌 pg_hba 거부 FATAL, 연결 표본의 wassvr02 출발 5432 연결이 평시 5 에서 거의 0 으로, wassvr02 앱 로그 ERROR 와 접근 로그 5xx. 녹화 전이라 모두 설계 예상이다",
+     "원본 사례: Harness 2024-09-01(너무 넓던 레지스트리 방화벽 규칙을 좁히면서 구성 요소 하나의 NAT 주소를 빠뜨림, 그 구성 요소는 지속 연결이라 다시 연결할 때까지 영향이 없다가 CI 초기화 실패, 규칙을 다시 만들어 복구)",
+     "대조: F71-H 는 같은 원본, 같은 기전(commerce PostgreSQL pg_hba.conf 축소와 reload, 여덟 서비스의 새 로그인 거절)의 쿠버네티스 판이고 F87-R 은 그 다른 도메인 R 변형이다(F71 의 R 칸이 차 있어 F87). F84-R 은 같은 포털에서 운영자가 두 WAS 앱 설정을 바꿔 두 WAS 모두 실패한다. F72-R, F72-P 는 같은 원본의 노드 방화벽, 라우터 ACL 재구성이다"
+    ]
+   }
   }
  }
 }
