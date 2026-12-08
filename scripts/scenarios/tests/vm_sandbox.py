@@ -18,7 +18,7 @@ state as files and log every call:
 - systemd-run, systemctl (UNIT_SYSTEMD_RUN, UNIT_SYSTEMCTL): named units and services; a unit's
   command runs in the background and the unit is active while it lives.
 - psql, conntrack, sysctl: just enough to answer the executors' queries (vmdb.lock drop-index: index-present, idx-scans;
-  vmdb.lock export: the script on stdin, tup-ins).
+  vmdb.lock export: the script on stdin, tup-ins; vmdb.lock login-disable: role-login, role-terminated).
 The U8 guard keeps its own fake systemd (node_guard_fakes).
 """
 from __future__ import annotations
@@ -194,6 +194,16 @@ case "$sql" in
   *"LOCK TABLE"*"COPY "*"TO STDOUT"*) echo 1 >"$VM_SANDBOX/backends"; printf '1\tCP00000001\n'
     sleep "${FAKE_EXPORT_SECONDS:-60}"; echo 0 >"$VM_SANDBOX/backends" ;;
   *"FROM pg_class WHERE relname"*"relkind"*) echo "${FAKE_TABLE_COUNT:-1}" ;;
+  # vmdb.lock mode login-disable: the application role's login attribute is the file role-login (absent = t),
+  # FAKE_NO_ROLE for a role not in the cluster, FAKE_ROLE_UNREADABLE for a catalog psql cannot read; the role holds
+  # FAKE_ROLE_SESSIONS sessions (default 5) until the operator's terminate ends them (role-terminated counts the calls).
+  *"SELECT rolcanlogin FROM pg_roles"*) if [[ -n "${FAKE_ROLE_UNREADABLE:-}" ]]; then exit 2; fi
+    if [[ -n "${FAKE_NO_ROLE:-}" ]]; then echo ""; else cat "$VM_SANDBOX/role-login" 2>/dev/null || echo t; fi ;;
+  *"ALTER ROLE "*" NOLOGIN") echo f >"$VM_SANDBOX/role-login"; echo "ALTER ROLE" ;;
+  *"ALTER ROLE "*" LOGIN") echo t >"$VM_SANDBOX/role-login"; echo "ALTER ROLE" ;;
+  *"FROM pg_stat_activity WHERE usename = "*"backend_type"*) echo "${FAKE_ROLE_SESSIONS:-5}" ;;
+  *"pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = "*)
+    n=$(cat "$VM_SANDBOX/role-terminated" 2>/dev/null || echo 0); echo $(( n + 1 )) >"$VM_SANDBOX/role-terminated"; printf 't\nt\n' ;;
   # vmdb.lock mode sequence-rewind: one identity sequence whose next key is the file seq-next (absent = newest + 1), the
   # table's newest key seq-newest (absent = 7000000), FAKE_SEQ_TAKEN keys taken below it, FAKE_NO_SEQ for no sequence.
   # setval with greatest() (the undo) moves it to the largest of its three values; the operator's literal setval moves it there.

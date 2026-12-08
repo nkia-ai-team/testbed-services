@@ -4530,6 +4530,8 @@ else:
             "F39-P",
             # 2026-12-08: SMS 전용 민원 포털(civil-petition-sms) DB 서버 dbsvr01 에서 운영자가 처리 이력 표 재적재를 마무리하며 낡은 덤프의 시퀀스 맞춤 줄(sudo -u postgres psql, SELECT pg_catalog.setval)을 실행해 petition_history 키 생성기가 가장 최근 키보다 약 10만 뒤로 가고, 민원 신청과 담당자 처리가 모두 기본 키 위반으로 503(RevenueCat 2022-11-23 재구성, vmdb.lock 새 모드 sequence-rewind 와 첫 계약). 새 후보, 설계 강도 1단 고정 evaluation.
             "F88-R",
+            # 2026-12-08: 민원 포털(civil-petition) DB 서버 db01 에서 운영자가 DB 자격 증명 회전의 옛 계정 퇴역 단계를 포털이 옮기기 전에 실행(sudo -u postgres psql, ALTER ROLE petition_app NOLOGIN 과 그 계정 세션 pg_terminate_backend)해 두 WAS 풀이 다시 여는 연결마다 'not permitted to log in' 으로 거절되어 포털 거의 모든 요청 503, 500(Harness 2026-01-08 재구성, vmdb.lock 새 모드 login-disable 과 첫 계약). 새 후보, 설계 강도 1단 고정 evaluation.
+            "F89-R",
         }
         catalog = json.loads((ROOT / "catalog.json").read_text())
         actual = {row["id"] for row in catalog["scenarios"] if compiler.compile_plan(row["slug"])["live_allowed"]}
@@ -7275,6 +7277,161 @@ kill $server
         _, stdin = lock.build_invocation(vm_sandbox.plan("vmdb.lock", "F86-R", contract), "run")
         self.assertNotIn(b"F86", stdin)
         self.assertIn(b"xz -T1", stdin)
+
+    def test_login_disable_goes_the_operator_way_and_lets_the_role_in_again(self) -> None:
+        """vmdb.lock mode login-disable (F89-R): preflight refuses while the role holds too few sessions, when the role is
+        not in the cluster or cannot log in already; the operator logs in and, with sudo -u postgres psql, makes the role
+        unable to log in and ends its sessions (the two auth.log COMMAND lines are the cause trace); cleanup has the
+        operator let it log in again, root does what is left, and the guard does it when cleanup never comes."""
+        lock = self.module("vmdb.lock")
+        params = json.loads(json.dumps(lock.CONTRACTS["F89-R"]))
+        env = dict(self.env)
+        call = lambda action: vm_sandbox.runner_call(lock, "vmdb.lock", params, action, env)  # noqa: E731
+        role = lambda: (self.tmp / "role-login").read_text().strip() if (self.tmp / "role-login").exists() else "t"  # noqa: E731
+        logins = lambda: [l for l in vm_sandbox.logged(self.tmp, "ssh-log") if l.startswith("login ")]  # noqa: E731
+        # Right after a quiet restart the pools may hold one session: nothing would have to log in again. Refused.
+        env["FAKE_ROLE_SESSIONS"] = "1"
+        rc, _, err = call("preflight")
+        self.assertEqual(rc, 1)
+        self.assertIn("role petition_app can log in and holds 1 sessions (needs 2)", err)
+        self.assertIn("nothing would have to log in again", err)
+        env["FAKE_ROLE_SESSIONS"] = "10"
+        env["FAKE_NO_ROLE"] = "1"
+        rc, _, err = call("preflight")
+        self.assertEqual(rc, 1)
+        self.assertIn("role petition_app is not in the cluster", err)
+        del env["FAKE_NO_ROLE"]
+        rc, _, err = call("preflight")
+        self.assertEqual(rc, 0, err)
+        self.assertFalse(logins())
+        # Run needs the control connection.
+        self.assertEqual(call("run")[0], 1)
+        vm_sandbox.master(self.tmp, "192.168.127.41")
+        rc, _, err = call("run")
+        self.assertEqual(rc, 0, err)
+        self.assertTrue(logins()[0].startswith("login sysop@192.168.127.41 bind=192.168.122.21 tty=yes "), logins()[0])
+        self.assertEqual(role(), "f")
+        self.assertEqual((self.tmp / "role-terminated").read_text().strip(), "1")
+        sudo = vm_sandbox.logged(self.tmp, "sudo-syslog")
+        self.assertEqual(sudo[-2:], [
+            f"sysop : TTY=pts/0 ; PWD={self.tmp / 'home'} ; USER=postgres ; COMMAND=psql -X -d petition -c "
+            "ALTER ROLE petition_app NOLOGIN",
+            f"sysop : TTY=pts/0 ; PWD={self.tmp / 'home'} ; USER=postgres ; COMMAND=psql -X -d petition -c "
+            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = 'petition_app'"])
+        # The guard is armed before the change; it lets the role in only while it cannot log in and never names the operator.
+        undo = Path(self.env["OPSJOB_STATE_ROOT"]) / "role-petition_app.undo"
+        self.assertIn("ALTER\\ ROLE\\ petition_app\\ LOGIN", undo.read_text())
+        self.assertNotIn("sysop", undo.read_text())
+        self.assertEqual(call("recovery")[0], 1)
+        rc, _, err = call("preflight")  # the change is there: refused
+        self.assertEqual(rc, 1)
+        self.assertIn("the change is ours", err)
+        self.assertEqual(call("run")[0], 1)  # idempotent: the role cannot log in, the run refuses
+        self.assertEqual(len(logins()), 1)
+        rc, _, err = call("cleanup")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(vm_sandbox.logged(self.tmp, "sudo-syslog")[-1],
+                         f"sysop : TTY=pts/0 ; PWD={self.tmp / 'home'} ; USER=postgres ; COMMAND=psql -X -d petition -c "
+                         "ALTER ROLE petition_app LOGIN")
+        self.assertEqual(role(), "t")
+        self.assertEqual(call("recovery")[0], 0)
+        self.assertEqual(call("cleanup")[0], 0)  # nothing left: no operator login
+        self.assertEqual(len(logins()), 2)
+        # Cleanup without the operator: root lets the role in.
+        self.assertEqual(call("run")[0], 0)
+        (self.tmp / "operator-down").touch()
+        rc, _, err = call("cleanup")
+        self.assertEqual(rc, 0, err)
+        self.assertIn("the executor takes the change back", err)
+        self.assertEqual(role(), "t")
+        self.assertEqual(call("recovery")[0], 0)
+        (self.tmp / "operator-down").unlink()
+        # Self-recovery: the role disabled, the connection lost, the guard (root) lets it log in again.
+        self.assertEqual(call("run")[0], 0)
+        self.assertEqual(node_guard_fakes.fire(self.env, "role-petition_app", extra_env=env).returncode, 0)
+        self.assertEqual(role(), "t")
+        self.assertEqual(call("recovery")[0], 0)
+        self.assertEqual(call("cleanup")[0], 0)
+
+    def test_login_disable_is_taken_back_from_the_catalog_not_the_files(self) -> None:
+        """vmdb.lock mode login-disable (F89-R), the cases the plain run and cleanup do not show: (1) a reboot of db01 during
+        the run wipes the guard's files, yet the role still cannot log in (the catalog keeps it), so cleanup lets it in and
+        the run recovers; (2) the guard firing after the operator already let the role in issues no ALTER ROLE; (3) guard
+        files left over from an earlier run with the role able to log in do not stop preflight from measuring, and the next
+        run arms anew; (4) a catalog psql cannot read keeps the guard armed: cleanup fails and recovery waits."""
+        lock = self.module("vmdb.lock")
+        params = json.loads(json.dumps(lock.CONTRACTS["F89-R"]))
+        env = dict(self.env)
+        call = lambda action: vm_sandbox.runner_call(lock, "vmdb.lock", params, action, env)  # noqa: E731
+        role = lambda: (self.tmp / "role-login").read_text().strip() if (self.tmp / "role-login").exists() else "t"  # noqa: E731
+        alters = lambda: [l for l in vm_sandbox.logged(self.tmp, "psql-log") if "ALTER ROLE" in l]  # noqa: E731
+        vm_sandbox.master(self.tmp, "192.168.127.41")
+        state = Path(self.env["OPSJOB_STATE_ROOT"])
+        # (1) The run lands, then a boot removes the guard's files; cleanup still lets the role log in.
+        self.assertEqual(call("run")[0], 0)
+        self.assertEqual(role(), "f")
+        for name in ("role-petition_app.undo", "role-petition_app.unit"):
+            (state / name).unlink(missing_ok=True)
+        self.assertEqual(call("recovery")[0], 1)
+        rc, _, err = call("cleanup")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(role(), "t")
+        self.assertEqual(call("recovery")[0], 0)
+        rc, _, err = call("preflight")
+        self.assertEqual(rc, 0, err)
+        # (2) Disabled, then let in by hand before the guard fires: the guard reads the catalog and changes nothing.
+        self.assertEqual(call("run")[0], 0)
+        (self.tmp / "role-login").write_text("t\n")
+        before = len(alters())
+        self.assertEqual(node_guard_fakes.fire(self.env, "role-petition_app", extra_env=env).returncode, 0)
+        self.assertEqual(alters()[before:], [])
+        self.assertEqual(role(), "t")
+        self.assertEqual(call("recovery")[0], 0)
+        self.assertEqual(call("cleanup")[0], 0)
+        # (3) Guard files left over with the role able to log in: preflight still measures and refuses a quiet pool.
+        (state / "role-petition_app.undo").write_text("#!/bin/bash\nexit 0\n")
+        env["FAKE_ROLE_SESSIONS"] = "0"
+        rc, _, err = call("preflight")
+        self.assertEqual(rc, 1)
+        self.assertIn("holds 0 sessions (needs 2)", err)
+        env["FAKE_ROLE_SESSIONS"] = "4"
+        rc, _, err = call("preflight")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(call("run")[0], 0)
+        self.assertIn("ALTER\\ ROLE\\ petition_app\\ LOGIN", (state / "role-petition_app.undo").read_text())
+        self.assertEqual(role(), "f")
+        # (4) The catalog cannot be read: cleanup keeps the guard armed and recovery waits; once readable it goes back.
+        env["FAKE_ROLE_UNREADABLE"] = "1"
+        self.assertNotEqual(call("cleanup")[0], 0)
+        self.assertTrue((state / "role-petition_app.undo").exists())
+        self.assertEqual(call("recovery")[0], 1)
+        del env["FAKE_ROLE_UNREADABLE"]
+        rc, _, err = call("cleanup")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(role(), "t")
+        self.assertFalse((state / "role-petition_app.undo").exists())
+        self.assertEqual(call("recovery")[0], 0)
+
+    def test_login_disable_parameters(self) -> None:
+        lock = self.module("vmdb.lock")
+        contract = lock.CONTRACTS["F89-R"]
+        self.assertEqual(lock.check_parameters(contract), ["petition_app", "2"])
+        # The other modes keep their parameters and arguments.
+        self.assertEqual(lock.check_parameters(lock.CONTRACTS["F88-R"]), ["petition_history", "history_id", "100000", "60", "15", "95"])
+        self.assertEqual(lock.check_parameters(lock.CONTRACTS["F81-R"]), ["petition", "petition_receipt_no_key", "120", "6"])
+        self.assertEqual(lock.check_parameters(self.params("vmdb.lock"))[3:],
+                         ["lock", "LOCK TABLE petition IN ACCESS EXCLUSIVE MODE", "1", "300"])
+        for change in ({"mode": "lock-out"}, {"role": "postgres"}, {"role": "petition_app; DROP"}, {"min_sessions": 0},
+                       {"min_sessions": 81}, {"min_sessions": "2"}, {"host": "192.168.127.31", "node": "was01"},
+                       {"runtime_seconds": 300}):
+            with self.subTest(change=change):
+                with self.assertRaises(ExecutorError):
+                    lock.check_parameters(dict(contract, **change))
+        # Nothing on the VM names the scenario (design principle 8): the run's stdin carries no scenario id.
+        _, stdin = lock.build_invocation(vm_sandbox.plan("vmdb.lock", "F89-R", contract), "run")
+        self.assertNotIn(b"F89", stdin)
+        self.assertIn(b"op_session", stdin)
+        self.assertIn(b"rolcanlogin", stdin)
 
     def test_server_job_service_and_database_units(self) -> None:
         job = load("vmhost_job_executor")

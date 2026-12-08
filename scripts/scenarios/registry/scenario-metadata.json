@@ -20080,6 +20080,144 @@
      "대조: F57-R, F57-P 는 같은 원본과 기전을 은행 Oracle 과 쇼핑몰 PostgreSQL 이전 전환으로 낸다. F85-R 은 같은 '쓰기만 실패' 증상을 디스크 가득 참으로 낸다"
     ]
    }
+  },
+  "F89-R": {
+   "title": "During a scheduled database credential rotation an operator on the civil-petition portal's database VM db01 runs the step that retires the old account before the portal has moved off it: with sudo -u postgres psql the application role petition_app is made unable to log in (ALTER ROLE petition_app NOLOGIN) and its remaining sessions are ended. Both WAS pools lose their connections with 'terminating connection due to administrator command' and every connection they open again is refused with 'role \"petition_app\" is not permitted to log in', so every portal request that needs the database fails within milliseconds with 503 or 500 until the operator lets the role log in again; PostgreSQL, db01, the network and the WAS stay healthy",
+   "description": "The civil-petition portal is a three-tier VM testbed watched only by SMS and NMS: Apache httpd on web01 (192.168.124.11) proxies /petition/ to Tomcat on was01 and was02 (192.168.125.11, .12), whose Spring application reaches PostgreSQL 16 on db01 (192.168.126.11:5432) through the router rt-core01 with a Tomcat JDBC pool (minIdle 5, maxActive 40, maxWait 3 s, testOnBorrow with a 30 s validation interval, no maximum connection age) that logs in as one application role, petition_app (scram-sha-256). The pools keep their connections for days (about 5 per WAS, about 2 right after a database restart), so the role's password and login right are read only when a pool opens a connection. An operator account (sysop) logs in to db01 several times a day for read-only checks. This time it runs a step of a database credential rotation: the step that retires the old account. The rebuild has the operator run it before the portal has moved to a new account (the application's datasource still names petition_app): 'sudo -u postgres psql -X -d petition -c \"ALTER ROLE petition_app NOLOGIN\"' and then 'sudo -u postgres psql -X -d petition -c \"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = 'petition_app'\"' to end the sessions still using it. Whether a new account exists and why the steps ran in that sequence are not in the data. Every pooled connection of both WAS ends at once with 'FATAL: terminating connection due to administrator command'. The next requests either hit a closed connection (within the 30 s validation interval) or make the pool open a new one; PostgreSQL authenticates the password and then refuses the session with 'FATAL: role \"petition_app\" is not permitted to log in', so every request that needs the database fails within milliseconds: read paths and login answer 503 'database unavailable' with 'database access failed', submission and staff processing answer 500 because their transaction cannot get a connection. Nothing else changes: PostgreSQL keeps running and listening, its processes stay, db01's CPU, memory and disk stay as before, the router and both WAS are untouched. About ten minutes later the operator logs in again and runs 'ALTER ROLE petition_app LOGIN'; the pools log in on the next request and the portal recovers at once.",
+   "cause": "An operator on db01 runs the credential rotation step that retires the old database account while the portal still uses it (sudo -u postgres psql: ALTER ROLE petition_app NOLOGIN, then pg_terminate_backend for the role's sessions) → both WAS pools lose their connections → every connection they open again is refused after authentication ('role \"petition_app\" is not permitted to log in') → was01 and was02 answer 503 on reads and login, 500 on submission and processing within milliseconds → web01 returns those 5xx until the operator lets the role log in again.",
+   "injection_summary": "The vmdb.lock executor runs in the runner in mode login-disable on db01 (role petition_app, at least 2 sessions). Preflight, over the executor's always-open management connection to db01 (192.168.127.41), checks with psql as the postgres account that the role exists and can log in, that it holds at least 2 sessions now (the portal's pools) and that the operator account has a home. Run arms the server's self-undo guard first (ALTER ROLE petition_app LOGIN while the role cannot log in), then the runner opens an operator ssh session from the operator terminal address (key, pty) and types two lines: 'sudo -u postgres psql -X -d petition -c \"ALTER ROLE petition_app NOLOGIN\"' and 'sudo -u postgres psql -X -d petition -c \"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = 'petition_app'\"'. The change is held for 10 minutes. Cleanup is a second operator session typing 'sudo -u postgres psql -X -d petition -c \"ALTER ROLE petition_app LOGIN\"'; root does it if the operator session could not, and the guard is disarmed. State, cleanup and the guard read the role's login attribute from the catalog (no state file of its own), so a reboot of db01 during the run does not lose the way back.",
+   "user_impact": "From the moment the role is retired until the operator lets it log in again (about ten minutes), almost every portal request fails within milliseconds: citizens cannot log in, submit a petition, look up a receipt, list their petitions or search public petitions, staff cannot open their inbox or process petitions, and the statistics page fails (503, or 500 for submission and processing). The static front page still loads. Transactions in flight on a terminated connection are rolled back; nothing committed is lost. Submissions during the outage are refused, not lost; users retry. About 28 requests a second on average (5 to 30 over the day) fail for the whole period.",
+   "distinguishing_evidence": "The change is typed on db01 and recorded there: the auth.log watch on db01 gets the operator's two sudo lines as the postgres account, 'COMMAND=/usr/bin/psql -X -d petition -c ALTER ROLE petition_app NOLOGIN' and the pg_terminate_backend line naming usename petition_app (WARN), and 119's syslog from db01 has the operator's ssh login and the same sudo lines; ordinary operator lines on db01 are status, tail and read-only psql checks, not ALTER ROLE. The PostgreSQL log watch on db01 gets 'FATAL: terminating connection due to administrator command' for each pooled session (about 5 per WAS, or about 2 after a recent restart) in that second and then a steady stream of 'petition_app@petition FATAL: role \"petition_app\" is not permitted to log in', one per connection attempt, until cleanup. PostgreSQL is not stopped or restarted: no systemd stop or start line for postgresql@16-main, no 'the database system is shutting down' or 'starting up' line, the postgres processes and db01's listening sockets stay in the samples, and db01's CPU, memory, disk and ICMP stay as in the pre-window. was01 and was02 log 'database access failed' ERROR lines carrying the same 'not permitted to log in' message (and 'terminating connection due to administrator command' in the first seconds), immediate rather than a 3 second time-out, and the Tomcat and web01 access logs turn to 503 and 500. The established WAS-to-5432 connections leave the connection sample. The router's ports and the DB side link stay up with no configuration command on the router, and pg_hba.conf is not touched (no 'no pg_hba.conf entry' line).",
+   "domain": "civil-petition",
+   "class": "B",
+   "observation_domains": [
+    "SMS",
+    "NMS"
+   ],
+   "root_cause": {
+    "target_kind": "node",
+    "target_id": "73343434-0302-468f-b738-643aec7ab84b",
+    "trigger_target_id": null,
+    "mechanism": "결함 보유 대상은 DB 서버 db01 의 PostgreSQL 앱 계정 petition_app 이다: 자격 증명 회전 작업의 '옛 계정 퇴역' 단계가 포털이 아직 그 계정으로 접속하는 동안 실행되어 계정이 로그인할 수 없게 됐다(ALTER ROLE petition_app NOLOGIN, 이어 그 계정 세션 끊기 pg_terminate_backend). 두 WAS 의 Tomcat JDBC 풀은 그 계정 하나로 로그인하고 연결을 며칠씩 쥐므로(WAS 마다 약 5, DB 재시작 직후 약 2, 최대 수명 없음) 로그인 허용은 연결을 새로 열 때만 읽힌다. 끊기 단계가 풀 연결을 모두 'terminating connection due to administrator command' 로 끝내고, 풀이 다시 여는 연결마다 PostgreSQL 이 비밀번호 인증 뒤 'role \"petition_app\" is not permitted to log in' FATAL 로 거절해, DB 를 쓰는 모든 요청이 몇 ms 안에 503(읽기, 로그인) 또는 500(트랜잭션을 여는 신청, 처리)이 된다. PostgreSQL 프로세스, 설정 파일(pg_hba.conf, postgresql.conf), 스키마, 서버 자원, 라우터, WAS 앱과 설정은 평시 그대로다. 원칙 6: 증상을 낸 WAS 와 웹 서버가 아니고, 거절을 내보낸 PostgreSQL 도 정당하게 계정 속성을 따랐을 뿐이며, 앱이 아직 쓰는 계정을 로그인 불가로 만든 운영자의 회전 단계(계정 상태 변경)가 원인이다. 원본 사후 보고(Harness 2026-01-08, 예정된 비밀 회전 중 DB 사용자 자격 증명 하나가 회전 과정에서 잘못되어 Template Service 가 DB 인증을 잃었고, 옛 DB 사용자를 다시 활성화해 복구)와 같은 층위, 곧 'DB 계정이 회전 단계에서 비활성화됨' 이 정답이다. 장부의 정답 위치는 DB 계정이다(인스턴스 전체가 아니라 한 계정의 로그인만 막혔다). 이 도메인에는 DB 대상(DPM)이 없고 관제 대상이 서버 단위라, F80-H 와 같은 층위로 target_id 는 db01 SMS 서버 대상 번호이고 채점 입도는 node 다(원인 줄이 남는 PostgreSQL 로그 감시 대상과 auth.log 감시 대상은 accept 에 둔다). 근본과 계기가 같은 곳(db01 의 계정 변경)이라 trigger_target_id 는 비운다. 관제 데이터로의 도달 경로: ① db01 auth.log 감시(WARN)와 119 syslog(db01)의 운영자 sudo 줄 두 개 'USER=postgres ; COMMAND=/usr/bin/psql -X -d petition -c ALTER ROLE petition_app NOLOGIN' 과 pg_terminate_backend ... usename = 'petition_app'(앞에 운영자 ssh 로그인) ② 같은 초 PostgreSQL 로그 감시의 'petition_app@petition FATAL: terminating connection due to administrator command'(풀 연결 수만큼) ③ 이어 cleanup 까지 요청마다 'petition_app@petition FATAL: role \"petition_app\" is not permitted to log in' ④ was01, was02 앱 로그의 'database access failed' ERROR 와 같은 FATAL 문구, 접근 로그 503, 500 ⑤ PostgreSQL 멈춤, 재시작 흔적 없음(systemd 줄 없음, postgres 프로세스와 listen 수 그대로, db01 자원 평시). 새 계정이 있었는지, 왜 순서가 어긋났는지(운영자의 의도와 회전 절차)는 데이터에 없어 요구하지 않는다.",
+    "code_anchor": [
+     "scripts/scenarios/profiles/vmdb_lock_executor.py:72-78 (CONTRACTS, F89-R, login-disable — 주입 계약: db01 앱 계정 petition_app, 세션 2 이상)",
+     "scripts/scenarios/profiles/vmdb_executor_common.py:475-478 (op_apply_script, login-disable — 운영자 세션이 치는 두 줄 sudo -u postgres psql 'ALTER ROLE <role> NOLOGIN', 'SELECT pg_terminate_backend(pid) ... usename')",
+     "scripts/scenarios/profiles/vmdb_executor_common.py:479-481 (op_remove_script, login-disable — cleanup 의 운영자 'ALTER ROLE <role> LOGIN')",
+     "civil-petition/deploy/steps/db.sh:41 (CREATE ROLE %I LOGIN — 설치가 앱 계정을 LOGIN 으로 만든다, 평시 값)",
+     "civil-petition/deploy/render.py:430 (db_user — 앱 데이터소스와 DB 설치가 같은 앱 계정 petition_app 하나를 쓴다)",
+     "civil-petition/deploy/templates/was/petition-context.xml:13-15 (username, initialSize, minIdle, testOnBorrow, validationInterval — 풀이 그 계정 하나로 로그인하고 연결을 최대 수명 없이 쥔다)",
+     "civil-petition/deploy/templates/db/logging.conf:37-38 (log_connections, log_disconnections — 접속 줄은 LOG 라 로컬에만, 거절은 FATAL 로 같은 파일에)",
+     "civil-petition/deploy/templates/db/logging.conf:43 (log_statement ddl — ALTER ROLE 은 LOG 줄로 로컬 로그에만 남고 감시 패턴에 걸리지 않는다)",
+     "civil-petition/deploy/monitoring/log-monitors.json:23-26 (auth-log warnPattern 'sudo:.*COMMAND' — 운영자 sudo 줄이 WARN 으로 119 에 간다)",
+     "civil-petition/deploy/monitoring/log-monitors.json:74-78 (postgresql 감시 fatalPattern 'PANIC|FATAL' — 끊김과 로그인 거절 FATAL 이 119 에 간다)",
+     "civil-petition/petition-web/src/main/java/com/civilpetition/web/ApiExceptionHandler.java:23-26 (DataAccessException, log.error, SERVICE_UNAVAILABLE — DB 오류는 'database access failed' ERROR 와 503)",
+     "civil-petition/petition-web/src/main/java/com/civilpetition/web/PetitionRepository.java:29 (Transactional — 신청과 처리는 트랜잭션을 열 때 연결을 못 얻으면 500)"
+    ],
+    "infra_anchor": "DB 서버 db01(업무 192.168.126.11, 관리 192.168.127.41, 4 vCPU, 메모리 8GB). PostgreSQL 16 Ubuntu 패키지, 유닛 postgresql@16-main, 앱 계정 petition_app(LOGIN, scram-sha-256, DB petition 소유), max_connections 200. 운영자 계정 sysop(운영자 단말 출발 192.168.127.5 로 ssh), rsyslog 가 syslog 를 119 로 넘기고 SMS 로그 감시가 auth.log, syslog, PostgreSQL 로그를 tail. 평시(2026-12-08 ~ 12-09 KST 조회): 연결 표본의 db01 쪽 5432 ESTABLISHED 가 WAS 마다 5(12-07 하루 시간별 최소 5, 최대 7), 12-08 20:57 KST DB 재시작 뒤로는 WAS 마다 2(6시간 내내), db01 auth.log 감시 WARN 하루 179~197줄(12-02 ~ 12-07 KST 온전한 날, 운영자 점검의 systemctl status, tail, 읽기 psql 줄 포함, ALTER ROLE 줄 없음, 날마다 흔들려 녹화 앞 구간 대비로 본다), PostgreSQL 로그 감시 줄 12-01 ~ 12-07 0줄(12-08 은 다른 시험의 DB 멈춤 FATAL 14줄과 조회 오타 ERROR 2줄), 두 WAS 앱 로그 ERROR 12-01 ~ 12-07 0줄."
+   },
+   "must_support": [
+    "db01 auth.log 감시(WARN)와 119 syslog(hostname db01)에 운영자 sysop 의 sudo 줄 두 개(USER=postgres, TTY=pts/N)가 실패 시작 시각에 있다: psql -X -d petition -c 에 이어 ALTER ROLE petition_app NOLOGIN 을 담은 줄과 SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = 'petition_app' 을 담은 줄. 그 앞에 운영자 ssh 로그인이 있다. 녹화 앞 구간(pre_window)의 db01 운영자 줄(systemctl status, tail, 읽기 psql)에는 ALTER ROLE 이 없다",
+    "같은 초에 PostgreSQL 로그 감시(postgresql-db01)에 'petition_app@petition FATAL:  terminating connection due to administrator command' 가 열린 풀 연결 수만큼(WAS 마다 약 2 ~ 5) 들어온다",
+    "그 뒤 cleanup 까지 PostgreSQL 로그 감시에 'petition_app@petition FATAL:  role \"petition_app\" is not permitted to log in' 이 연결 시도마다 이어진다(포털 요청률을 따라 초당 수 ~ 수십 줄). pre_window 에는 이 꼴이 없다",
+    "was01, was02 앱 로그(petition.log) 감시에 'database access failed' ERROR 가 두 서버에서 같은 때 함께 시작되고, 그 줄이 'not permitted to log in' 을 담는다(처음 몇 초에는 'terminating connection due to administrator command' 를 담은 줄도 있을 수 있다)",
+    "web01 접근 로그 감시와 두 WAS 의 Tomcat 접근 로그 감시에 /petition/api 요청의 503, 500 줄이 cleanup 까지 이어진다",
+    "연결 표본에서 WAS 의 java → 192.168.126.11:5432 ESTABLISHED 가 사라지거나 거의 남지 않는다(거절되는 시도가 짧게 잡힐 수 있음)",
+    "PostgreSQL 은 멈추거나 다시 뜨지 않는다: syslog(db01)에 postgresql@16-main 의 Stopping, Stopped, Started 줄이 없고, 프로세스 표본의 postgres 프로세스와 db01 listen 수(sms.netstat.listen_count)가 pre_window 와 같은 꼴이며, db01 의 ICMP, SMS 보고, CPU, 메모리, /pgdata 도 pre_window 와 같은 꼴이다"
+   ],
+   "must_rule_out": [
+    "운영자가 PostgreSQL 서비스를 멈춘 것이 아님: syslog(db01)에 systemctl stop 이나 postgresql@16-main 의 Stopping, Stopped 줄이 없고, 'the database system is shutting down' FATAL 이 없으며, postgres 프로세스와 listen 수가 그대로이고 WAS 오류가 'Connection refused' 가 아니라 로그인 거절이다",
+    "접속 허용 규칙(pg_hba.conf) 변경이나 PostgreSQL 재시작이 아님: 'no pg_hba.conf entry' FATAL 이 없고, 거절이 두 WAS 주소 모두에 같은 계정 문구로 오며, cleanup 의 sudo 줄도 파일 복사나 재시작이 아니라 ALTER ROLE ... LOGIN 이다",
+    "망 경로 장애나 라우터 접근 규칙이 아님: 라우터 rt-core01 의 DB 쪽 포트 ens21 이 올라간 채이고 ens21 의 linkDown trap 이 없으며 라우터에 설정 명령(nft -f, tc) 줄이 없고, WAS 가 db01 에서 바로 FATAL 응답을 받는다(3초 시간 초과나 연결 재설정이 아님)",
+    "DB 서버 자원 부족이나 먹통이 아님: db01 ICMP 1, SMS 보고, 프로세스 표본이 이어지고 메모리, CPU, /pgdata 가 pre_window 와 같은 꼴이며 커널 OOM 줄과 'No space left on device' 줄이 없다",
+    "WAS 배포나 앱 설정 변경(WAR 교체, petition.xml, tomcat10 재시작)이 아님: 두 WAS 가 같은 순간 함께 실패하고 오류가 DB 쪽의 계정 거절 문구이며, WAS 의 운영자 변경이 있더라도 그 시각과 실패 시작이 맞지 않고 cleanup 의 DB 쪽 ALTER ROLE 줄과 함께 회복한다",
+    "DB 과부하, 풀 고갈, 잠금, 느린 질의가 아님: 오류가 풀 기다림 3초 끝의 시간 초과나 3초 이상 느린 요청 WARN 이 아니라 몇 ms 안의 로그인 거절이고, db01 CPU 가 앞서 오르지 않는다"
+   ],
+   "beyond_data": {
+    "detail": "Whether a new account had been created for the portal, why the retirement step ran before the portal moved to it, and what the rotation procedure was",
+    "missing_data": "the rotation plan and change ticket, the secret store, the shell history beyond the sudo lines, the ALTER ROLE statement line (log_statement 'ddl' writes it at LOG level into db01's local server log only), the load generator's step results and request rates",
+    "confirmed_by": "the executor contract (vmdb_lock_executor.py CONTRACTS F89-R), the operator session the runner opened, and the runner's load summary"
+   },
+   "beyond_data_ko": {
+    "detail": "포털용 새 계정이 만들어져 있었는지, 왜 포털이 옮기기 전에 퇴역 단계가 실행됐는지, 회전 절차가 무엇이었는지",
+    "missing_data": "회전 계획과 변경 기록, 비밀 저장소, sudo 줄 밖의 셸 기록, ALTER ROLE 문장 줄(log_statement 'ddl' 이 LOG 수준으로 db01 로컬 서버 로그에만 쓴다), 부하 생성기의 단계별 결과와 요청률",
+    "confirmed_by": "실행기 계약(vmdb_lock_executor.py CONTRACTS F89-R), 러너가 연 운영자 세션, 러너 부하 요약"
+   },
+   "difficulty": "easy",
+   "related_scenarios": {
+    "contrast_with": [
+     "F35-R (같은 원본 Harness 2026-01-08, 같은 묶음 O, 같은 정답 위치 DB 계정: 회전 단계가 은행 Oracle 앱 계정 BANKING 을 잠가 Hikari 풀이 10분 수명으로 연결을 바꾸며 ORA-28000 으로 하나씩 실패. F89-R 은 SMS, NMS 데이터뿐인 VM 포털의 PostgreSQL 이고, 풀에 최대 수명이 없어 회전 단계가 세션도 끊어 두 WAS 가 같은 초에 함께 실패한다. F35 의 R, H, P 칸이 차 있어 새 사례군 F89 로 두었다(F88-R 선례))",
+     "F71-R (같은 묶음 O 의 PostgreSQL 판: commerce 앱 역할의 비밀번호 유효 기한이 갱신 없이 지나 새 로그인만 'password authentication failed' 로 거절. F89-R 은 운영자 변경이 원인이고 거절 문구가 'not permitted to log in' 이다)",
+     "F80-H (같은 db01, 같은 첫 줄 'terminating connection due to administrator command', 같은 포털 전면 5xx: 운영자가 PostgreSQL 서비스를 멈춰 5432 에 듣는 쪽이 없다. F89-R 은 PostgreSQL 이 살아 있고 postgres 프로세스와 listen 수가 그대로이며, 오류가 연결 거부가 아니라 계정 로그인 거절이고 운영자 줄이 systemctl 이 아니라 psql ALTER ROLE 이다)",
+     "F87-R (같은 '앱 계정 새 연결이 DB 에서 FATAL 로 거절' 증상: SMS 전용 dbsvr01 의 pg_hba.conf 를 좁혀 wassvr02 주소만 'no pg_hba.conf entry' 로 거부되고 재시작이 함께 있다. F89-R 은 설정 파일과 재시작 없이 계정 속성만 바뀌어 두 WAS 모두 같은 계정 문구로 거절된다)",
+     "F72-P (같은 'WAS 가 DB 에 못 붙어 포털 전면 5xx' 와 운영자 sudo 줄: 라우터 접근 규칙이 WAS 망을 빠뜨려 연결이 재설정된다. F89-R 은 운영자 줄이 db01 의 psql 이고 db01 이 FATAL 로 직접 답한다)"
+    ]
+   },
+   "scoring": {
+    "granularity": "node",
+    "accept": [
+     "db01",
+     "73343434-0302-468f-b738-643aec7ab84b",
+     "17a5d386-4f83-42c2-9e05-e7eecbafeb74",
+     "0f14cf70-f160-46e8-be14-f050ee3b4de9"
+    ],
+    "partial": [
+     "was01",
+     "bda0dfa8-d90c-455f-b4ae-d20fcb0ae7bd",
+     "was02",
+     "ebdf15e2-477d-4c8f-9afc-f4c4b1baf69b",
+     "web01",
+     "c5f7161d-74ea-431d-90a7-09a9d534098f"
+    ]
+   },
+   "title_ko": "민원 포털 DB 서버 db01 에서 운영자가 DB 자격 증명 회전의 '옛 계정 퇴역' 단계를 포털이 옮기기 전에 실행: sudo -u postgres psql 로 앱 계정 petition_app 을 로그인 불가로 바꾸고(ALTER ROLE petition_app NOLOGIN) 남은 세션을 끊어, 두 WAS 풀 연결이 'terminating connection due to administrator command' 로 끝나고 다시 여는 연결마다 'role \"petition_app\" is not permitted to log in' 으로 거절되어 운영자가 계정을 되돌릴 때까지 포털이 몇 ms 안에 503, 500 을 낸다. PostgreSQL, db01, 망, WAS 는 멀쩡하다",
+   "description_ko": "민원 포털은 SMS 와 NMS 로만 관제되는 VM 3계층 테스트베드다. web01(192.168.124.11)의 Apache httpd 가 /petition/ 을 was01, was02(192.168.125.11, .12)의 Tomcat 으로 넘기고, Spring 앱은 라우터 rt-core01 을 지나 Tomcat JDBC 풀(minIdle 5, maxActive 40, maxWait 3초, 빌릴 때 검증과 검증 간격 30초, 최대 수명 없음)로 db01 의 PostgreSQL 16(192.168.126.11:5432)에 앱 계정 하나 petition_app(scram-sha-256)으로 로그인한다. 풀은 연결을 며칠씩 쥐므로(WAS 마다 약 5, DB 재시작 직후 약 2) 계정의 비밀번호와 로그인 허용은 풀이 연결을 새로 열 때만 읽힌다. 운영자 계정(sysop)은 하루에도 여러 번 db01 에 로그인해 읽기만 하는 점검을 한다. 이번에는 DB 자격 증명 회전 작업의 한 단계인 '옛 계정 퇴역' 을 친다. 재구성은 포털이 새 계정으로 옮기기 전(앱 데이터소스가 아직 petition_app 을 적고 있는 동안)에 운영자가 그 단계를 실행한다고 둔다: 'sudo -u postgres psql -X -d petition -c \"ALTER ROLE petition_app NOLOGIN\"' 에 이어 그 계정을 아직 쓰는 세션을 끝내려고 'sudo -u postgres psql -X -d petition -c \"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = 'petition_app'\"'. 새 계정이 있었는지와 왜 순서가 어긋났는지는 데이터에 없다. 두 WAS 의 풀 연결이 모두 같은 초에 'FATAL: terminating connection due to administrator command' 로 끝난다. 다음 요청은 닫힌 연결을 받거나(검증 간격 30초 안) 풀이 새 연결을 열고, PostgreSQL 은 비밀번호 인증 뒤 'FATAL: role \"petition_app\" is not permitted to log in' 으로 세션을 거절한다. 그래서 DB 가 필요한 요청이 모두 몇 ms 안에 실패한다: 읽기 경로와 로그인은 'database access failed' 와 함께 503 'database unavailable', 신청과 담당자 처리는 트랜잭션이 연결을 얻지 못해 500. 다른 것은 바뀌지 않는다: PostgreSQL 은 계속 돌며 듣고, 프로세스가 그대로이고, db01 의 CPU, 메모리, 디스크, 라우터와 두 WAS 는 평시 그대로다. 약 10분 뒤 운영자가 다시 로그인해 'ALTER ROLE petition_app LOGIN' 을 치면 다음 요청에서 풀이 로그인하고 포털이 바로 회복한다.",
+   "cause_ko": "db01 에서 운영자가 포털이 아직 쓰는 DB 계정을 퇴역시키는 회전 단계를 실행(sudo -u postgres psql: ALTER ROLE petition_app NOLOGIN, 이어 그 계정 세션 pg_terminate_backend) → 두 WAS 풀이 연결을 모두 잃음 → 다시 여는 연결마다 인증 뒤 'role \"petition_app\" is not permitted to log in' 으로 거절 → was01, was02 가 몇 ms 안에 읽기와 로그인 503, 신청과 처리 500 → 운영자가 계정을 다시 로그인 가능으로 돌릴 때까지 web01 이 그 5xx 를 사용자에게 돌려줌.",
+   "injection_summary_ko": "vmdb.lock 실행기가 db01 에서 모드 login-disable(계정 petition_app, 세션 2 이상)로 러너에서 돈다. preflight 는 db01(192.168.127.41)의 실행기 상시 관리 연결로 postgres 계정 psql 을 써서 계정이 있고 로그인할 수 있는지, 지금 그 계정 세션이 2 이상인지(포털 풀), 운영자 계정 홈이 있는지 본다. run 은 서버 자기 되돌림 가드(계정이 로그인 불가면 ALTER ROLE petition_app LOGIN)를 먼저 건 뒤, 러너가 운영자 단말 주소에서 운영자 ssh 세션(키, pty)을 열어 두 줄을 친다: 'sudo -u postgres psql -X -d petition -c \"ALTER ROLE petition_app NOLOGIN\"' 과 'sudo -u postgres psql -X -d petition -c \"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = 'petition_app'\"'. 10분 둔다. cleanup 은 둘째 운영자 세션이 'sudo -u postgres psql -X -d petition -c \"ALTER ROLE petition_app LOGIN\"' 을 치고, 운영자 세션이 못 했으면 root 가 같은 일을 한 뒤 가드를 푼다. 상태, cleanup, 가드는 카탈로그의 로그인 속성을 읽고(따로 상태 파일 없음), 그래서 실행 중 db01 이 재부팅해도 되돌릴 길을 잃지 않는다.",
+   "user_impact_ko": "계정이 퇴역된 때부터 운영자가 다시 로그인 가능으로 돌릴 때까지(약 10분) 포털 요청이 거의 모두 몇 ms 안에 실패한다: 민원인은 로그인, 신청, 접수번호 조회, 내 민원 목록, 공개 민원 검색을 못 하고, 담당자는 함을 열거나 처리하지 못하며, 통계 화면도 실패한다(503, 신청과 처리는 500). 정적 첫 화면은 뜬다. 끊긴 연결에서 진행 중이던 트랜잭션은 되돌려지고 커밋된 것은 잃지 않는다. 그 사이 신청은 잃는 것이 아니라 거절되어 사용자가 다시 한다. 평균 초당 약 28건(하루 중 5~30)이 그 내내 실패한다.",
+   "distinguishing_evidence_ko": "변경이 db01 에서 쳐지고 거기 남는다: db01 auth.log 감시에 운영자의 postgres 계정 sudo 줄 두 개 'COMMAND=/usr/bin/psql -X -d petition -c ALTER ROLE petition_app NOLOGIN' 과 usename petition_app 을 담은 pg_terminate_backend 줄(WARN)이 들어오고, 119 syslog(db01)에는 운영자 ssh 로그인과 같은 sudo 줄이 있다. db01 의 평시 운영자 줄은 status, tail, 읽기 psql 점검이고 ALTER ROLE 이 아니다. db01 PostgreSQL 로그 감시에 그 초에 풀 세션마다(약 5 씩, 최근 재시작 뒤면 약 2 씩) 'FATAL: terminating connection due to administrator command' 가 들어오고, 이어 cleanup 까지 연결 시도마다 'petition_app@petition FATAL: role \"petition_app\" is not permitted to log in' 이 이어진다. PostgreSQL 은 멈추거나 다시 뜨지 않는다: postgresql@16-main 의 systemd 멈춤, 시작 줄과 'the database system is shutting down', 'starting up' 줄이 없고, postgres 프로세스와 db01 listen 수가 표본에 그대로이며, db01 CPU, 메모리, 디스크, ICMP 가 pre_window 꼴이다. was01, was02 는 같은 'not permitted to log in' 문구(처음 몇 초에는 'terminating connection due to administrator command')를 담은 'database access failed' ERROR 를 3초 시간 초과 없이 바로 남기고, Tomcat 과 web01 접근 로그가 503, 500 으로 바뀐다. 연결 표본에서 WAS → 5432 연결이 빠진다. 라우터 포트와 DB 쪽 링크는 올라간 채이고 라우터에 설정 명령이 없으며, pg_hba.conf 는 그대로라 'no pg_hba.conf entry' 줄이 없다.",
+   "injected_fault": {
+    "profile": "vmdb.lock",
+    "companions": [],
+    "levels": [
+     {
+      "id": "approved-fixed-f89-r",
+      "parameters": {
+       "host": "192.168.127.41",
+       "node": "db01",
+       "mode": "login-disable",
+       "role": "petition_app",
+       "min_sessions": 2
+      }
+     }
+    ]
+   },
+   "story_ko": {
+    "overview": "운영자가 DB 자격 증명을 바꾸는 작업 중 포털이 아직 쓰는 DB 계정을 DB 서버(PostgreSQL, db01, 192.168.126.11)에서 로그인 불가로 만들고 그 계정 연결을 끊어, 계정을 되돌릴 때까지 민원 포털의 거의 모든 요청이 실패한다.",
+    "injected_fault": "운영자가 db01 에 로그인해 앱 계정 petition_app 을 로그인 불가로 바꾸고 그 계정의 남은 세션을 끊은 뒤, 약 10분 뒤 다시 로그인 가능으로 돌린다.",
+    "propagation": [
+     {
+      "stage": "초기",
+      "text": "db01 auth.log 감시(auth-log-db01)와 syslog 에 운영자의 ALTER ROLE 과 세션 끊기 sudo 줄이 남고, 같은 초에 PostgreSQL 로그 감시(postgresql-db01)에 관리자 명령으로 연결을 끊는다는 FATAL 이 풀 연결 수만큼 들어온다."
+     },
+     {
+      "stage": "전면 장애",
+      "text": "WAS 두 대(Tomcat, was01, 192.168.125.11, was02, 192.168.125.12)가 다시 여는 연결마다 계정 로그인 거절을 받아 몇 ms 안에 503, 500 을 내고 웹 서버(Apache, web01, 192.168.124.11) 접근 로그에 5xx 가 쌓인다. PostgreSQL 로그에는 요청마다 로그인 거절 FATAL 이 이어지지만 postgres 프로세스와 db01 자원은 평시 그대로다."
+     },
+     {
+      "stage": "회복",
+      "text": "운영자가 계정을 다시 로그인 가능으로 돌리면 다음 요청부터 풀이 다시 로그인하고 포털이 정상으로 돌아온다."
+     }
+    ],
+    "root_cause": "근본 원인은 db01 에서 운영자가 포털이 아직 쓰는 DB 계정 petition_app 을 로그인 불가로 만든 회전 단계다. 거절을 낸 PostgreSQL 과 오류를 크게 남긴 WAS, 웹 서버는 피해자다.",
+    "design_notes": [
+     "주입: vmdb.lock 새 모드 login-disable. 실행기 opsjob 이 가드(계정이 로그인 불가면 LOGIN 으로)를 먼저 건 뒤 러너가 운영자 sysop 의 새 ssh 로그인으로 sudo -u postgres psql 두 줄(ALTER ROLE petition_app NOLOGIN, SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = 'petition_app')을 친다. cleanup 은 운영자의 ALTER ROLE petition_app LOGIN, 못 하면 root 가 같은 일을 한다",
+     "강도: preflight 가 계정이 로그인할 수 있고 세션이 min_sessions 2 이상일 때만 주입한다(평시 WAS 마다 5, DB 재시작 직후 2). 세션 끊기가 없으면 풀이 연결을 며칠씩 쥐어 거의 피해가 없으므로(12-07 하루 WAS 마다 5 ~ 7) 원본의 '인증을 잃음' 을 끊기 단계로 재현했다",
+     "피해 꼴: DB 가 필요한 모든 경로가 몇 ms 안에 실패한다(읽기와 로그인 503, 신청과 처리 500). 기다림이 없어 부하기 10초 시간 초과(필수 중단)에 닿지 않는다. 판정은 로그인 없이 부르는 접수번호 조회의 비정상 비율이다",
+     "관측 근거: db01 auth.log 감시와 syslog 의 운영자 sudo psql 두 줄, PostgreSQL 로그 감시의 끊김 FATAL 과 로그인 거절 FATAL, 두 WAS 앱 로그 ERROR, 접근 로그 5xx. postgres 프로세스, listen 수, db01 자원이 그대로인 것이 배제 근거다. 녹화 전이라 모두 설계 예상이다",
+     "원본 사례: Harness 2026-01-08(예정된 비밀 회전 중 DB 사용자 자격 증명 하나가 잘못되어 Template Service 가 DB 인증을 잃고, 옛 DB 사용자를 다시 활성화해 복구)",
+     "대조: F35-R 은 같은 원본을 은행 Oracle 계정 잠금으로 내고 풀 수명에 따라 하나씩 실패한다. F80-H 는 같은 db01 에서 운영자가 PostgreSQL 을 멈춰 같은 끊김 FATAL 로 시작하지만 프로세스가 사라지고 연결이 거부된다. F87-R 은 SMS 전용 포털에서 pg_hba.conf 를 좁혀 한 WAS 만 거절된다"
+    ]
+   }
   }
  }
 }

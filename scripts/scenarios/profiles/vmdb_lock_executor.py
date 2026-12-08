@@ -16,6 +16,12 @@ again, and the executor builds whatever is left as root.
 
 The executor is the means only; until a scenario adds an exact contract every scenario is refused.
 
+Mode login-disable (added for F89-R, the modes above stay as they were): an operator's step of a credential rotation
+through the operator path. The operator logs in to the database VM and, with `sudo -u postgres psql`, makes the
+application's role unable to log in and ends its remaining sessions, before the application has moved off it
+(vmdb_executor_common ROLE_BODY). The guard is armed first and lets the role log in again; cleanup has the operator do
+it, and the executor does whatever is left as root.
+
 F81-R (Chargebee 2018-03-02 rebuilt on the SMS testbed): the operator removes the unique constraint on
 petition.receipt_no, whose index was the only path of the portal's receipt lookup (30 % of the journeys). Each lookup
 then reads the whole table (about 2 million rows, about 0.8 s of one core); at the resident load of the busy hours
@@ -63,13 +69,21 @@ CONTRACTS: dict[str, dict[str, Any]] = {
         "rewind_rows": 100000,
         "min_writes_per_min": 60,
     },
+    "F89-R": {
+        "host": "192.168.127.41",
+        "node": "db01",
+        "mode": "login-disable",
+        "role": "petition_app",
+        "min_sessions": 2,
+    },
 }
 KEYS = {"host", "node", "unit", "description", "app_name", "table", "lock_mode", "runtime_seconds"}
 DROP_INDEX_KEYS = {"host", "node", "mode", "table", "index", "load_pct"}
 EXPORT_KEYS = {"host", "node", "mode", "unit", "description", "app_name", "tables", "lock_mode", "out_dir",
                "probe_table", "min_writes_per_min", "runtime_seconds"}
 SEQUENCE_KEYS = {"host", "node", "mode", "table", "column", "rewind_rows", "min_writes_per_min"}
-MODES = ("drop-index", "export", "sequence-rewind")
+ROLE_KEYS = {"host", "node", "mode", "role", "min_sessions"}
+MODES = ("drop-index", "export", "sequence-rewind", "login-disable")
 
 
 def check_drop_index(p: dict[str, Any]) -> list[str]:
@@ -141,6 +155,28 @@ def check_sequence_rewind(p: dict[str, Any]) -> list[str]:
             str(db.SEQUENCE_TAKEN_PCT)]
 
 
+# Mode login-disable (added for F89-R, the modes above stay as they were): an operator's step of a credential rotation
+# through the operator path. The operator logs in to the database VM and, with `sudo -u postgres psql`, retires the
+# application's role while the application still uses it: ALTER ROLE <role> NOLOGIN, then
+# SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = '<role>' (vmdb_executor_common ROLE_BODY).
+# Preflight refuses unless the role can log in and holds the contract's number of sessions now. The guard is armed first
+# and lets the role log in again; cleanup has the operator do it, and the executor does whatever is left as root.
+#
+# F89-R (Harness 2026-01-08 rebuilt on db01): during a scheduled credential rotation the step that disables the old
+# database account runs while the portal still connects with it. Both WAS pools lose their connections at once and every
+# connection they open again is refused ('role "petition_app" is not permitted to log in'), so every portal request that
+# needs the database answers 503 or 500 within milliseconds until the role can log in again.
+def check_login_disable(p: dict[str, Any]) -> list[str]:
+    vm.exact_keys(p, ROLE_KEYS, PROFILE_ID)
+    node = vm.vm_named(p, ("db",))
+    if node != vm.testbed_of(p).role_vm("db"):
+        raise ExecutorError("vmdb executors run on the testbed's database VM")
+    if p["role"] not in db.APP_ROLES:
+        raise ExecutorError(f"role must be one of {db.APP_ROLES}")
+    sessions = vm.integer(p["min_sessions"], "min_sessions", 1, 80)
+    return [p["role"], str(sessions)]
+
+
 def check_parameters(p: dict[str, Any]) -> list[str]:
     if isinstance(p, dict) and "mode" in p:
         if p["mode"] not in MODES:
@@ -149,6 +185,8 @@ def check_parameters(p: dict[str, Any]) -> list[str]:
             return check_export(p)
         if p["mode"] == "sequence-rewind":
             return check_sequence_rewind(p)
+        if p["mode"] == "login-disable":
+            return check_login_disable(p)
         return check_drop_index(p)
     vm.exact_keys(p, KEYS, PROFILE_ID)
     head = db.common_args(p)
@@ -178,6 +216,8 @@ def build_invocation(plan: dict[str, Any], action: str) -> tuple[list[str], byte
         return vm.vm_invocation(plan, action, p, db.EXPORT_BODY, args)
     if p.get("mode") == "sequence-rewind":
         return vm.vm_invocation(plan, action, p, db.SEQUENCE_BODY, args, vm.operator_dispatch())
+    if p.get("mode") == "login-disable":
+        return vm.vm_invocation(plan, action, p, db.ROLE_BODY, args, vm.operator_dispatch())
     return vm.vm_invocation(plan, action, p, db.NODE_BODY, args)
 
 

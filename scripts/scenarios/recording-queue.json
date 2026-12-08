@@ -157,6 +157,15 @@
       "requested_at": "2026-12-08",
       "attempts": 0,
       "status": "waiting"
+    },
+    {
+      "scenario_id": "F89-R",
+      "reason": "new",
+      "note": "새 시나리오 첫 검증. 녹화 시각: KST 02~05시(야간 보관 배치, 백업, 바뀐 계정으로 야간 배치도 실패)를 피한다(실행기 preflight 는 앱 계정 세션이 2 미만이면 거절). 첫 실행 확인: db01 auth.log 감시와 syslog 의 운영자 sudo psql 두 줄(ALTER ROLE petition_app NOLOGIN, pg_terminate_backend ... usename = 'petition_app') 꼴과 따옴표 표기, PostgreSQL 로그 감시의 'terminating connection due to administrator command' 줄 수(풀 연결 수)와 이어지는 'role \"petition_app\" is not permitted to log in' FATAL 의 속도와 감시 줄 수, 두 WAS 앱 로그 ERROR 문구(처음 30초 안 끊긴 연결 오류와 그 뒤 로그인 거절), 접근 로그 5xx, postgres 프로세스와 listen 수가 그대로인지, 접수번호 조회 비정상 비율이 1.0 근처인지, cleanup 뒤 바로 회복하는지",
+      "requested_by": "testbed-scenario-create",
+      "requested_at": "2026-12-08",
+      "attempts": 0,
+      "status": "waiting"
     }
   ]
 }

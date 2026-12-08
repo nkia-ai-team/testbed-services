@@ -409,3 +409,74 @@ op_remove_script() {
   fi
 }
 '''
+
+
+# vmdb.lock mode login-disable (added for F89-R, the modes above stay as they were): an operator's step of a credential
+# rotation through the operator path. The operator logs in to the database VM and, with `sudo -u postgres psql`, retires
+# the application's database role before the application has moved off it: ALTER ROLE <role> NOLOGIN, then ends the
+# role's remaining sessions (SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = '<role>'). Every
+# pooled connection ends with 'terminating connection due to administrator command' and every connection the pools open
+# again is refused after authentication with 'role "<role>" is not permitted to log in' (both FATAL, in the server log
+# the log monitor tails). The sudo COMMAND= lines in auth.log are the change's own trace; ALTER ROLE is a DDL line of
+# log_statement 'ddl' at LOG level, which stays in db01's local server log.
+#
+# No state file of its own: the change is the role's login attribute in the catalog, which a reboot keeps, so state,
+# cleanup and the guard read the catalog (rolcanlogin) and set it back to LOGIN whenever it is not. The application role
+# can always log in on this testbed, so a role that cannot is this change.
+#
+# Preflight measures whether the change will hurt (principle 9): the role must be able to log in now and hold at least
+# the contract's number of sessions (the portal's pools: about 5 per WAS, about 2 right after a database restart), so the
+# terminate step cuts connections the portal is using and the pools have to log in again.
+APP_ROLES = ("petition_app",)
+
+# set -- <act> <role> <min sessions>
+ROLE_BODY = vm.OPERATOR_FUNCTIONS + br'''act="$1"; role="$2"; min_sessions="$3"
+job="role-$role"
+db="${PETITION_DB:-petition}"
+pg_setpriv="${PG_SETPRIV:-setpriv}"
+as_postgres() { "$pg_setpriv" --reuid=postgres --regid=postgres --init-groups --reset-env -- "$@"; }
+pq() { as_postgres psql -X -q -At -d "$db" -c "$1"; }
+# t, f, or nothing when the role is not in the cluster.
+can_login() { pq "SELECT rolcanlogin FROM pg_roles WHERE rolname = '$role'"; }
+# A catalog that cannot be read counts as the change still there: cleanup then keeps the guard armed and recovery waits.
+state() {
+  local c
+  if ! c=$(can_login); then echo ours; return 0; fi
+  case "$c" in
+    t) echo default ;;
+    f) echo ours ;;
+    *) echo missing ;;
+  esac
+}
+sessions() { pq "SELECT count(*) FROM pg_stat_activity WHERE usename = '$role' AND backend_type = 'client backend'"; }
+check() {
+  local c n
+  command -v psql >/dev/null
+  [[ "$(pq 'SELECT 1')" == 1 ]] || { echo "psql cannot reach $db" >&2; exit 1; }
+  c=$(can_login)
+  [[ -n "$c" ]] || { echo "role $role is not in the cluster" >&2; exit 1; }
+  # Cannot log in: not_default refuses next.
+  if [[ "$c" != t ]]; then return 0; fi
+  if [[ -z "$op_home" || ! -d "$op_home" ]]; then echo "no home for $operator" >&2; exit 1; fi
+  n=$(sessions)
+  echo "role $role can log in and holds $n sessions (needs $min_sessions)" >&2
+  if (( n < min_sessions )); then echo "the portal holds too few sessions of $role now; nothing would have to log in again" >&2; exit 1; fi
+}
+undo_body() {
+  printf 'if [[ "$(%q --reuid=postgres --regid=postgres --init-groups --reset-env -- psql -X -q -At -d %q -c %q)" == f ]]; then\n' \
+    "$pg_setpriv" "$db" "SELECT rolcanlogin FROM pg_roles WHERE rolname = '$role'"
+  printf '  %q --reuid=postgres --regid=postgres --init-groups --reset-env -- psql -X -q -d %q -c %q\n' "$pg_setpriv" "$db" "ALTER ROLE $role LOGIN"
+  printf 'fi\n'
+}
+apply() { echo "an operator change goes through the operator session" >&2; exit 2; }
+# What is left after the operator's undo (or all of it when the operator session could not run): root lets it log in.
+remove() { if [[ "$(can_login)" == f ]]; then pq "ALTER ROLE $role LOGIN" >/dev/null; fi; }
+# The operator's commands: psql as the database's own account, one statement each.
+op_apply_script() {
+  op_line sudo -u postgres psql -X -d "$db" -c "ALTER ROLE $role NOLOGIN"
+  op_line sudo -u postgres psql -X -d "$db" -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = '$role'"
+}
+op_remove_script() {
+  if [[ "$(can_login)" == f ]]; then op_line sudo -u postgres psql -X -d "$db" -c "ALTER ROLE $role LOGIN"; fi
+}
+'''

@@ -6138,7 +6138,8 @@
         "allowed_scenarios": [
           "F81-R",
           "F86-R",
-          "F88-R"
+          "F88-R",
+          "F89-R"
         ]
       },
       "scenario_parameters": {
@@ -6172,6 +6173,13 @@
           "column": "history_id",
           "rewind_rows": 100000,
           "min_writes_per_min": 60
+        },
+        "F89-R": {
+          "host": "192.168.127.41",
+          "node": "db01",
+          "mode": "login-disable",
+          "role": "petition_app",
+          "min_sessions": 2
         }
       },
       "scenario_levels": {}
