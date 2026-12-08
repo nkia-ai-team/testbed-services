@@ -28,6 +28,7 @@
     "polestar_notification": "함수만 있다(2026-11-13 119 실측 함수 6개, 표 0개). public 표 software_execution_runs 의 트리거 4개가 이 스키마 함수를 부르므로 빠지면 복원 때 그 트리거 생성이 깨진다"
   },
   "excluded_schemas": {
+    "integration": "빈 스키마(표, 함수, 시퀀스 0개). 소유 nova_migrator, 캡처 사용자에게 USAGE 가 없다(2026-12-08 새로 깐 119 카탈로그, 첫 녹화 전 점검에서 걸림). 담을 객체가 없어 녹화 내용은 달라지지 않는다. 객체가 생기면 그때 다시 정한다",
     "security": "비밀번호 회전 기록(password_rotation_ledger). 소유 postgres, 캡처 사용자에게 USAGE 가 없고 녹화 대상이 아니다(2026-11-13 첫 v4 캡처가 이 스키마의 권한 오류로 실패)"
   },
   "excluded_relations": {
@@ -220,6 +221,7 @@
     "dpm_agent_enrollment_tokens": "DPM 에이전트 등록 토큰(token_hash) (2026-11-16 119 카탈로그, 값은 보지 않음)",
     "dpm_agent_keys": "DPM 에이전트 키(key_hash) (2026-11-16 119 카탈로그, 값은 보지 않음)",
     "dpm_zone_probe_credentials": "DPM 존 탐침 자격증명(config_encrypted) (2026-11-16 119 카탈로그, 값은 보지 않음)",
+    "embed_sessions": "임베드 세션 토큰(token_hash bytea)과 발급 API 키(api_key_id, 비우는 api_keys 를 FK 로 가리킴). 가리키는 표는 없다 (2026-12-08 119 카탈로그, 값은 보지 않음)",
     "external_systems": "외부 시스템 접속 자격증명(auth_encrypted). collectors 가 FK 로 가리킨다 (2026-11-16 119 카탈로그, 값은 보지 않음)",
     "inspection_credential_target_map": "inspection_credentials 의 대상 연결 표. 부모를 비우면 FK 가 깨진다 (2026-11-16 119 카탈로그, 값은 보지 않음)",
     "inspection_credentials": "점검 자격증명(auth_encrypted). inspection_jobs 가 FK 로 가리킨다 (2026-11-16 119 카탈로그, 값은 보지 않음)",
