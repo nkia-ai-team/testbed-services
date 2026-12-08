@@ -10866,7 +10866,7 @@
     ]
    },
    "story_ko": {
-    "overview": "개발자 PC 에서 돌린 마이그레이션이 운영 DB 를 가리켜 음식 배달 주문 표를 지우자, 모든 주문 생성이 '표가 없음' 으로 실패하고 둘러보기와 배달 추적은 정상이다.",
+    "overview": "개발자 PC 에서 돌린 마이그레이션이 운영 DB 를 가리켜 음식 배달 주문 표를 지우자, 모든 주문 생성과 주문 조회가 '표가 없음' 으로 실패하고 가게 둘러보기는 정상이다.",
     "injected_fault": "음식 배달 DB(MySQL, MySQL-fooddelivery)에서 주문 표(orders)를 앱이 보지 못하는 곳으로 옮겨 지운 것처럼 만들고, 약 15분 뒤 되돌린다. 행은 잃지 않는다.",
     "propagation": [
      {
@@ -10875,7 +10875,7 @@
      },
      {
       "stage": "지속",
-      "text": "15분 내내 주문 생성과 6초마다 도는 주문 정리 작업이 실패하고, 실패가 첫 쓰기에서 나므로 배차와 결제는 일어나지 않는다. 가게 조회와 배달 추적은 정상이고 재시작이나 DB 연결 대기는 없다."
+      "text": "15분 내내 주문 생성, 주문 조회와 6초마다 도는 주문 정리 작업이 실패하고, 실패가 첫 쓰기에서 나므로 배차와 결제는 일어나지 않는다. 가게 조회와 배달원 용량 확인은 정상이고, 배달 조회는 오류 없이 답하지만 대부분 '없음'(404)이며, 재시작이나 DB 연결 대기는 없다."
      },
      {
       "stage": "회복",
@@ -10886,9 +10886,10 @@
     "design_notes": [
      "주입: db.ddl 이 testbed-mysql-0 에서 RENAME TABLE fooddelivery.orders TO mysql.fooddelivery_orders. 진짜 DROP 대신 DPM 이 보고하지 않는 시스템 스키마로 옮겨, 앱과 DB 목록 지표에는 지우기로 보이고 행, 인덱스, 외래 키는 표를 따라간다",
      "부하: load.north_south food order-surge.js 2rps, 진입점 30181",
-     "기전: createOrder 가 가게, 메뉴, 배달원 용량을 확인한 뒤 첫 쓰기인 주문 INSERT 에서 MySQL 1146 'Table 'fooddelivery.orders' doesn't exist' 로 실패하고 녹화에서 약 0.01초 만에 500. orders 를 읽는 보존 정리 배치도 실패한다(부하에 주문 조회 GET /api/orders/{id} 가 없어 녹화에는 조회 요청이 없다)",
+     "기전: createOrder 가 가게, 메뉴, 배달원 용량을 확인한 뒤 첫 쓰기인 주문 INSERT 에서 MySQL 1146 'Table 'fooddelivery.orders' doesn't exist' 로 실패하고 녹화에서 약 0.01초 만에 500. orders 를 읽는 보존 정리 배치와 기준선 트래픽의 주문 조회(GET /api/orders/{id}, GET /api/orders)도 실패한다",
      "규모: orders 약 173만 행(데이터 114MB, 인덱스 250MB), order_items 가 외래 키로 참조",
-     "녹화(case-f53-r-v3-d0f23131): 5xx 0.83~1.0, 2xx 0.0 이 17:00:01~17:14:21, KCM 무변화, 재시작 증감 0"
+     "녹화(case-f53-r-v3-d0f23131): 5xx 0.83~1.0, 2xx 0.0 이 17:00:01~17:14:21, KCM 무변화, 재시작 증감 0",
+     "녹화(case-f53-r-v4-52ade2c4): 주문 생성 스팬 500 1,450/1,458, 1146 첫 03:01:58.8 마지막 03:17:12.7 KST, 주문 조회 GET /api/orders/{id} 23건, GET /api/orders 17건 모두 500(평시 모두 200), 배달 조회 GET /api/deliveries/{id} 404 8, 200 3, 5xx 0(평시 200 56), DPM table_count 16→15, KCM food 이벤트 0"
     ]
    }
   },
