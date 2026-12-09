@@ -16,6 +16,7 @@ summary: SMS 전용 민원 포털(civil-petition-sms) DB 서버 dbsvr01 에서 r
 - id `F80-P`, slug `f80-p-petition-db-job-memory-oom-stops-postgres`, 도메인 `civil-petition-sms`(SMS 테스트베드)
 - 사용자와 정한 카드: C7 "작업이 DB 서버 메모리를 다 써서 커널이 PostgreSQL 을 죽임"(`~/dev/testbed-ops/v4/scenario-design/cards.md`)
 - 상태: 후보(ready + `stage: candidate`), 설계 강도 하나로 고정한 evaluation 모드, 녹화 대기 큐에 추가(note: 새 테스트베드 첫 시나리오, 흔적 표 실측과 119 보강 뒤 녹화)
+- 2026-12-09 새 평시(상주 부하 15~90 rps, dbsvr01 CPU 약 28~33%) 정정: §9-6. 강도, 문턱, preflight, 시각 조건은 그대로, 평시 값과 근거 칸의 옛 평시 대조 문장만 고쳤다
 - 주입 수단: 기존 실행기 `vmhost.stress` 에 새 모드 `memprocs`(여러 작은 프로세스로 나눈 메모리 작업, 되돌리기에 서비스 유닛 다시 띄우기)와 첫 계약. 동반 부하 없음(상주 부하가 피해를 낸다)
 
 ## 1. 요약과 비유
@@ -97,7 +98,7 @@ dbsvr01 에서 root 의 작업이 python3 작업 프로세스 열둘로 돌며 �
 
 | 층 | 무엇으로 | 기대(합격 조건 아님) |
 |---|---|---|
-| 감지(lucida-next) | 지금 이 도메인에서 이벤트가 되는 것은 지표 이상(stream-anomaly)뿐이다(공통 지시의 119 사실). 후보: dbsvr01 메모리 사용률(평시 1.5~1.9% → 약 79%, 롤업이라 판정 대상), 가용 페이지, cached 급감. 켜진 알람 정책 '메모리 사용률'의 문턱을 넘는지는 정책 값에 달림 | 이벤트, 이벤트 클러스터, 인시던트는 기대로만 적는다. 로그 감시 FATAL 과 ERROR 줄, 프로세스 사라짐은 이벤트가 되지 않는다(§11) |
+| 감지(lucida-next) | 지금 이 도메인에서 이벤트가 되는 것은 지표 이상(stream-anomaly)뿐이다(공통 지시의 119 사실). 후보: dbsvr01 메모리 사용률(옛 평시 1.5~1.9%, 12-09 새 평시 1.7~2.4% → 약 79%, 롤업이라 판정 대상), 가용 페이지, cached 급감. 켜진 알람 정책 '메모리 사용률'의 문턱을 넘는지는 정책 값에 달림 | 이벤트, 이벤트 클러스터, 인시던트는 기대로만 적는다. 로그 감시 FATAL 과 ERROR 줄, 프로세스 사라짐은 이벤트가 되지 않는다(§11) |
 | 피해 판정(러너) | 상주 부하(loadgen VM, domain civil-petition-sms) 요약의 접수번호 조회 비정상 비율 ≥ 0.5, 3틱(§9-3) | 평시 조회 약 0.01(없는 번호 1% 고정, 30초 창 최대 약 0.055) |
 | RCA(합격 기준) | §7 의 SRE 길: 사용자 피해 줄 → WAS 연결 거부 줄 → dbsvr01 은 살았고 PostgreSQL 만 없음 → 커널 OOM 줄과 유닛 실패 줄 → 메모리 급등과 python3 작업 프로세스들 | 각 단계 평시 데이터가 119 에 있음을 조회로 확인(§7) |
 
@@ -107,11 +108,11 @@ dbsvr01 에서 root 의 작업이 python3 작업 프로세스 열둘로 돌며 �
 
 | 단계 | 질문 | 어느 표, 칸, 대상 번호 | 평시 값(119 실조회) | 장애 때 모양 |
 |---|---|---|---|---|
-| 1 | 사용자가 실패하나 | CH `lucida.lucida_logs_local`(`event_source='log_monitor'`), websvr01 접근 로그 감시 `d4394f56-01ae-48fe-a0e5-25d6c308db36`(패턴 `" 5[0-9][0-9] `), 오류 로그 `b5d1b809-bd0d-4217-b463-8a79092a5ce6` | 7일 접근 로그 ERROR 2줄, 오류 로그 ERROR 6줄(11-24 11:51 KST tomcat 재시작 때 502) | 시험 실행에서 확인. 기대: /petition/api 요청마다 503, 500 줄(초당 5~30) |
+| 1 | 사용자가 실패하나 | CH `lucida.lucida_logs_local`(`event_source='log_monitor'`), websvr01 접근 로그 감시 `d4394f56-01ae-48fe-a0e5-25d6c308db36`(패턴 `" 5[0-9][0-9] `), 오류 로그 `b5d1b809-bd0d-4217-b463-8a79092a5ce6` | 7일 접근 로그 ERROR 2줄, 오류 로그 ERROR 6줄(11-24 11:51 KST tomcat 재시작 때 502) | 시험 실행에서 확인. 기대: /petition/api 요청마다 503, 500 줄(초당 5~30, 12-09 새 평시 15~90) |
 | 2 | 어디서 실패하나 | wassvr01 앱 로그 `d2063720-6a36-4452-b3d5-64a2d2167207`, wassvr02 앱 로그 `c97d51e4-d004-407c-bc55-31b3aaf45c92`, Tomcat 접근 로그 `86fc8dcd-5b23-4ece-8c0c-8bfcada414e0`, `0c4c7c2b-506a-4c1a-9368-23dc40e18120`; CH `lucida.host_connections`(remote_port 5432) | 7일 앱 로그 ERROR 0줄(wassvr02 WARN 2), Tomcat 접근 로그 5xx 0줄. 연결 표본: WAS 마다 java → 192.168.131.31 ESTABLISHED 가 매 표본(1시간 120표본), dbsvr01 쪽 postgres ← WAS 마다 5 | 시험 실행에서 확인. 기대: 두 WAS 같은 때 'database access failed: ... Connection to 192.168.131.31:5432 refused' 와 Exception 줄, WAS → 5432 연결이 표본에서 사라짐 |
-| 3 | DB 서버가 죽었나, DB 만 없나 | VM `sms.server.icmp_status`, `sms.server.rtt`(dbsvr01 `ef2e9ef9-...`), `sms.cpu.utilization`(`1b3e4ab0-cf06-4ec6-838d-6a874d37764f`); CH `lucida.process_snapshot`(host_name 192.168.131.31, name postgres); PostgreSQL 로그 감시 `0fb375aa-e758-4101-a680-6cfb43b719a1`(패턴 ERROR, FATAL|PANIC, WARNING) | ICMP 3시간 내내 1, RTT 3.81~13.1ms(중앙 4.26), CPU 0.73~1.94%, postgres 프로세스 16개(시간마다 pid 16, 7일 2,050 표본), PostgreSQL 로그 감시 줄 7일 0(S 수집 특성 표: 24시간 0, 파일에도 맞는 줄 없음) | 시험 실행에서 확인. 기대: ICMP 1 과 보고는 이어지고, postgres 가 표본에서 모두 사라지며, PostgreSQL 로그 감시에 FATAL('in recovery mode', 'not yet accepting connections', 'shutting down' 중 하나 이상)이 처음으로 들어옴 |
+| 3 | DB 서버가 죽었나, DB 만 없나 | VM `sms.server.icmp_status`, `sms.server.rtt`(dbsvr01 `ef2e9ef9-...`), `sms.cpu.utilization`(`1b3e4ab0-cf06-4ec6-838d-6a874d37764f`); CH `lucida.process_snapshot`(host_name 192.168.131.31, name postgres); PostgreSQL 로그 감시 `0fb375aa-e758-4101-a680-6cfb43b719a1`(패턴 ERROR, FATAL|PANIC, WARNING) | ICMP 3시간 내내 1, RTT 3.81~13.1ms(중앙 4.26), CPU 0.73~1.94%, postgres 프로세스 16개(시간마다 pid 16, 7일 2,050 표본). 12-09 새 평시: CPU 28~33%, postgres 표본당 16~19개(평균 16.4), 1.7시간 pid 42개(풀 다시 맺기와 병렬 작업자로 pid 가 바뀐다, §9-6), PostgreSQL 로그 감시 줄 7일 0(S 수집 특성 표: 24시간 0, 파일에도 맞는 줄 없음) | 시험 실행에서 확인. 기대: ICMP 1 과 보고는 이어지고, postgres 가 표본에서 모두 사라지며, PostgreSQL 로그 감시에 FATAL('in recovery mode', 'not yet accepting connections', 'shutting down' 중 하나 이상)이 처음으로 들어옴 |
 | 4 | 왜 DB 가 없나 | dbsvr01 syslog 감시 `4127c038-fb5f-424d-8749-43b15cf6125c`(파일 /var/log/syslog, fatal 패턴 `Out of memory|oom-kill`, error 패턴 `[Ff]ailed`, 'oom-kill' 을 담은 줄은 fatal 이 먼저) | 7일 ERROR 70줄(fwupd 'failed to add device' 66, update-notifier 'failed' 4), FATAL 0줄(S 네 서버 30일 FATAL 0). 30일 모든 호스트에서 커널 OOM 줄 0(감시 패턴 문자열을 담은 운영자 grep 줄만 있음) | 시험 실행에서 확인. 기대: 커널 'python3 invoked oom-killer'(할당하던 쪽), 'oom-kill:constraint=CONSTRAINT_NONE,... task=postgres,pid=N', 'Out of memory: Killed process N (postgres) total-vm:..., shmem-rss:...kB ... oom_score_adj:0' 줄이 FATAL 로, systemd 'postgresql@16-main.service: Failed with result 'oom-kill'.' 도 'oom-kill' 을 담아 FATAL 로 |
-| 5 | 무엇이 메모리를 먹었나 | VM `sms.memory.utilization`, `sms.memory.used`, `sms.memory.cached`, `sms.other_memory.available_pages`(dbsvr01 메모리 대상 `610ae17d-ae99-4bb0-8153-66eb0645253f`); CH `lucida.process_snapshot`(name, user, mem_rss) | 24시간 사용률 1.47~1.88%, used 122~156MB, cached 7.07~7.37GB, 가용 쪽 1,327,710~1,336,338, 스왑 0. dbsvr01 python 프로세스 7일 0, postgres RSS 최대 2,171 MiB | 시험 실행에서 확인. 기대: 사용률 약 79%(작업 6,144 MiB + 나머지 / 7,941), cached 급감, 가용 쪽 약 28만 쪽(약 1.1 GiB)으로. 프로세스 표본에 root 의 python3 작업 프로세스 여러 개(살아 있는 동안 각 mem_rss 약 520 MiB, 시작 시각 같음, 연쇄 kill 로 몇이 함께 죽을 수 있음) |
+| 5 | 무엇이 메모리를 먹었나 | VM `sms.memory.utilization`, `sms.memory.used`, `sms.memory.cached`, `sms.other_memory.available_pages`(dbsvr01 메모리 대상 `610ae17d-ae99-4bb0-8153-66eb0645253f`); CH `lucida.process_snapshot`(name, user, mem_rss) | 24시간 사용률 1.47~1.88%, used 122~156MB, cached 7.07~7.37GB, 가용 쪽 1,327,710~1,336,338, 스왑 0(12-09 새 평시: 사용률 1.74~2.35%, cached 7.01~7.22GB, 가용 쪽 1,324,612~1,337,709 로 같은 꼴, §9-6). dbsvr01 python 프로세스 7일 0, postgres RSS 최대 2,171 MiB | 시험 실행에서 확인. 기대: 사용률 약 79%(작업 6,144 MiB + 나머지 / 7,941), cached 급감, 가용 쪽 약 28만 쪽(약 1.1 GiB)으로. 프로세스 표본에 root 의 python3 작업 프로세스 여러 개(살아 있는 동안 각 mem_rss 약 520 MiB, 시작 시각 같음, 연쇄 kill 로 몇이 함께 죽을 수 있음) |
 
 조회 근거(모두 분할 칸과 시각 범위를 건 읽기 전용, 104 의 readonly=2 사본 `q.sh`):
 
@@ -144,7 +145,7 @@ WHERE timestamp > now() - INTERVAL 1 HOUR AND host_name LIKE '192.168.131.%' AND
 ## 8. 관측 근거 요약과 감별
 
 - must_support(정답지 7개): 커널 OOM 줄(postgres 희생), 유닛 'Failed with result 'oom-kill'' 과 postgres 사라짐, 메모리 사용률 급등과 python3 작업 프로세스들, PostgreSQL 로그 FATAL, 두 WAS 연결 거부 ERROR 와 연결 표본의 5432 연결 사라짐, 접근 로그 5xx, dbsvr01 생존.
-- must_rule_out(정답지 5개): PostgreSQL 자체의 메모리 폭주나 무거운 질의(메모리를 늘린 것은 python3, postgres RSS 는 평시 그대로), 운영자가 PostgreSQL 을 멈춤(auth.log 감시에 운영자 sudo 없음, 멈춤 앞에 커널 OOM 과 'oom-kill'), DB 서버 다운이나 망 단절(ICMP, 보고 이어짐, 연결 거부는 즉시), WAS 배포나 설정 변경(java pid 그대로, 두 대 동시), DB 과부하나 연결 고갈(시간 초과가 아니라 즉시 거부).
+- must_rule_out(정답지 5개): PostgreSQL 자체의 메모리 폭주나 무거운 질의(메모리를 늘린 것은 python3, postgres RSS 는 녹화 앞 구간 꼴을 넘지 않음, 12-09 정정), 운영자가 PostgreSQL 을 멈춤(auth.log 감시에 운영자 sudo 없음, 멈춤 앞에 커널 OOM 과 'oom-kill'), DB 서버 다운이나 망 단절(ICMP, 보고 이어짐, 연결 거부는 즉시), WAS 배포나 설정 변경(java pid 그대로, 두 대 동시), DB 과부하나 연결 고갈(시간 초과가 아니라 즉시 거부).
 - contrast_with: F80-R(쿠버네티스 워커 백업 작업이 Oracle 파드를 밀어냄), F05-P(노드 메모리 고갈과 축출), F25-H(DB 컨테이너 자신의 한도 OOM), F72-P(같은 포털 전면 5xx 지만 DB 는 살아 있음).
 - 러너 배제 조건: 상주 부하가 끊김(achieved_rps < 2.0).
 - 미끼와의 관계: S 에도 U7 미끼(운영자 경로의 WAR 재배포, 웹 설정 재적용)가 섞인다. 미끼는 WAS 와 웹에서만 나고 dbsvr01 의 프로세스와 메모리를 바꾸지 않는다.
@@ -154,7 +155,7 @@ WHERE timestamp > now() - INTERVAL 1 HOUR AND host_name LIKE '192.168.131.%' AND
 
 ### 9-1. 피해가 나는 이유: 프로세스가 죽고 다시 뜨지 않는다
 
-- 평시(근거 `~/dev/testbed-ops/v4/agent-out/APT2-facts/` k6 창, T 와 같은 스크립트와 하루 모양): 평균 약 19 rps, 설계 피크 30, 저점 5, 피크 p95 약 8ms. dbsvr01 CPU 약 1%.
+- 평시(근거 `~/dev/testbed-ops/v4/agent-out/APT2-facts/` k6 창, T 와 같은 스크립트와 하루 모양): 평균 약 19 rps, 설계 피크 30, 저점 5, 피크 p95 약 8ms. dbsvr01 CPU 약 1%(옛 평시, 12-09 이전. 새 평시 합계 15~90 rps, dbsvr01 CPU 약 28~33% 로 다시 계산한 것은 §9-6).
 - 부하기의 모든 요청은 `/petition/api/...` 이고 모든 경로가 DB 를 쓴다. PostgreSQL 이 내려가면 정적 첫 화면을 뺀 요청이 100% 실패한다. CPU 계산(앞선 카드의 함정)과 무관하다: 피해는 "자원 경쟁으로 느려짐"이 아니라 "DB 프로세스가 죽고 유닛이 멈춤"에서 난다.
 - 지속: 한 번 죽으면 cleanup(min_hold 10분 뒤)까지 PostgreSQL 이 내려가 있다(§4-1 5). 되풀이 죽음에 기대지 않는다. 계산 갈래: systemd 가 유닛을 멈추지 않는 경우(§9-5 확인 항목)라도 메모리가 여전히 차 있으면 복구 중인 startup 프로세스가 죽어 postmaster 가 스스로 끝날 수 있고(§4-3 실험), 그렇지 않으면 PostgreSQL 이 복구한 뒤 공유 버퍼가 다시 차며 작업 6 GiB 가 남긴 약 1.1 GiB 를 넘을 때 다시 OOM 이 난다. 이때 희생자는 다시 큰 postgres 프로세스와 512 MiB 작업 프로세스의 크기 비교로 갈리고, 다시 차는 데 실측 꼴로 10분 넘게 걸려(§4-2: 새 백엔드 12분에 451 MiB) 피해가 짧아진다. 이 갈래면 첫 실행의 성공 조건이 서지 않으니 보강을 낸다.
 - 실패 시간: 5432 에 듣는 쪽이 없으면 TCP 연결이 바로 거부되어(RST) 앱이 몇 ms 안에 503(신청과 처리는 500)을 낸다. 풀의 열린 연결은 PostgreSQL 이 끝날 때 서버 쪽에서 닫혀 다음 사용 때 바로 오류다. 풀은 maxActive 40 에 닿지 않고 maxWait(10초) 대기도 생기지 않는다(F72-P 시트 §9-1 과 같은 꼴).
@@ -170,7 +171,7 @@ WHERE timestamp > now() - INTERVAL 1 HOUR AND host_name LIKE '192.168.131.%' AND
 
 ### 9-3. 판정과 강도
 
-- 강도: 하나로 고정(`approved-fixed-f80-p`): processes 12, mib 6144(작업 프로세스 하나 512 MiB), runtime_seconds 1500, revive_unit postgresql@16-main. 사다리가 없다: 작업 합이 여유보다 크면 OOM, 작업 프로세스가 postgres 의 절반 이하면 postgres 가 희생자다. 동반 부하 없음: 저점(5 rps)에서도 접수번호 조회가 초당 1.5건(30초 창 약 45건) 모두 실패해 판정이 선다.
+- 강도: 하나로 고정(`approved-fixed-f80-p`): processes 12, mib 6144(작업 프로세스 하나 512 MiB), runtime_seconds 1500, revive_unit postgresql@16-main. 사다리가 없다: 작업 합이 여유보다 크면 OOM, 작업 프로세스가 postgres 의 절반 이하면 postgres 가 희생자다. 동반 부하 없음: 저점(5 rps)에서도 접수번호 조회가 초당 1.5건(30초 창 약 45건) 모두 실패해 판정이 선다(옛 평시. 12-09 새 평시 저점은 초당 약 6건, 30초 창 약 180건, §9-6).
 - success: 상주 부하(domain civil-petition-sms) 접수번호 조회 비정상 비율 ≥ 0.5, 3틱(45초). min_hold 10m, settle 60s, level timeout 15m, max_injection_duration 20m. 신청 단계 비율은 쓰지 않는다(§9-4).
 - must_rule_out: achieved_rps < 2.0(저점 목표의 40%, 부하가 끊겼을 때만).
 - abort: entry_status = 0, 2틱(§9-2).
@@ -181,9 +182,9 @@ WHERE timestamp > now() - INTERVAL 1 HOUR AND host_name LIKE '192.168.131.%' AND
 
 ### 9-4. 장애 중 로그인 상태 소실과 판정 신호
 
-F72-P 시트 §9-4 와 같다(같은 앱, 같은 부하 스크립트, 같은 즉시 실패 꼴). 신청(8%), 내 민원(25%), 담당자 처리(11%)는 로그인 상태가 필요하고 장애 중 재로그인이 실패해 몇 분 안에 신청 요청이 사라진다. 접수번호 조회(30%)는 쿠키 단지 없이 부르는 공개 경로라 장애 내내 값이 실린다. 같은 모의를 이 카드에서 다시 돌린 결과(`/home/sjbang/tmp/claude-1008/-home-sjbang-dev-lucida-next/ee261603-595a-4ca8-a253-3a4bd5d2bb18/scratchpad/f72p_lookup_sim.py`, 장애 0~15분, 30초 창 30개 x 20회): 조회 0건 창은 5, 10, 19, 30 rps 모두 0개, 창당 조회 최소 27, 70, 143, 230건, 장애 중 비정상 비율 최소 1.00, 평시 창별 최대 0.055, 0.044, 0.031, 0.023. 문턱 0.5 는 넉넉히 가르고 회복 문턱은 0.1 이다.
+F72-P 시트 §9-4 와 같다(같은 앱, 같은 부하 스크립트, 같은 즉시 실패 꼴). 신청(8%), 내 민원(25%), 담당자 처리(11%)는 로그인 상태가 필요하고 장애 중 재로그인이 실패해 몇 분 안에 신청 요청이 사라진다. 접수번호 조회(30%)는 쿠키 단지 없이 부르는 공개 경로라 장애 내내 값이 실린다. 같은 모의를 이 카드에서 다시 돌린 결과(`/home/sjbang/tmp/claude-1008/-home-sjbang-dev-lucida-next/ee261603-595a-4ca8-a253-3a4bd5d2bb18/scratchpad/f72p_lookup_sim.py`, 장애 0~15분, 30초 창 30개 x 20회): 조회 0건 창은 5, 10, 19, 30 rps 모두 0개, 창당 조회 최소 27, 70, 143, 230건, 장애 중 비정상 비율 최소 1.00, 평시 창별 최대 0.055, 0.044, 0.031, 0.023. 문턱 0.5 는 넉넉히 가르고 회복 문턱은 0.1 이다. 이 모의는 옛 평시(baseline 만) 값이다. 12-09 새 평시에서는 browse 의 접수번호 조회(로그인 없음)가 더해져 창당 조회가 늘기만 한다(§9-6).
 
-- 119 부담: 실패 요청마다 감시 패턴에 걸리는 줄이 약 6줄(웹 접근 1, Tomcat 접근 1, 앱 ERROR 1, 스택의 Exception 줄 약 3)이라 10분에 약 1.8만~10.8만 줄(저점~피크). F72-P 와 같은 양이다. 처음 실행에서 로그 감시 수집 지연과 119 ClickHouse 메모리 예산을 함께 본다.
+- 119 부담: 실패 요청마다 감시 패턴에 걸리는 줄이 약 6줄(웹 접근 1, Tomcat 접근 1, 앱 ERROR 1, 스택의 Exception 줄 약 3)이라 10분에 약 1.8만~10.8만 줄(저점~피크, 옛 평시). 12-09 새 평시(15~90 rps)에서는 약 5.4만~32만 줄이다(§9-6). F72-P 와 같은 양이다. 처음 실행에서 로그 감시 수집 지연과 119 ClickHouse 메모리 예산을 함께 본다.
 
 ### 9-5. 첫 실행 확인 항목 (아직 실측 없음)
 
@@ -196,7 +197,31 @@ F72-P 시트 §9-4 와 같다(같은 앱, 같은 부하 스크립트, 같은 즉
 - 연쇄 kill(1회차 평가 권고): 공유 메모리는 postmaster 가 재초기화할 때까지 매핑이 남아 첫 kill 로는 거의 풀리지 않는다(docker 기록에서 첫 kill 뒤 postmaster 반응까지 5.7초). 그 사이 작업이 계속 잡으면 커널이 postgres 프로세스를 더 죽이거나, 큰 postgres 가 다 끝나 가는 중이면 python3 작업 프로세스를 죽일 수 있다. 몇 번, 무엇을 죽였는지 syslog 감시의 'Killed process' 줄 수와 이름으로 센다. 그래서 정답지에는 python3 개수를 적지 않았다.
 - 전역 OOM 의 헛돎: docker 실험은 cgroup OOM 이라 전역 OOM 앞의 회수 압박(서버 전체가 헛도는지)을 보여 주지 않는다. 기전 확인으로만 쓴다. 첫 실행에서 OOM 앞뒤 dbsvr01 보고 공백, 관리 ssh 응답, 요청 지연을 본다.
 - 수집 통로 확인: 7일 0줄이라 수집 통로가 실데이터로 확인되지 않은 감시 넷(PostgreSQL 로그 `0fb375aa-e758-4101-a680-6cfb43b719a1`, wassvr01 앱 로그 `d2063720-6a36-4452-b3d5-64a2d2167207`, Tomcat 접근 로그 `86fc8dcd-5b23-4ece-8c0c-8bfcada414e0`, `0c4c7c2b-506a-4c1a-9368-23dc40e18120`)에 장애 줄이 실제로 오는지.
+- (12-09 새 평시) 장애 중 로그 감시 줄 양(10분 약 5.4만~32만 줄 예상)과 119 수집 지연, cleanup 뒤 첫 몇 분 구절 검색의 디스크 읽기와 느린 요청.
 - cleanup 뒤 PostgreSQL 의 가장 큰 프로세스 RSS 가 다시 1,024 MiB 넘게 차는 데 걸리는 시간(§4-2 실측 꼴로 수십 분). 실행기 preflight 가 그 전에는 다음 실행을 막는다(재녹화 간격을 정하는 근거).
+
+### 9-6. 새 평시(2026-12-09, testbed-services 77bb1be)로 다시 계산
+
+조회: 119, 12-09 14:40 ~ 16:20 KST(VictoriaMetrics query_range `avg_over_time(...[5m])` step 300, CH `process_snapshot`, `host_connections`). 원자료와 조회 스크립트 `/home/sjbang/tmp/claude-1008/s/481730496879/scratchpad/fix02/`(baseline-summary.md, vmstat.py, baseline-vm.txt, mem-extra.txt, pg-rss.txt, pg-count.txt, conn.txt, hours.txt).
+
+| 값 | 옛 평시(11-25) | 새 평시(12-09) | 이 시나리오에 주는 영향 |
+|---|---|---|---|
+| dbsvr01 CPU | 0.7~1.9% | 28~33%(user 27.5%, 1분 부하 약 1.15) | postgres 가 약 1.1 코어를 써도 작업 프로세스 열둘이 남은 약 2.9 코어 몫으로 0 채움 할당을 한다. OOM 도달은 그대로 수 초 단위다 |
+| 가용 쪽 | 1,327,116~1,336,500 | 1,324,612~1,337,709(약 5.06~5.10 GiB) | 같다. 작업 6,144 MiB 는 여유보다 약 0.9~1.0 GiB 많다. 강도 그대로 |
+| cached, free | 7.07~7.37GB, - | 7.01~7.22GB, 0.19~0.39GB | 같은 꼴. 구절 검색이 읽는 최근 1~4일 행도 공유 버퍼와 파일 캐시에서 나온다(sms.disk.read_counts 중앙 0, page_in 중앙 약 0.5 KB/s) |
+| 메모리 사용률 | 1.47~1.88% | 1.74~2.35% | 장애 때 기대(약 79%)는 같다 |
+| postgres 가장 큰 RSS | 백엔드 2,171, 체크포인터 2,103 MiB | 백엔드 2,131, 체크포인터 2,100, 다른 백엔드 여럿 1.8~1.9 GiB, 새로 뜬 백엔드 700~1,000 MiB | 희생자 비교가 더 확실하다: 작업 프로세스(약 520 MiB)보다 큰 postgres 프로세스가 더 많다. 실행기 preflight(가장 큰 RSS ≥ 1,024 MiB)는 지금 통과 |
+| postgres 프로세스 수와 pid | 16개, pid 그대로 | 표본당 16~19(평균 16.4), 1.7시간 pid 42개 | "pid 그대로" 는 평시 사실이 아니다. 근거 칸의 "평시 16개, pid 그대로" 를 "평시 늘 있다"로, "RSS 평시 그대로" 를 "녹화 앞 구간 꼴을 넘지 않는다"로 바꿨다 |
+| 5432 연결(WAS 주소별) | 5 | 약 5.2 | 같다 |
+| 상주 부하 | baseline 5~30 rps | baseline 5~30 + browse 10~60 = 15~90 rps | 아래 |
+
+- 피해: PostgreSQL 이 멈추면 모든 /petition/api 요청이 몇 ms 안에 실패하는 것은 같다. 요청이 약 3배라 피해 건수와 실패 줄이 늘 뿐이고, 즉시 실패라 웹 서버 작업자(기본 150)와 부하기 가상 사용자(시나리오당 150)에 닿지 않는다(90 rps × 수 ms).
+- 판정 신호: 접수번호 조회 초당 = 0.30R + 0.45B, 저점(4시) 약 6.0, 9시 17.2, 피크(16시) 36.0(옛 평시 1.5~9.0, hours.txt). 30초 창 조회 최소 약 180건(옛 27건)이라 성공 조건(비정상 비율 0.5, 3틱)과 회복 조건(< 0.1)이 더 안정하다. 즉시 실패라 장애 중 비율은 1.00 으로 정해져 모의는 다시 돌리지 않았다.
+- entry_status: 신청은 baseline 만 내고(5~30 rps 그대로), 실패는 연결 거부로 몇 ms 라 §9-2 그대로다.
+- 녹화 시각: 피해가 부하와 무관해 시각 조건이 없다(큐 note 그대로).
+- 119 부담: 10분에 약 5.4만~32만 줄(저점~피크, 옛 1.8만~10.8만). 첫 실행에서 로그 감시 수집 지연과 119 ClickHouse 메모리를 본다.
+- 회복: cleanup 뒤 파일 캐시가 비어 구절 검색과 접수번호 조회가 처음 몇 분 디스크에서 읽는다. 옛 평시보다 첫 몇 분 느린 요청이 많을 수 있다(회복 조건은 조회 비정상 비율이라 느림만으로는 막히지 않는다).
+- 결론: 강도(processes 12, mib 6144), 실행기 preflight, 러너 문턱, 녹화 시각 조건은 바꾸지 않는다. 시트의 평시 값, 근거 칸의 옛 평시 대조 문장(메모리 사용률 평시 범위, postgres 16개와 pid 그대로, 풀 대기 10초), design_notes 를 고쳤다.
 
 ## 10. 설계 원칙 §5 점검표
 

@@ -16,6 +16,7 @@ summary: 민원 포털(civil-petition) DB 서버 db01 에서 운영자 sysop 이
 - id `F80-H`, slug `f80-h-petition-operator-stops-db-service`, 도메인 `civil-petition`(SMS + NMS 테스트베드)
 - 사용자와 정한 카드: 교체 카드 C12 "운영자가 DB 서비스를 멈춤"(`~/dev/testbed-ops/v4/scenario-design/cards.md`, 지시 `brief-C12-db-stop.md`, 11-30 승인)
 - 상태: 후보(ready + `stage: candidate`), 설계 강도 하나로 고정한 evaluation 모드, 녹화 대기 큐에 추가(note: 새 테스트베드 첫 시나리오, 흔적 표 실측과 119 보강 뒤 녹화)
+- 2026-12-09 새 평시(상주 부하 15~90 rps, db01 CPU 약 20~30%) 정정: §9-6. 재녹화 전 강도, 문턱, 시각 조건은 그대로, 평시 값과 근거 칸의 옛 평시 대조 문장만 고쳤다
 - 주입 수단: 기존 실행기 `vm.service` 의 기존 동작 `stop` 에 첫 계약. 실행기 코드의 동작은 바꾸지 않았다(계약과 머리 설명만). 동반 부하 없음(상주 부하가 피해를 낸다)
 
 ## 1. 요약과 비유
@@ -50,7 +51,7 @@ summary: 민원 포털(civil-petition) DB 서버 db01 에서 운영자 sysop 이
 - 이번 실행에서 다른 점(공통 지시): 후보는 사용자와 정한 카드라 넓게 뽑기를 하지 않는다. 숫자는 상한 확인용이다.
 - 서비스: 설계 GT0 결정 3 (다)와 S 결정 4(T 와 S 한 몫, v4 시작 뒤 생성분만 세어 1:1:1:1)로 민원 6 → 7(F72-P, F80-P, F72-H, F81-R, F82-R, F83-R 다음). `scenario-stats.py` 는 정답지 domain 으로 civil-petition 을 4 → 5, civil-petition-sms 를 2 로 센다(결정 4 의 한 몫과 'v4 시작 뒤' 구간은 모른다). 사용자가 이 두 테스트베드 카드를 정했으므로 서비스 균형으로 막지 않는다.
 - 묶음(합계 124 → 125, 20% = 25): **P 14 → 15(12.0%)**, J 21(16.8%), D 17(13.6%), G 13, A 12 등. 주 묶음 P(운영 작업의 대상 착오), 보조 B(DB 프로세스가 멈춘 채 남음). 배정 근거는 장부 §6 기록(원본도 재구성도 명령 내용은 의도대로이고 적용 대상이 운영 DB 서비스였다, 설정값을 잘못 넣은 G 가 아니다). P 는 변경 계기 '예' 라 v4 세트의 변경 원인 몫을 올린다(카드 목적).
-- 정답 위치: **DB 인스턴스 3 → 4(3.2%)**. 노드, 디스크(13, 10.5%)가 아니다: 멈춘 것과 되살릴 것이 db01 의 PostgreSQL 서비스이고 서버(커널, 메모리, CPU, 망)는 평시 그대로다(카드 지시 "정답 위치는 노드가 아니라 DB 서비스 쪽"). 민원 후보 여섯 가운데 다섯(F72-P, F80-P, F72-H, F82-R, F83-R)이 노드, 디스크라 그 몰림을 덜어 준다. 결제 경로 14/125(11.2%, 이 후보는 무관).
+- 정답 위치: **DB 인스턴스 3 → 4(3.2%)**. 노드, 디스크(13, 10.5%)가 아니다: 멈춘 것과 되살릴 것이 db01 의 PostgreSQL 서비스이고 서버(커널, 망)는 바뀌지 않는다(메모리, CPU 는 오르지 않고 postgres 가 쓰던 만큼 내려간다, 12-09 새 평시에서는 CPU 가 눈에 띄게 내려간다, §9-6)(카드 지시 "정답 위치는 노드가 아니라 DB 서비스 쪽"). 민원 후보 여섯 가운데 다섯(F72-P, F80-P, F72-H, F82-R, F83-R)이 노드, 디스크라 그 몰림을 덜어 준다. 결제 경로 14/125(11.2%, 이 후보는 무관).
 - 단순 규칙 적중률(`--candidate F80-H`): §3-1.
 - ID: F80 사례군(서버 위 작업이 메모리를 다 써 DB 가 빠짐)의 **H**(같은 증상, 다른 원인, 카탈로그 §1). F80-P 와 겉 증상(PostgreSQL 이 멈춘 채 남음, 5432 즉시 거부, 포털 전면 5xx, DB 서버는 살아 있음)이 같고 원인이 운영자 명령이다. 원본도 다르다(F80-R GitHub 2026-09-20, F80-P Wikimedia 2017-07-28, F80-H GitLab.com 2024-09-03). 가르는 근거는 §8-1.
 - 왜 이 후보인가: 사용자와 정한 교체 카드(11-30). 목적은 ① 변경 원인 몫 올리기 ② 정답 위치를 노드 한쪽에서 서비스로 퍼뜨리기 ③ 겉 증상이 같은 F80-P, F83-R, F72-P 와 갈라 관제 AI 가 db01 의 운영자 줄, 유닛 종료 줄, 메모리와 보고를 읽어야만 맞히게 하기.
@@ -102,8 +103,8 @@ summary: 민원 포털(civil-petition) DB 서버 db01 에서 운영자 sysop 이
 |---|---|---|---|---|
 | 1 | 사용자가 실패하나 | CH `lucida.lucida_logs_local`(`event_source='log_monitor'`), web01 접근 로그 감시 `d510390b-d2d3-4da4-9f1b-64af8cd16bdd`(패턴 `" 5[0-9][0-9] `), Tomcat 접근 로그 `69ebf84f-81c2-42f0-b45d-a49f93804e1f`(was01), `63de5bcc-f7cf-478b-ba1e-d9f044a70730`(was02) | 11-27, 11-29 세 감시 모두 0줄(시험 날만 수천 줄). 11-25 restart 2.4초 동안 web01 503 15줄, Tomcat 503 7, 8줄 | 시험 실행에서 확인. 기대: /petition/api 요청마다 503, 500 줄(초당 5~30) 약 10분 |
 | 2 | 어디서 실패하나 | was01 앱 로그 `5aad9fbb-ec04-44b0-ba02-f81ced10af73`, was02 앱 로그 `e466fa3e-c26a-41a6-9c04-90e840b6df21`; CH `lucida.host_connections`(remote_port 5432) | 11-27, 11-29 ERROR 0줄, WARN 은 was02 2줄(밤 배치 느린 요청). 연결 표본: was01, was02 마다 java → 192.168.126.11 ESTABLISHED 가 1시간 120표본 모두, db01 쪽 postgres ← WAS 마다 5. 같은 앱의 'Connection refused' 줄 꼴은 11-25(T4) 와 11-27(S, F80-P 실행)에 감시로 실림을 확인 | 시험 실행에서 확인. 기대: 두 WAS 같은 때 'database access failed: ... FATAL: terminating connection due to administrator command'(멈춤 순간, 11-25 실측 꼴), 이어 'database access failed: java.net.ConnectException: Connection refused' 와 'Connection to 192.168.126.11:5432 refused' Exception 줄. WAS → 5432 연결이 표본에서 사라짐. 3초 느린 요청 WARN 은 거의 없음 |
-| 3 | DB 서버가 죽었나, DB 만 없나 | VM `sms.server.icmp_status`, `sms.server.rtt`(db01 `73343434-...`), `sms.cpu.utilization`(`60579e7c-ac4f-41a0-a479-3cf25654fa28`) 표본 수, `sms.memory.utilization`(`1acbd536-3e3c-4425-a9cb-a8fbd91c0141`); NMS `nms.interface.if_oper_status`(rt-core01 ens21 `79a3ac72-fde1-400a-89ca-bcbf414a4b92`) | ICMP 24시간 내내 1(RTT 4.07~16.8ms), CPU 표본 1시간 60개, CPU 0.28~16.7%(중앙 0.74), 메모리 사용률 24시간 1.79~2.37%(7일 최대 4.94%), ens21 if_oper_status 24시간 최소 1 | 시험 실행에서 확인. 기대: ICMP 1, 보고와 표본이 끊기지 않음, 재부팅 흔적 없음, CPU 와 메모리는 녹화 앞 구간(pre_window)보다 오르지 않음(postgres 가 빠진 만큼 내려갈 수 있음, 2026-12-09 녹화 관측) |
-| 4 | DB 프로세스는 | CH `lucida.process_snapshot`(host_name 192.168.126.11, name postgres); VM `sms.netstat.listen_count`, `sms.netstat.established_count`(db01 netstat `91b3f2aa-b537-47fc-ae62-3015fbf5f4c8`); PostgreSQL 로그 감시 `17a5d386-4f83-42c2-9e05-e7eecbafeb74`(패턴 ERROR, FATAL\|PANIC, WARNING) | postgres 16개(1시간 표본 60회, pid 16, 최대 RSS 1,995 MiB), listen_count 24시간 7 고정(밴드 7), established_count 16~20. PostgreSQL 로그 감시 30일 20줄 모두 11-25 시험 날(12:16:58 UTC 'terminating connection due to administrator command' 8줄, 12:56:02 restart 때 같은 줄 10과 'the database system is shutting down' 2) | 시험 실행에서 확인. 기대: postgres 가 표본에서 모두 사라짐(cleanup 까지), listen_count 가 7 에서 PostgreSQL 이 듣던 소켓 수만큼 줄고 established_count 가 풀 연결 10개만큼 줄어듦, PostgreSQL 로그 감시에 'terminating connection due to administrator command'(열린 연결 수만큼)가 약 60초 늦게 몰려 들어오고 'the database system is shutting down' 도 들어올 수 있음 |
+| 3 | DB 서버가 죽었나, DB 만 없나 | VM `sms.server.icmp_status`, `sms.server.rtt`(db01 `73343434-...`), `sms.cpu.utilization`(`60579e7c-ac4f-41a0-a479-3cf25654fa28`) 표본 수, `sms.memory.utilization`(`1acbd536-3e3c-4425-a9cb-a8fbd91c0141`); NMS `nms.interface.if_oper_status`(rt-core01 ens21 `79a3ac72-fde1-400a-89ca-bcbf414a4b92`) | ICMP 24시간 내내 1(RTT 4.07~16.8ms), CPU 표본 1시간 60개, CPU 0.28~16.7%(중앙 0.74), 메모리 사용률 24시간 1.79~2.37%(7일 최대 4.94%)(옛 평시. 12-09 새 평시: CPU 20.4~29.9%(중앙 27.7), 메모리 사용률 1.03~1.68%, §9-6), ens21 if_oper_status 24시간 최소 1 | 시험 실행에서 확인. 기대: ICMP 1, 보고와 표본이 끊기지 않음, 재부팅 흔적 없음, CPU 와 메모리는 녹화 앞 구간(pre_window)보다 오르지 않음(postgres 가 빠진 만큼 내려갈 수 있음, 2026-12-09 녹화 관측) |
+| 4 | DB 프로세스는 | CH `lucida.process_snapshot`(host_name 192.168.126.11, name postgres); VM `sms.netstat.listen_count`, `sms.netstat.established_count`(db01 netstat `91b3f2aa-b537-47fc-ae62-3015fbf5f4c8`); PostgreSQL 로그 감시 `17a5d386-4f83-42c2-9e05-e7eecbafeb74`(패턴 ERROR, FATAL\|PANIC, WARNING) | postgres 16개(1시간 표본 60회, pid 16, 최대 RSS 1,995 MiB)(옛 평시. 12-09 새 평시: 표본당 16~20개(평균 16.4), 1.7시간 pid 45개, 풀 다시 맺기와 병렬 작업자로 pid 가 바뀜, §9-6), listen_count 24시간 7 고정(밴드 7), established_count 16~20. PostgreSQL 로그 감시 30일 20줄 모두 11-25 시험 날(12:16:58 UTC 'terminating connection due to administrator command' 8줄, 12:56:02 restart 때 같은 줄 10과 'the database system is shutting down' 2) | 시험 실행에서 확인. 기대: postgres 가 표본에서 모두 사라짐(cleanup 까지), listen_count 가 7 에서 PostgreSQL 이 듣던 소켓 수만큼 줄고 established_count 가 풀 연결 10개만큼 줄어듦, PostgreSQL 로그 감시에 'terminating connection due to administrator command'(열린 연결 수만큼)가 약 60초 늦게 몰려 들어오고 'the database system is shutting down' 도 들어올 수 있음 |
 | 5 | 왜 멈췄나(계기) | db01 auth.log 감시 `0f14cf70-f160-46e8-be14-f050ee3b4de9`(warnPattern `sudo:.*COMMAND`); CH `lucida.syslog_local`(hostname db01, app_name sshd, sudo, systemd) | auth.log 감시 WARN 하루 약 190~210줄(대부분 CRON 세션 줄), 그 가운데 sudo COMMAND 4~20줄, 'systemctl status postgresql@16-main' 2~9줄, stop 0줄(8일 중 restart 1줄은 11-25 12:56 시험). syslog: 운영자 로그인(Accepted publickey for sysop) 하루 3~9번, sudo COMMAND 6~20줄, 커널 OOM 줄 0, 부팅 줄 0. systemd 'Stopping'/'Stopped' 는 운영자 세션이 닫힐 때의 user@ 줄만, postgresql 유닛 줄은 11-25 restart 때뿐 | 시험 실행에서 확인. 기대: 'sudo: sysop : TTY=pts/N ; PWD=/home/sysop ; USER=root ; COMMAND=/usr/bin/systemctl stop postgresql@16-main' 이 auth.log 감시(WARN)와 syslog 에, 같은 초 systemd 'Stopping postgresql@16-main.service', 'Deactivated successfully', 'Stopped ...', 'Consumed ...' 이 syslog 에. 앞에 운영자 ssh 로그인. OOM 줄과 'Failed with result' 없음 |
 | 6 | 어떻게 되살렸나 | 5 단계와 같은 표 | 위 | 시험 실행에서 확인. 기대: 약 10분 뒤 운영자 로그인과 'COMMAND=/usr/bin/systemctl start postgresql@16-main', 'Starting', 'Started postgresql@16-main.service', postgres 새 pid 16개(postmaster 포함), listen_count 7, WAS 오류 멈춤 |
 
@@ -150,12 +151,13 @@ WHERE ts > now() - INTERVAL 1 HOUR AND host_name='192.168.126.11' AND name='post
 
 | 관측 | F80-H(T db01, 운영자 stop) | F80-P(S dbsvr01, 커널 OOM 이 PostgreSQL 을 죽임) | F83-R(T db01, 메모리 바닥 먹통) | F72-P(T 라우터 규칙) |
 |---|---|---|---|---|
-| DB 서버 메모리 사용률 | 평시 그대로(약 2%) | 표본 하나 사이에 약 1.4% → 약 74%(11-27 실행) | 약 4분 경사로 약 70% 뒤 공백 | 평시 그대로 |
+| DB 서버 메모리 사용률 | 오르지 않음(postgres 몫만큼 내려갈 수 있음) | 표본 하나 사이에 약 1.4% → 약 74%(11-27 실행) | 약 4분 경사로 약 70% 뒤 공백 | 평시 그대로 |
+| DB 서버 CPU(12-09 새 평시 약 20~30%) | postgres 몫만큼 크게 내려감 | PostgreSQL 이 죽은 뒤 내려감 | 공백(보고 끊김) | 평시 꼴 |
 | 커널 OOM 줄, 유닛 실패 줄 | 없음 | 있음('Out of memory: Killed process (postgres)', 'Failed with result 'oom-kill'') | OOM 줄 기대 안 함 | 없음 |
 | 운영자 줄 | db01 의 sudo `systemctl stop postgresql@16-main`(WARN) 과 운영자 로그인 | 없음(작업은 root, 운영자 줄 아님) | 없음(작업 유닛 시작 줄) | 라우터의 sudo `nft -f` |
 | systemd 유닛 줄 | 'Stopping', 'Deactivated successfully', 'Stopped'(정상 종료) | 'A process of this unit has been killed by the OOM killer', 'Failed with result 'oom-kill'' | 부팅 뒤 'Started' | 없음 |
 | PostgreSQL 로그 FATAL | 'terminating connection due to administrator command', 'shutting down' | 'in recovery mode', 'not yet accepting connections', 'shutting down' | 'the database system is starting up'(남을 수 있음) | 없음 |
-| postgres 프로세스 | 사라져 cleanup 까지 없음 | 사라져 cleanup 까지 없음 | 공백 뒤 모든 pid 바뀜 | pid 그대로 |
+| postgres 프로세스 | 사라져 cleanup 까지 없음 | 사라져 cleanup 까지 없음 | 공백 뒤 모든 pid 바뀜(postmaster 포함) | postmaster pid 그대로(새 평시에는 백엔드와 병렬 작업자 pid 는 평시에도 바뀐다) |
 | DB 서버 보고, ICMP | 이어짐 | 이어짐 | 몇 분 끊김 | 이어짐 |
 | WAS 오류 | 즉시 'Connection refused'(멈춤 순간 'administrator command') | 즉시 'Connection refused' | 3초 시간 초과 | 즉시 'Connection refused'(라우터 재설정) |
 | 회복 | 운영자 `systemctl start` 줄 | 작업 멈춤과 PostgreSQL 시작 | 하이퍼바이저 리셋 | 운영자 `nft delete table` |
@@ -180,10 +182,10 @@ WHERE ts > now() - INTERVAL 1 HOUR AND host_name='192.168.126.11' AND name='post
 
 ### 9-1. 피해가 나는 이유: DB 프로세스가 멈춰 길이 막힌다
 
-- 평시(근거 `~/dev/testbed-ops/v4/agent-out/APT2-facts/`): 평균 약 28 rps(한가할 때 5, 바쁠 때 30), 피크 p95 약 8ms, db01 CPU 약 1%.
+- 평시(근거 `~/dev/testbed-ops/v4/agent-out/APT2-facts/`): 평균 약 28 rps(한가할 때 5, 바쁠 때 30), 피크 p95 약 8ms, db01 CPU 약 1%(옛 평시, 12-09 이전. 새 평시 합계 15~90 rps, db01 CPU 약 20~30% 로 다시 계산한 것은 §9-6).
 - 부하기의 모든 요청은 `/petition/api/...` 이고 모든 경로가 DB 를 쓴다. 피해는 "자원 경쟁으로 느려짐"(앞선 막힌 카드의 함정)이 아니라 **DB 프로세스가 멈춤**에서 난다: 공통 지시의 넷 가운데 "프로세스가 죽는다(멈춘다)" 와 "길이 막힌다" 다. PostgreSQL 이 내려가면 정적 첫 화면을 뺀 요청이 100% 실패한다. CPU 계산과 무관하다.
 - 지속: min_hold 10분(주입부터) + 성공 3틱(45초) 뒤 cleanup, 다시 켜면 약 2.4초 안에 연결을 받는다(11-25 실측). 사용자 피해 약 10.5~11분. 원본은 20분.
-- 피해 건수: 멈춘 동안 들어오는 요청 수 = rps × 약 650초. 저점 5 rps 약 3,200건, 평균 28 rps 약 18,000건, 피크 30 rps 약 19,500건. 그 가운데 로그인이 필요한 여정(신청 8%, 내 민원 25%, 담당자 처리 11%)은 재로그인이 실패한 뒤 요청 자체가 사라질 수 있어 실제 5xx 줄 수는 이보다 적을 수 있다(F72-P 시트 §9-4).
+- 피해 건수: 멈춘 동안 들어오는 요청 수 = rps × 약 650초. 저점 5 rps 약 3,200건, 평균 28 rps 약 18,000건, 피크 30 rps 약 19,500건(옛 평시. 새 평시는 저점 15 rps 약 9,800건, 피크 90 rps 약 58,500건, §9-6). 그 가운데 로그인이 필요한 여정(신청 8%, 내 민원 25%, 담당자 처리 11%)은 재로그인이 실패한 뒤 요청 자체가 사라질 수 있어 실제 5xx 줄 수는 이보다 적을 수 있다(F72-P 시트 §9-4).
 - 문턱: 설계 §6-3 피해 판정 "사용자 비정상 비율 5% 이상 2분 지속" 에 대해 약 100% 가 약 10분. 감시 패턴에 걸리는 피해 줄은 웹 접근 로그 5xx, Tomcat 접근 로그 5xx, 앱 ERROR 와 `Exception` 줄이다. 3초 이상 느린 요청 WARN 은 거의 생기지 않는다(빨리 실패한다).
 - 3초 설정과의 관계: 연결이 TCP 재설정으로 바로 거부되고 열린 연결은 서버가 끝내므로 앱 DB 기다림 상한 3초(PgJDBC connectTimeout, loginTimeout, 풀 maxWait)에 닿지 않는다. 3초 설정이 적용 전이어도(10초) 결과는 같다. 그래도 첫 실행 확인 항목에 "3초 설정 적용 여부"를 기록한다(공통 지시).
 - 한가한 시간: 피해는 부하와 상관없이 난다(저점 5 rps 에서도 조회 30초 창마다 27건 이상 모두 실패, §9-4 모의). 녹화 시각 제한은 피해가 아니라 밤 작업 회피 때문이다(§9-3).
@@ -221,7 +223,7 @@ WHERE ts > now() - INTERVAL 1 HOUR AND host_name='192.168.126.11' AND name='post
 
 F72-P 시트 §9-4 와 같다(같은 앱, 같은 부하 스크립트, 같은 즉시 실패 꼴). 같은 모의를 이 카드에서 다시 돌린 결과(`/home/sjbang/tmp/claude-1008/-home-sjbang-dev-lucida-next/ee261603-595a-4ca8-a253-3a4bd5d2bb18/scratchpad/f72p_lookup_sim.py`, 장애 0~15분, 30초 창 30개 x 20회, 2026-11-30): 조회 0건 창은 5, 10, 19, 30 rps 모두 0개, 창당 조회 최소 27, 70, 143, 230건, 장애 중 비정상 비율 최소 1.00, 평시 창별 최대 0.055, 0.044, 0.031, 0.023. 문턱 0.5 는 넉넉히 가르고 회복 문턱은 0.1 이다.
 
-- 119 부담: 실패 요청마다 감시 패턴에 걸리는 줄이 약 6줄(웹 접근 1, Tomcat 접근 1, 앱 ERROR 1, 스택의 Exception 줄 약 3)이라 약 10.5분에 약 1.9만~11.7만 줄(저점~피크). F72-P, F80-P 와 같은 양이다.
+- 119 부담: 실패 요청마다 감시 패턴에 걸리는 줄이 약 6줄(웹 접근 1, Tomcat 접근 1, 앱 ERROR 1, 스택의 Exception 줄 약 3)이라 약 10.5분에 약 1.9만~11.7만 줄(저점~피크, 옛 평시). 12-09 새 평시(15~90 rps)에서는 약 5.9만~35만 줄이다(§9-6). F72-P, F80-P 와 같은 양이다.
 
 ### 9-5. 첫 실행 확인 항목 (아직 실측 없음)
 
@@ -234,6 +236,27 @@ F72-P 시트 §9-4 와 같다(같은 앱, 같은 부하 스크립트, 같은 즉
 - 정지 구간에 `pg-table-stats`(:05, :35)가 걸렸는지와 그 실패 줄(syslog 감시 ERROR)이 남는지(§4 곁가지).
 - entry_status 0 틱이 있는지(기대 0).
 - cleanup 의 운영자 start 줄과 'Started' 줄, 회복 시간(다음 요청부터 정상, 재로그인 뒤 신청 200).
+
+### 9-6. 새 평시(2026-12-09, testbed-services 77bb1be)로 다시 계산 (재녹화 전)
+
+조회: 119, 12-09 14:40 ~ 16:20 KST(VictoriaMetrics query_range `avg_over_time(...[5m])` step 300, CH `process_snapshot`, `host_connections`). 원자료와 조회 스크립트 `/home/sjbang/tmp/claude-1008/s/481730496879/scratchpad/fix02/`(baseline-summary.md, vmstat.py, baseline-vm.txt, mem-extra.txt, pg-rss.txt, pg-count.txt, conn.txt, hours.txt). 녹화본 case-f80-h-v4-103a4cc3 은 옛 평시에서 녹화됐고 손대지 않는다.
+
+| 값 | 옛 평시(11-30) | 새 평시(12-09) | 이 시나리오에 주는 영향 |
+|---|---|---|---|
+| db01 CPU | 0.28~16.7%(중앙 0.74) | 20.4~29.9%(중앙 27.7, user 27.0, 1분 부하 약 1.1) | 멈춘 동안 CPU 가 postgres 몫만큼 눈에 띄게 내려간다(옛 평시에는 거의 안 보였다). 근거 칸은 이미 "오르지 않는다(내려갈 수 있다)" 꼴이라 그대로 맞다 |
+| postgres 프로세스와 pid | 16개, pid 16 | 표본당 16~20(평균 16.4), 1.7시간 pid 45개 | "pid 그대로" 는 평시 사실이 아니다. 근거 칸의 "(평시 16개)" 를 "늘 있던 postmaster 를 포함해 모두 사라진다"로 바꿨다 |
+| 5432 연결(WAS 주소별) | 5 | 약 5.1 | 같다. 멈춤 순간 'terminating connection due to administrator command' 는 열린 연결 수만큼(진행 중 구절 검색이 있으면 그 연결 포함) |
+| listen_count, established | 7, 16~20 | 7, 19~20 | 같다 |
+| 메모리 사용률 | 1.79~2.37% | 1.03~1.68%(db01 PostgreSQL 이 12-08 다시 떠 공유 버퍼가 아직 덜 참) | 영향 없음(근거는 "오르지 않는다") |
+| 상주 부하 | baseline 5~30 rps | baseline 5~30 + browse 10~60 = 15~90 rps | 아래 |
+
+- 피해: 연결 거부로 몇 ms 안에 실패하는 꼴은 그대로다. 멈춘 동안(약 650초) 실패 요청은 저점 약 9,800건, 피크 약 58,500건(옛 3,200~19,500). 즉시 실패라 웹 서버 작업자(기본 150)와 부하기 가상 사용자(시나리오당 150)에 닿지 않는다.
+- 판정 신호: 접수번호 조회 초당 = 0.30R + 0.45B, 저점 약 6.0, 피크 36.0(옛 1.5~9.0, hours.txt). 30초 창 조회 최소 약 180건(옛 27건)이라 성공 조건과 회복 조건이 더 안정하다. 즉시 실패라 장애 중 비율은 1.00 으로 정해져 모의는 다시 돌리지 않았다.
+- entry_status: 신청은 baseline 만 내고(5~30 rps 그대로), 실패는 몇 ms 라 §9-2 모의 그대로다. 멈춤 순간 진행 중이던 질의(구절 검색 약 0.1초 포함)는 fast 종료가 바로 끊는다.
+- 녹화 시각: 피해가 부하와 무관해 밤 작업 회피만 남는다(그대로).
+- 119 부담: 약 10.5분에 약 5.9만~35만 줄(옛 1.9만~11.7만). 재녹화 때 로그 감시 수집 지연과 119 ClickHouse 메모리를 본다.
+- 회복: 운영자 start 뒤 PostgreSQL 은 몇 초 안에 연결을 받는다. 공유 버퍼가 비어 첫 몇 분 구절 검색이 파일 캐시(남아 있음)에서 다시 채운다. 회복 조건은 조회 비정상 비율이라 영향이 작다.
+- 결론: 강도(action stop), preflight, 러너 문턱, 시각 조건은 바꾸지 않는다. 시트 평시 값, 근거 칸의 옛 평시 대조 문장(평균 초당 약 28건, postgres 16개, "CPU 평시 그대로"), design_notes 와 infra_anchor 를 고쳤다.
 
 ## 10. 설계 원칙 §5 점검표
 

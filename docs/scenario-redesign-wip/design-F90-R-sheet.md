@@ -2,7 +2,7 @@
 title: F90-R 설계 시트, SMS 전용 민원 포털에서 운영자가 다음 릴리스의 열 이름 변경을 WAR 보다 먼저 적용함
 status: Draft
 owner: project
-last_reviewed: 2026-12-08
+last_reviewed: 2026-12-09
 tags:
   - scenario
   - design
@@ -17,6 +17,17 @@ summary: SMS 전용 민원 포털(civil-petition-sms) DB 서버 dbsvr01 에서 �
 - 상태: 후보(ready + `stage: candidate`), 설계 강도 하나로 고정한 evaluation 모드, 녹화 대기 큐에 추가
 - 주입 수단: 기존 실행기 `vmdb.lock` 에 새 모드 `column-rename` 과 첫 계약(기존 모드 lock, drop-index, export, sequence-rewind, login-disable 과 그 파라미터는 그대로). 동반 부하 없음(상주 부하가 피해를 낸다)
 - 반복 6(이번 실행 목표: VM 테스트베드 두 도메인 20개, 이번 반복 도메인 `civil-petition-sms`)
+
+## 0. 새 평시 정정 (2026-12-09): 강도와 문턱 변경 없음, 서술과 시각 조건 글만 고침
+
+- 바뀐 평시(testbed-services 77bb1be, 정본 `vm-testbeds.md` "피해 계산"): 상주 부하에 로그인 없는 조회 시나리오 browse(저점 10 ~ 피크 60 rps: 접수번호 조회 45, 공개 검색 35, 구절 검색 15, 통계 5)가 더해졌다. 접수번호 조회가 시각마다 약 4배다(초당 0.30R + 0.45B, 저점 KST 4시 1.5 → 6.0, 피크 16시 9.0 → 36.0, scratchpad `fix02/hours.txt`).
+- 평시 재조회(2026-12-09 14:40 ~ 16:15 KST, 77bb1be 뒤, 5분 평균, scratchpad `fix02/baseline-summary.md`): dbsvr01 CPU 중앙 28.6%(user 27.5%), 1분 부하 약 1.2, postgres 표본당 약 16개(cpu_pct 평균 6.7, 최대 26.7), 5432 연결 WAS 주소별 표본당 약 5.2, ESTABLISHED 19 ~ 20, 로그 감시 5xx, Pool empty, 느린 요청 0. 밤 저점 DB CPU 는 미실측(설계 목표 4 ~ 8%).
+- 피해: 이 시나리오의 거절은 즉시(ms)라 풀, 연결, 웹 작업자를 붙잡지 않는다. 조회가 늘어난 만큼 실패도 는다(피크 초당 약 38건 = 조회 36 + 신청 2.4, 저점 약 6.4). entry_status 0 위험은 그대로 없다. 구절 검색과 공개 검색은 category 를 부르지 않아(§4, 두 문장뿐) 평시처럼 된다.
+- ALTER 의 잠금 대기: 새 평시에는 구절 검색(p95 약 125 ~ 155ms)이 피크에 초당 약 9건 돌아 ACCESS EXCLUSIVE 가 그 끝을 기다리는 시간이 ms 단위에서 약 0.1 ~ 0.2초로 늘 수 있다. 그동안 뒤의 petition 질의가 줄을 선다(부하기 10초에 한참 못 미침). 첫 실행 확인 6번 그대로.
+- preflight: 분당 조회 60(부하가 거의 끊긴 때만 막는 하한)은 새 평시 저점에도 약 360 이라 늘 통과한다. 그래서 옛 시트의 "preflight 가 한밤 대부분을 거절한다" 는 더는 맞지 않고, KST 02 ~ 05시 피하기(야간 보관 배치의 긴 트랜잭션, 백업)는 녹화 대기 큐 note 의 시각 조건과 30초 넘게 열린 트랜잭션 검사가 지킨다. 문턱을 올리지 않은 까닭: 이 하한의 뜻은 "피해의 양이 측정될 만큼 조회가 있다" 이고 새 평시에는 하루 내내 그렇다. 시각을 문턱으로 막으려면 01 ~ 07시 전체를 막게 되어 원래 뜻과 다르다.
+- 성공(조회 비정상 비율 ≥ 0.5, 3틱)과 회복(< 0.1) 문턱은 그대로다. 평시 창별 값은 없는 번호 1% 인데 30초 창 조회가 저점에도 약 170 ~ 180건이라 창별 최대가 약 0.04 ~ 0.05(이항 계산, ≥ 0.1 확률 약 1e-12)로 옛 평시(최대 약 0.087)보다 문턱에서 멀다.
+- 119 부담: 실패 하나가 감시 줄 약 6 ~ 7개(웹 접근, Tomcat 접근, 앱 ERROR 와 예외 줄, PostgreSQL ERROR)라 피크에 10분 약 15만 줄, 저점 약 2.5만 줄이다(옛 평시 피크의 약 4배). 첫 실행에서 119 수집 지연이나 누락이 없는지 본다.
+- 정답지 근거 칸은 이미 방향과 문턱 문장('DB CPU 와 부하 평균이 포화되지 않는다' 등)이라 고치지 않았다. 고친 것: design_notes(피해 꼴 수치, 정정 기록), injection_summary(_ko) 의 "한밤 한가한 시간이면 거절" 문장, controllers 의 조회 관측과 성공, 회복 주석 수치, 녹화 대기 큐 note 의 시각 조건 글.
 
 ## 1. 요약과 비유
 
@@ -89,8 +100,8 @@ SMS 전용 민원 포털은 웹(websvr01), WAS 두 대(wassvr01, wassvr02), DB(d
 
 ## 4. 인과 사슬 (코드와 인프라 위치)
 
-1. 계약: `scripts/scenarios/profiles/vmdb_lock_executor.py:79-88`(CONTRACTS F90-R, mode column-rename, 표 petition, 열 category, 새 이름 petition_type, 확인 색인 petition_receipt_no_key, min_reads_per_min 60). 파라미터 검사 `check_column_rename`(같은 파일 202행부터): 표와 열은 허가 목록(`vmdb_executor_common.py` RENAME_COLUMNS, petition 의 category 하나), 새 이름은 소문자 식별자이고 시나리오, test 같은 낱말 금지(원칙 8).
-2. 노드 본체: `scripts/scenarios/profiles/vmdb_executor_common.py` COLUMN_BODY(check: 열 상태 `1|0`, 운영자 홈, 30초 넘게 열린 트랜잭션 0, 15초 idx_scan 으로 분당 조회; state: 카탈로그 pg_attribute 로 `1|0` 이면 default, `0|1` 이면 ours, 못 읽으면 ours; undo_body: 새 이름이 서 있을 때만 되돌림; op_apply_script `:569-571`: 운영자가 치는 ALTER TABLE RENAME COLUMN 한 줄; op_remove_script: 새 이름이 서 있을 때만 되돌림).
+1. 계약: `scripts/scenarios/profiles/vmdb_lock_executor.py:83-92`(CONTRACTS F90-R, mode column-rename, 표 petition, 열 category, 새 이름 petition_type, 확인 색인 petition_receipt_no_key, min_reads_per_min 60). 파라미터 검사 `check_column_rename`(같은 파일 202행부터): 표와 열은 허가 목록(`vmdb_executor_common.py` RENAME_COLUMNS, petition 의 category 하나), 새 이름은 소문자 식별자이고 시나리오, test 같은 낱말 금지(원칙 8).
+2. 노드 본체: `scripts/scenarios/profiles/vmdb_executor_common.py` COLUMN_BODY(check: 열 상태 `1|0`, 운영자 홈, 30초 넘게 열린 트랜잭션 0, 15초 idx_scan 으로 분당 조회; state: 카탈로그 pg_attribute 로 `1|0` 이면 default, `0|1` 이면 ours, 못 읽으면 ours; undo_body: 새 이름이 서 있을 때만 되돌림; op_apply_script `:576-578`: 운영자가 치는 ALTER TABLE RENAME COLUMN 한 줄; op_remove_script: 새 이름이 서 있을 때만 되돌림).
 3. 열: `civil-petition/db/schema.sql:30`(petition.category varchar(20) NOT NULL). 이 열을 쓰는 색인, 뷰가 없다. 보관 표 petition_archive 는 `(LIKE petition, ...)` 로 만든 따로인 표이고 보관 배치의 `SELECT pt.*` 는 자리 순서라 이름 바꾸기와 무관하다(야간에만 돈다).
 4. 문장: `PetitionRepository.java:48-52`(findByReceipt, `SELECT ... p.category ...`), `:29-36`(create, `INSERT INTO petition (..., category, ...)`). 나머지 문장(listMine, searchPublic, inbox, process, departmentStats, findUser, ping)은 category 를 부르지 않는다(같은 파일 전부 읽음).
 5. 앱 응답: `ApiExceptionHandler.java:23-26`(DataAccessException → ERROR 'database access failed: <가장 깊은 원인>' 와 503 'database unavailable'). 없는 열 오류(BadSqlGrammarException)도 DataAccessException 이다. 조회는 행이 없는 번호(1%)도 SELECT 가 먼저 거절되어 404 가 아니라 503 이다.
@@ -125,7 +136,7 @@ SMS 전용 민원 포털은 웹(websvr01), WAS 두 대(wassvr01, wassvr02), DB(d
 | 3. 왜 실패하나 | 두 WAS 앱 ERROR 줄 본문 | 없음 | 원인 문구가 'column p.category does not exist' 또는 'column "category" of relation "petition" does not exist': 연결 문제가 아니라 DB 가 문장을 없는 열로 거절 |
 | 4. DB 쪽에서 무엇이 보이나 | dbsvr01 PostgreSQL 로그 감시 `0fb375aa-...`(ERROR) | 8일 0줄 | 같은 분부터 petition_app@petition ERROR 없는 열 줄이 조회와 신청 속도(초당 몇 건)로 |
 | 5. 누가 무엇을 바꿨나 | dbsvr01 auth.log 감시 `fb2b26aa-...`(WARN, 'COMMAND=') | sudo COMMAND 줄 KST 날짜별 12-01~12-08: 16, 12, 10, 14, 10, 10, 16, 22. psql 줄은 30일에 12-08 의 5 뿐(둘은 -c 로 읽기 전용 조회 문장이 보이고 셋은 문장이 표준 입력이라 119 에 내용 없음), 보이는 문장에 ALTER, RENAME 0. 날마다 흔들리므로 정답지는 녹화 앞 구간 대비로 적었다 | 운영자 sysop(TTY 있음, USER=postgres)의 psql -c "ALTER TABLE petition RENAME COLUMN category TO petition_type" 한 줄이 첫 ERROR 직전 |
-| 6. DB 가 멀쩡한가 | `process_snapshot`(dbsvr01, name postgres), `host_connections`(dbsvr01, local_port 5432, remote_addr), VM `sms.cpu.utilization`(대상 `1b3e4ab0-...`), `/pgdata` 사용률 | 5432 연결 192.168.131.21 과 .22 에서 표본마다 5(1시간 120 표본), CPU 24시간 중앙 약 0.95%, 최대 약 29%(야간 배치) | 녹화 앞 구간 대역 안: pid 같음, 연결 수 같음, CPU 평시 대역, /pgdata 평시. FATAL 없음 |
+| 6. DB 가 멀쩡한가 | `process_snapshot`(dbsvr01, name postgres), `host_connections`(dbsvr01, local_port 5432, remote_addr), VM `sms.cpu.utilization`(대상 `1b3e4ab0-...`), `/pgdata` 사용률 | 5432 연결 192.168.131.21 과 .22 에서 표본마다 5(1시간 120 표본), CPU 24시간 중앙 약 0.95%, 최대 약 29%(야간 배치)(옛 평시). 새 평시(12-09 14:40~16:15 KST) CPU 중앙 약 29%, postgres 표본당 약 16개, 5432 연결 WAS 별 약 5(§0) | 녹화 앞 구간 대역 안: pid 같음, 연결 수 같음, CPU 평시 대역, /pgdata 평시. FATAL 없음 |
 | 7. 다른 원인 배제 | 두 WAS 와 websvr01 auth.log 감시, 접근 로그의 다른 경로, `sms.server.icmp_status` | 평시 | WAS, 웹 쪽 운영자 줄은 미끼(설정 재적용, WAR 재배포)일 수 있으나 오류 문구가 DB 의 없는 열이고 두 WAS 가 같은 때 실패한다. 목록, 검색, 처리, 통계 경로는 5xx 가 이어지지 않는다 |
 
 조회 예(평시 dbsvr01 쪽 5432 연결, 2026-12-09 04:28 KST):
@@ -168,7 +179,7 @@ FROM lucida.host_connections WHERE timestamp > now() - INTERVAL 1 HOUR
 
 - 조회 SELECT 와 신청 INSERT 는 category 를 이름으로 부른다. 이름이 바뀐 뒤 PostgreSQL 은 문장을 해석하는 단계에서 거절한다(PgJDBC 의 서버 쪽 준비된 문장도 DDL 뒤 다시 계획되며 같은 오류). 거절은 즉시이고 풀 연결을 붙잡지 않는다.
 - 조회는 행이 없는 번호도 같은 SELECT 라 모두 실패한다. 그래서 조회 비정상 비율은 1.0 이 된다(평시는 없는 번호 1% 의 404).
-- "별도 작업이 CPU 를 쓴다" 꼴이 아니라 "문장이 즉시 거절된다" 꼴이라 테스트베드가 한가해도 피해가 난다. 다만 한밤에는 피해의 양이 작아 preflight 가 분당 조회 60 미만이면 거절한다(요청 가운데 조회 몫 23~30% 로 상주 부하 약 3.3~4.3 rps 미만).
+- "별도 작업이 CPU 를 쓴다" 꼴이 아니라 "문장이 즉시 거절된다" 꼴이라 테스트베드가 한가해도 피해가 난다. 다만 한밤에는 피해의 양이 작아 preflight 가 분당 조회 60 미만이면 거절한다(요청 가운데 조회 몫 23~30% 로 상주 부하 약 3.3~4.3 rps 미만, 옛 평시. 2026-12-09 새 평시에는 저점에도 조회가 분당 약 360 이라 이 하한은 부하가 끊겼을 때만 막는다, §0).
 - 피해 몫: 여정의 38%(조회 30, 신청 8). 503 은 로그인 상태를 바꾸지 않고(부하기는 401 에만 로그인을 다시 한다) 조회는 로그인이 필요 없어 가상 사용자가 조회와 신청을 계속 보낸다.
 - 나머지 경로는 평시라 DB 와 풀의 부담이 오히려 줄어든다(실패한 문장은 ms).
 
@@ -183,7 +194,7 @@ FROM lucida.host_connections WHERE timestamp > now() - INTERVAL 1 HOUR
 - 성공: `lookup_nonok_rate`(loadgen.read_step_status_rate, 읽기 단계 lookup) ≥ 0.5, 3틱. 설계 예상 1.0.
 - 배제: achieved_rps < 2.0(2틱), 중단: entry_status = 0(2틱), 회복: target_health 200, entry_status 200, submit_nonok_rate < 0.1, lookup_nonok_rate < 0.1(2틱).
 - 모의(scratchpad `f90r/sim.py`, 결과 `sim.out`, 30초 창 조회 수 포아송(rps x 몫 x 30), 장애 중 실패 확률 1.0, 평시 0.01). 가정: rps 는 HTTP 요청 수이고 여정 하나가 요청 여럿(로그인, 함 조회 뒤 처리 등)을 내므로 요청 가운데 조회 몫은 여정 몫 30% 보다 작은 약 23~26% 다(평가 실측). 모의는 보수 쪽 23% 와 여정 몫 30% 둘로 돌렸다. 23% 일 때: 저점 5rps 에서 창당 평균 약 34.5건, 장애 중 빈 창과 문턱 아래 창 0(2만 창), 평시 창이 성공 문턱 0.5 를 넘는 확률 0, 평시 창이 회복 문턱 0.1 을 넘는 확률 0.0014(30% 일 때 45건, 0.0001). 그 위 rps 는 두 몫 모두 0. 모의는 평시의 튐(1분짜리 몰림 등)을 빼고 고정 흐름만 넣었으므로 실제 문턱 밖 창의 확률은 모의보다 클 수 있다. 다만 성공 판정은 실패 확률 1.0 이라 튐의 영향을 받지 않고, 회복 판정은 2틱 연속이라 0.0014 의 창 하나는 회복을 15초 늦출 뿐이다.
-- 녹화 시각: KST 02~05시(야간 보관 배치, 백업, 조회 적음)를 피한다. preflight 의 분당 조회 60 과 긴 트랜잭션 검사가 그 시간 대부분을 거절한다.
+- 녹화 시각: KST 02~05시(야간 보관 배치, 백업)를 피한다. 새 평시(2026-12-09)에는 preflight 의 분당 조회 60 이 그 시간을 거절하지 않으므로 녹화 대기 큐 note 의 시각 조건이 지키고, 긴 트랜잭션 검사가 배치의 긴 트랜잭션과 겹치는 것만 막는다(§0).
 
 ### 9-4. 첫 실행 확인 항목 (아직 실측 없음)
 
@@ -199,7 +210,7 @@ FROM lucida.host_connections WHERE timestamp > now() - INTERVAL 1 HOUR
 
 - [x] 원본 실제 사례(Onfido 2024-10-18, 공식 상태 페이지 사후 보고)와 요소별 대응표, 기전 동일(스키마 변경이 그것을 기대하는 코드보다 먼저 적용되어 옛 코드가 없는 열에 접근), 증상 성격 차이(인스턴스 일부 → 경로 일부)는 §2 (§2)
 - [x] 장부 갱신(§4-1 행, §6 기록), 묶음 L 9→10(7%), 정답 위치 DB 테이블(민원) 1→2, 결제 경로 14(10%) 무관, 서비스 민원 15, 고른 이유, 20% 상한 아래, 단순 규칙 판정 통과 (§3)
-- [x] 근본 원인 위치: `civil-petition/db/schema.sql:30`(열), `PetitionRepository.java:48-52`, `:29-36`(그 열을 부르는 문장), 계약 `vmdb_lock_executor.py:79-88` (§4)
+- [x] 근본 원인 위치: `civil-petition/db/schema.sql:30`(열), `PetitionRepository.java:48-52`, `:29-36`(그 열을 부르는 문장), 계약 `vmdb_lock_executor.py:83-92` (§4)
 - [x] 근본 원인의 흔적이 119 에서 조회됨: auth.log 감시의 운영자 sudo 줄 평시 꼴(KST 날짜별 10~22줄, 보이는 문장에 ALTER, RENAME 0, 정답지는 녹화 앞 구간 대비), PostgreSQL 로그 감시(평시 0줄, ERROR 패턴), 앱 로그 감시(ERROR 평시 0) (§7)
 - [x] 핵심 증거가 표본 데이터(트레이스, APM)에만 있지 않다: 이 도메인은 트레이스, APM 이 없고 증거는 로그 감시 전수 (§7)
 - [x] 계기 흔적: auth.log 감시의 운영자 ALTER TABLE 줄(표, 옛 이름, 새 이름). 인공 지연 없음 (§7)

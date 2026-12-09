@@ -114,7 +114,7 @@
             "parameters": {
               "domain": "civil-petition-sms"
             },
-            "_note": "상주 부하의 접수번호 조회(단계 lookup, 여정 30%, websvr01 → wassvr01, wassvr02 → dbsvr01 기본 키 조회) 비정상 비율. 쿠키 단지 없이 부르는 공개 경로라 균형기가 요청마다 두 WAS 에 나눈다. 평시 약 0.01(없는 번호 1% 가 404). 한 대만 낡은 설정인 2분 사이에는 약 0.5, 두 대 뒤에는 1.0(낡은 설정 WAS 가 503 'database unavailable')",
+            "_note": "상주 부하의 접수번호 조회(단계 lookup, baseline 여정 30% 와 로그인 없는 browse 여정 45%, websvr01 → wassvr01, wassvr02 → dbsvr01 기본 키 조회) 비정상 비율. 쿠키 단지 없이 부르는 공개 경로라 균형기가 요청마다 두 WAS 에 나눈다(browse 도 같다). 평시 약 0.01(없는 번호 1% 가 404). 한 대만 낡은 설정인 2분 사이에는 약 0.5, 두 대 뒤에는 1.0(낡은 설정 WAS 가 503 'database unavailable')",
             "freshness": "30s"
           },
           {
@@ -147,7 +147,7 @@
               "observation": "achieved_rps",
               "op": "lt",
               "value": 2.0,
-              "_note": "상주 부하 저점(KST 4시) 목표 5rps 의 40%. 부하가 실제로 끊겼을 때만 발화한다(빠른 503 은 도착률을 바꾸지 않는다)"
+              "_note": "상주 부하 저점(KST 4시) baseline 목표 5rps 의 40%(browse 를 더한 합계 저점 15rps 의 약 13%, 2026-12-09 새 평시). 부하가 실제로 끊겼을 때만 발화한다(빠른 503 은 도착률을 바꾸지 않는다)"
             }
           ],
           "consecutive_ticks": 2

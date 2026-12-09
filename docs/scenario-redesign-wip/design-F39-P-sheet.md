@@ -2,7 +2,7 @@
 title: F39-P 설계 시트, 민원 포털 웹 서버에서 운영자가 Apache 프록시 대상을 서버 없는 주소로 바꿈
 status: Draft
 owner: project
-last_reviewed: 2026-12-08
+last_reviewed: 2026-12-09
 tags:
   - scenario
   - design
@@ -119,12 +119,12 @@ summary: 민원 포털(civil-petition) 웹 서버 web01 에서 운영자 sysop �
 
 | 단계 | 읽는 곳(표, 칸, 대상) | 평시 | 장애 때(설계 예상, 첫 실행에서 확인) |
 |---|---|---|---|
-| 1. 사용자 피해 | `lucida_logs_local`, `event_source=log_monitor`, web01 접근 로그 감시 `d510390b-...`(ERROR = 5xx 줄) | 7일 5xx 는 12-08 12:35 ~ 13:49 KST WAS 재시작 작업 때 47줄과 F80-H 실행(12-08 20:47 ~ 20:58 KST) 14,661줄뿐 | /petition/ 요청의 503 이 cleanup 까지 이어짐(초당 약 5~30) |
+| 1. 사용자 피해 | `lucida_logs_local`, `event_source=log_monitor`, web01 접근 로그 감시 `d510390b-...`(ERROR = 5xx 줄) | 7일 5xx 는 12-08 12:35 ~ 13:49 KST WAS 재시작 작업 때 47줄과 F80-H 실행(12-08 20:47 ~ 20:58 KST) 14,661줄뿐 | /petition/ 요청의 503 이 cleanup 까지 이어짐(새 평시 초당 약 15~90, 옛 평시 5~30) |
 | 2. 어디서 실패하나 | 같은 표, web01 Apache 오류 로그 감시 `66b554a1-...`, was01, was02 Tomcat 접근 로그 감시(`69ebf84f-...`, `63de5bcc-...`), 앱 로그 감시(`5aad9fbb-...`, `e466fa3e-...`) | web01 오류 로그 7일 62줄 모두 위 WAS 재시작 작업 때(AH01102, AH00898, AH00957, 대상은 192.168.125.11, .12 뿐) | web01 오류 로그에만 :error] 줄이 쌓이고 WAS 로그에는 새 오류가 없다: 실패가 web01 에서 난다 |
 | 3. 무엇이 실패하나 | web01 오류 줄 본문 | 없음 | '(경로 없음이나 시간 초과) AH00957: http: attempt to connect to 192.168.125.10:8080 ... failed', 'AH00959: ... disabling worker for (192.168.125.10:8080) for 30s', 그 뒤 요청마다 'AH00940: http: disabled connection for (192.168.125.10:8080)'. 192.168.125.10 은 관제 대상 서버 어디에도 없는 주소(was01 .11, was02 .12) |
 | 4. 누가 무엇을 바꿨나 | web01 auth.log 감시 `84be1294-...`(WARN, 'COMMAND='), `syslog_local` hostname web01 | sudo COMMAND 줄은 날마다 'systemctl status apache2 --no-pager' 와 'tail -n 20 /var/log/apache2/error.log' 몇 쌍(3일 조회, 설정 파일 cp, awk, restart 줄 없음) | 운영자 sysop 의 ssh 로그인, cp -p petition.conf .bak, 옛 줄(balancer://wascluster)과 새 줄(http://192.168.125.10:8080/petition/)을 값으로 가진 awk, cp, systemctl restart apache2 |
 | 5. 재시작 확인 | `syslog_local`(web01, app systemd), `process_snapshot`(web01 `c5f7161d-...`, name apache2, user root) | 날마다 09:00 KST 무렵 logrotate 의 'Reloading apache2.service', 'Reloaded' 뿐. apache2 주 프로세스 7일 pid 1개 | 운영자 restart 줄 시각에 apache2 멈춤과 시작 줄, 주 프로세스 새 pid |
-| 6. 아래 계층 무사 | `host_connections`(web01, remote_port 8080), `process_snapshot`(was01 `bda0dfa8-...`, was02 `ebdf15e2-...`, name java), VM `sms.cpu.utilization`(두 WAS), `sms.server.icmp_status` | web01 → 192.168.125.11:8080, 192.168.125.12:8080 ESTABLISHED 1시간 표본 120 모두. java pid 1개씩, CPU 사용률 1시간 평균 약 1.7%, ICMP 24시간 최솟값 1(네 서버) | web01 → 두 WAS 8080 연결이 표본에서 사라짐. java pid 그대로, CPU 가 녹화 앞 구간보다 낮아짐. ICMP 1 |
+| 6. 아래 계층 무사 | `host_connections`(web01, remote_port 8080), `process_snapshot`(was01 `bda0dfa8-...`, was02 `ebdf15e2-...`, name java), VM `sms.cpu.utilization`(두 WAS), `sms.server.icmp_status` | web01 → 192.168.125.11:8080, 192.168.125.12:8080 ESTABLISHED 1시간 표본 120 모두. java pid 1개씩, CPU 사용률 1시간 평균 약 1.7%(12-08), 새 평시(12-09 14:40~16:15 KST, 77bb1be 뒤 5분 평균) 약 4.2%(3.4~4.7), ICMP 24시간 최솟값 1(네 서버) | web01 → 두 WAS 8080 연결이 표본에서 사라짐. java pid 그대로, CPU 가 녹화 앞 구간보다 낮아짐. ICMP 1 |
 | 7. 다른 원인 배제 | db01 PostgreSQL 로그 감시 `17a5d386-...`, rt-core01 syslog(nft, tc 줄), NMS 포트 상태, trap | 평시 꼴 | 그대로(DB, 라우터, 링크 아님) |
 
 조회 예(평시 web01 → WAS 연결):
@@ -165,7 +165,7 @@ FROM lucida.host_connections WHERE timestamp > now() - INTERVAL 1 HOUR
 
 ### 9-1. 피해가 나는 이유: 앞단이 길을 잃는다
 
-- 평시 부하 약 26~28 rps(저점 5, 피크 30), 정적 첫 화면을 뺀 모든 요청이 `/petition/` 이다.
+- 평시 부하(2026-12-09 부터, 77bb1be): baseline 저점 5 ~ 피크 30 rps 에 로그인 없는 조회 흐름 browse 저점 10 ~ 피크 60 rps 가 더해져 합계 저점 15 ~ 피크 90 rps(옛 평시 약 26~28 rps). 정적 첫 화면을 뺀 모든 요청이 `/petition/` 이다(browse 도 /petition/api 만 부른다).
 - 바뀐 ProxyPass 는 균형기를 거치지 않고 대상 하나로 보낸다. 균형기의 "연결 실패 구성원만 빼고 다른 구성원으로 넘김" 이 없다(구성원 하나만 틀어졌다면 흡수됐을 피해, F87-R 시트 후보 2 의 벽이 여기서는 없다).
 - 192.168.125.10 은 WAS 망(192.168.125.0/24)에서 아무도 쓰지 않는다(인벤토리 `t.json` 의 주소에 없음, 실행기 시험이 확인). 라우터 ACL 이 웹망 → WAS 망 TCP 8080 을 망 단위로 허용해 SYN 은 넘어가지만 이웃 찾기(ARP)에 답이 없다. 연결은 경로 없음(라우터의 ICMP, 비율 제한이 걸리면 일부만)이나 `connectiontimeout=3` 으로 3초 안에 실패한다.
 - Apache(mod_proxy)는 실패한 단일 대상을 `retry=30` 동안 오류 상태로 둔다. 그 사이 요청은 연결을 시도하지 않고 바로 503(AH00940)이다. 30초가 지나면 다음 요청들이 다시 시도해 3초 안에 실패하고 다시 30초 꺼진다.
@@ -174,7 +174,8 @@ FROM lucida.host_connections WHERE timestamp > now() - INTERVAL 1 HOUR
 ### 9-2. 러너 필수 중단 조건(entry_status 0)에 걸리지 않는 이유
 
 - entry_status 는 부하기의 마지막 민원 신청 상태다. 0(응답 없음, 10초 시간 초과)이 되려면 요청이 10초 넘게 붙잡혀야 한다. 새 줄의 `connectiontimeout=3` 이라 가장 오래 기다리는 요청도 3초 안에 503 이다(모의 `sim_wait.py`: 최대 기다림 3.0초, 3초 기다리는 요청 몫 약 10%, 나머지는 즉시).
-- 시도 창의 동시 요청은 피크 30 rps × 3초 = 90 으로 Apache event MPM 의 기본 작업자 상한 150 아래라 다른 요청을 막지 않는다.
+- 옛 평시: 시도 창의 동시 요청은 피크 30 rps × 3초 = 90 으로 Apache event MPM 의 기본 작업자 상한 150 아래였다.
+- 새 평시(2026-12-09): 합계가 약 50 rps 를 넘는 시각(KST 약 10~22시)에는 다시 시도하는 3초 동안 들어온 요청이 모두 3초를 쥐어 작업자 150 이 잠깐 찬다(피크 90 × 3 = 270). 그래도 기다림은 늘지 않는다: 찬 동안 줄에 선 요청은 앞선 시도가 3초에 실패해 대상이 다시 꺼진 뒤에 작업자를 얻으므로 바로 503 이다. 모의(`/home/sjbang/tmp/claude-1008/s/481730496879/scratchpad/fix02/sim-F39-P/sim.py`, 결과 `sim.out`: k6 두 흐름, 가상 사용자 시나리오마다 150, 작업자 150 FIFO, 시각마다 600초 30회): 최대 기다림 3.0초(저점 4시, 10시, 13시, 16시 모두), 3초 넘게 기다린 요청 0, 신청 0(10초 시간 초과) 0건. 줄에 선 요청 수 최대 10시 10, 13시 88, 16시 114. 작업자가 차면 Apache 가 재시작 뒤 한 번 MaxRequestWorkers 도달 줄(AH00484, `[mpm_event:error]`)을 오류 로그에 남길 수 있다(웹 오류 로그 감시 `:error]` 패턴에 걸린다). 대상 주소가 없는 줄이라 정답지의 Apache 한도 배제 문장은 '연결 실패와 대상 끔 줄이 같은 대상 주소를 담는다, 작업자 한도 줄이 섞일 수 있다' 로 썼다.
 - apache2 재시작(1초 남짓) 동안의 요청은 연결 거부로 바로 끝난다. 그 1초의 신청이 0 을 남겨도 다음 신청(초당 약 0.4~2.4)이 503 으로 덮어 2틱(30초) 내내 0 일 수 없다. 운영자 미끼의 같은 restart 와 같은 꼴이다.
 
 ### 9-3. 판정과 강도
@@ -182,7 +183,7 @@ FROM lucida.host_connections WHERE timestamp > now() - INTERVAL 1 HOUR
 - 강도: 계약 하나(ProxyPass 옛 줄 → 192.168.125.10:8080 줄), 10분 유지(min_hold 10m, settle 60s, timeout 15m, max_injection_duration 20m). 강도 찾기 사다리 없음.
 - 성공: `lookup_nonok_rate`(loadgen.read_step_status_rate, 접수번호 조회 단계, 쿠키 없는 공개 경로) ≥ 0.5, 3틱. 설계 예상 1.0(모든 조회가 503).
 - 배제: achieved_rps < 2.0(2틱), 중단: entry_status = 0(2틱), 회복: target_health 200, entry_status 200, lookup_nonok_rate < 0.1(2틱). F80-H 와 같은 관측과 문턱.
-- 모의(scratchpad `f39p/sim_wait.py`, 결과 `sim_wait.out`, 보수적으로 연결 시도가 늘 3초를 다 채운다고 둠): 저점 5 rps 에서도 30초 창의 조회가 최소 20건이고 모두 실패해 비율 1.0, 최대 기다림 3.0초. 평시 창 최댓값 약 0.055(F80-H 모의, 없는 번호 1%)라 문턱 0.5 와 겹치지 않는다. 모의는 평시의 1분짜리 몰림을 넣지 않았다(장애 중 비율이 1.0 이라 영향이 없다).
+- 모의(scratchpad `f39p/sim_wait.py`, 결과 `sim_wait.out`, 보수적으로 연결 시도가 늘 3초를 다 채운다고 둠): 옛 평시 저점 5 rps 에서도 30초 창의 조회가 최소 20건이고 모두 실패해 비율 1.0, 최대 기다림 3.0초. 새 평시는 접수번호 조회가 초당 0.30 x baseline + 0.45 x browse 라 저점(KST 4시)에도 초당 약 6, 30초 창 약 180건이고 피크 약 36/초다(옛 평시의 약 4배). 비율은 그대로 1.0 이다. 평시 창 최댓값 약 0.055(F80-H 모의, 없는 번호 1%)라 문턱 0.5 와 겹치지 않는다. 모의는 평시의 1분짜리 몰림을 넣지 않았다(장애 중 비율이 1.0 이라 영향이 없다).
 - 신청 단계는 성공 조건에 쓰지 않는다(장애 중 재로그인이 실패하면 신청 수가 흔들린다, F72-P, F80-H 와 같은 이유).
 - 녹화 시각: KST 02~05시(야간 보관 배치, 백업)를 피한다. 피해가 비율이라 그 밖의 시간대는 어디든 선다.
 
@@ -193,6 +194,7 @@ FROM lucida.host_connections WHERE timestamp > now() - INTERVAL 1 HOUR
 3. 연결 실패가 3초 안에 끝나 entry_status 0 이 없는가.
 4. 연결 표본에서 web01 → was01, was02 8080 연결이 사라지는가, web01 쪽에 192.168.125.10 연결이 잡히는가(맺어지지 않으므로 잡히지 않는 것이 기대).
 5. auth.log 와 syslog 의 awk 줄에 새 ProxyPass 값이 보이는가(줄 앞 탭이 #011 로 바뀌어 보일 수 있다).
+6. (새 평시) 바쁜 시간에 다시 시도하는 3초 동안 웹 서버 작업자가 차는지: web01 오류 로그 감시의 AH00484(MaxRequestWorkers 도달) 줄, 그때의 요청 기다림이 3초 안인지, web01 CPU.
 
 ## 10. 설계 원칙 §5 점검표
 

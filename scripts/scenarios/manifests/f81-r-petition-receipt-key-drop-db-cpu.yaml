@@ -10,7 +10,7 @@
   },
   "injection": {
     "location": "civil-petition-sms dbsvr01",
-    "matrix_location_transport": "V/ssh vmdb.lock(civil-petition-sms dbsvr01, 실행기 opsjob 이 상시 관리 연결로 preflight 부하 검사(조회 빈도 x 한 번 읽기 시간 ≥ 코어 x 120%)와 가드를 먼저 건 뒤 운영자 sysop 이 운영자 단말에서 새 ssh 로그인으로 sudo -u postgres psql, 새 모드 drop-index)",
+    "matrix_location_transport": "V/ssh vmdb.lock(civil-petition-sms dbsvr01, 실행기 opsjob 이 상시 관리 연결로 preflight 부하 검사(조회 빈도 x 한 번 읽기 시간 ≥ 코어 x 120%, 조회 ≤ 분당 560: 2026-12-09 새 평시에서 KST 약 05~07시)와 가드를 먼저 건 뒤 운영자 sysop 이 운영자 단말에서 새 ssh 로그인으로 sudo -u postgres psql, 새 모드 drop-index)",
     "transport": "ssh",
     "profile_refs": [
       "injector-profiles/vmdb.lock"
@@ -78,7 +78,8 @@
                 "mode": "drop-index",
                 "table": "petition",
                 "index": "petition_receipt_no_key",
-                "load_pct": 120
+                "load_pct": 120,
+                "max_reads_per_min": 560
               },
               "min_hold": "10m",
               "settle": "60s",
@@ -94,7 +95,7 @@
             "parameters": {
               "domain": "civil-petition-sms"
             },
-            "_note": "SMS 전용 민원 포털 상주 부하기(loadgen VM)의 마지막 민원 신청 상태. 신청은 접수번호 유일 제약과 무관한 INSERT 라 풀에서 연결을 얻으면 몇 ms~수백 ms 안에 200, 3초(maxWait) 안에 못 얻으면 500 이다. 모의(웹 서버 작업자 150 포함)에서 신청은 길어야 약 7초라 0(10초 응답 없음)은 나지 않는다. 앱 DB 기다림 상한이 10초(3초 설정 적용 전)면 신청이 10초를 넘겨 0 이 잦아진다(같은 모의 30초 창 25개 중 16개)",
+            "_note": "SMS 전용 민원 포털 상주 부하기(loadgen VM)의 마지막 민원 신청 상태. 신청은 접수번호 유일 제약과 무관한 INSERT 라 풀에서 연결을 얻으면 몇 ms~수백 ms 안에 200, 3초(maxWait) 안에 못 얻으면 500 이다. 새 평시(2026-12-09, baseline + browse 합계 15~90 rps) 모의(웹 서버 작업자 150 포함)에서 합계 21 rps 이하(KST 약 05~07시)면 신청은 길어야 약 3초라 0(10초 응답 없음)은 나지 않는다. 합계 약 27 rps 이상(07시 이후)이면 풀을 3초 기다리는 요청이 웹 서버 작업자 150 을 다 쥐어 신청까지 10초를 넘겨 0 이 된다(R 11 B 23 이상 모든 C 에서 신청이 거의 다 0). 그래서 실행기 preflight 가 조회 분당 560 을 넘으면 거절한다(max_reads_per_min). 앱 DB 기다림 상한이 10초(3초 설정 적용 전)면 신청이 10초를 넘겨 0 이 잦아진다(옛 평시 모의 30초 창 25개 중 16개)",
             "freshness": "15s"
           },
           {
@@ -111,7 +112,7 @@
             "parameters": {
               "domain": "civil-petition-sms"
             },
-            "_note": "상주 부하의 접수번호 조회(단계 lookup, 여정 30%, websvr01 → wassvr01, wassvr02 → dbsvr01) 비정상 비율. 이 시나리오에서 표 전체를 읽게 되는 바로 그 경로다. 쿠키 단지 없이 부르는 공개 경로라 장애 중 로그인 상태가 풀려도 사라지지 않는다. 평시 약 0.01(없는 번호 1% 고정이 404). 포화 뒤 조회는 DB 에서 10초를 넘겨 부하기가 포기하거나(0) 풀 3초 대기 뒤 503 이다",
+            "_note": "상주 부하의 접수번호 조회(단계 lookup, baseline 여정 30% 와 browse 여정 45%, websvr01 → wassvr01, wassvr02 → dbsvr01) 비정상 비율. 이 시나리오에서 표 전체를 읽게 되는 바로 그 경로다. 쿠키 단지 없이 부르는 공개 경로라 장애 중 로그인 상태가 풀려도 사라지지 않는다. 평시 약 0.01(없는 번호 1% 고정이 404). 포화 뒤 조회는 DB 에서 10초를 넘겨 부하기가 포기하거나(0) 풀 3초 대기 뒤 503 이다",
             "freshness": "30s"
           },
           {
@@ -135,7 +136,7 @@
             }
           ],
           "consecutive_ticks": 3,
-          "_note": "운영자가 receipt_no 의 유일 제약(그 색인이 조회의 유일한 길)을 지우면 조회마다 민원 표 약 200만 행을 읽는다(한 번에 코어 하나 약 0.8초, 104 docker 측정). 실행기 preflight 가 조회 빈도 x 한 번 읽기 시간이 코어 4개의 120% 이상일 때만 주입한다(바쁜 시간, 상주 부하 21 rps 이상). 그러면 수십 초 안에 DB CPU 가 차고 풀 40 이 표 읽기로 차서 조회 비정상 비율이 1 에 가깝다(모의). 신청 단계는 성공 조건에 쓰지 않는다: 장애 중 로그인이 503 으로 실패하면 로그인 상태가 풀린 가상 사용자는 신청을 보내지 않는다. min_hold 10m 은 피해와 원인 흔적(auth.log 감시의 운영자 sudo psql 줄, CPU 100%, 부하 평균, postgres 프로세스 CPU, 연결 수, 느린 요청 WARN 과 풀 고갈 ERROR)이 쌓일 길이다"
+          "_note": "운영자가 receipt_no 의 유일 제약(그 색인이 조회의 유일한 길)을 지우면 조회마다 민원 표 약 200만 행을 읽는다(한 번에 코어 하나 약 0.8초, 104 docker 측정). 실행기 preflight 가 조회 빈도 x 한 번 읽기 시간이 코어 4개의 120% 이상이고 조회가 분당 560 이하일 때만 주입한다(새 평시 2026-12-09 에서 KST 약 05~07시, 조회 초당 약 6.8~8.4. 더 바쁜 시간은 풀을 기다리는 요청이 웹 서버 작업자를 다 쥐어 신청까지 시간 초과돼 러너 필수 중단에 걸린다). 그러면 수십 초 안에 DB CPU 가 차고 풀 40 이 표 읽기로 차서 조회 비정상 비율이 1 에 가깝다(모의). 신청 단계는 성공 조건에 쓰지 않는다: 장애 중 로그인이 503 으로 실패하면 로그인 상태가 풀린 가상 사용자는 신청을 보내지 않는다. min_hold 10m 은 피해와 원인 흔적(auth.log 감시의 운영자 sudo psql 줄, CPU 100%, 부하 평균, postgres 프로세스 CPU, 연결 수, 느린 요청 WARN 과 풀 고갈 ERROR)이 쌓일 길이다"
         },
         "must_rule_out": {
           "any": [
@@ -144,7 +145,7 @@
               "observation": "achieved_rps",
               "op": "lt",
               "value": 2.0,
-              "_note": "상주 부하 저점(KST 4시) 목표 5rps 의 40%. 부하가 실제로 끊겼을 때만 발화한다(부하기가 maxVUs 150 에 닿아 반복을 버려도 피크 모의에서 달성 약 20 rps 이상)"
+              "_note": "상주 부하 저점(KST 4시) 목표 5rps 의 40%. 부하가 실제로 끊겼을 때만 발화한다(새 평시 모의에서 주입 시각대 KST 05~07시의 달성은 약 17~21 rps, 부하기 반복 버림 없음)"
             }
           ],
           "consecutive_ticks": 2
@@ -179,7 +180,7 @@
               "observation": "lookup_nonok_rate",
               "op": "lt",
               "value": 0.1,
-              "_note": "평시 창별 비정상 비율은 없는 번호 1% 때문에 저점 5rps 30초 창에서 최대 약 0.055(모의)라 0.1 로 둔다. 장애 중 값은 1.0"
+              "_note": "평시 창별 비정상 비율은 없는 번호 1% 때문에 옛 평시 저점 5rps 30초 창에서 최대 약 0.055(모의)였고, 새 평시(2026-12-09)는 browse 조회가 더해져 30초 창 조회가 저점에도 약 180건이라 그보다 작다. 0.1 로 둔다. 장애 중 값은 1.0"
             }
           ],
           "consecutive_ticks": 2,

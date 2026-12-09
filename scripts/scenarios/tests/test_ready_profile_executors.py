@@ -7424,7 +7424,7 @@ kill $server
         self.assertEqual(lock.check_parameters(contract), ["petition_app", "2"])
         # The other modes keep their parameters and arguments.
         self.assertEqual(lock.check_parameters(lock.CONTRACTS["F88-R"]), ["petition_history", "history_id", "100000", "60", "15", "95"])
-        self.assertEqual(lock.check_parameters(lock.CONTRACTS["F81-R"]), ["petition", "petition_receipt_no_key", "120", "6"])
+        self.assertEqual(lock.check_parameters(lock.CONTRACTS["F81-R"]), ["petition", "petition_receipt_no_key", "120", "6", "560"])
         self.assertEqual(lock.check_parameters(self.params("vmdb.lock"))[3:],
                          ["lock", "LOCK TABLE petition IN ACCESS EXCLUSIVE MODE", "1", "300"])
         for change in ({"mode": "lock-out"}, {"role": "postgres"}, {"role": "petition_app; DROP"}, {"min_sessions": 0},
@@ -7598,7 +7598,7 @@ kill $server
         # The other modes keep their parameters and arguments.
         self.assertEqual(lock.check_parameters(lock.CONTRACTS["F89-R"]), ["petition_app", "2"])
         self.assertEqual(lock.check_parameters(lock.CONTRACTS["F88-R"]), ["petition_history", "history_id", "100000", "60", "15", "95"])
-        self.assertEqual(lock.check_parameters(lock.CONTRACTS["F81-R"]), ["petition", "petition_receipt_no_key", "120", "6"])
+        self.assertEqual(lock.check_parameters(lock.CONTRACTS["F81-R"]), ["petition", "petition_receipt_no_key", "120", "6", "560"])
         self.assertEqual(lock.check_parameters(self.params("vmdb.lock"))[3:],
                          ["lock", "LOCK TABLE petition IN ACCESS EXCLUSIVE MODE", "1", "300"])
         for change in ({"mode": "read-only"}, {"setting": "fsync"}, {"setting": "default_transaction_read_only; DROP"},
@@ -9391,11 +9391,21 @@ class SmsVmExecutorTests(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertIn("would not fill the cores", err)
         self.assertFalse([l for l in vm_sandbox.logged(self.tmp, "ssh-log") if l.startswith("login ")])
-        # A busy hour: about a thousand reads in the probe window.
+        # The busiest hours (2026-12-09 resident load): about a thousand reads in the probe window fill the cores, but the
+        # requests waiting out the pool would hold every web server worker and the runner would abort. Refused too.
         env["FAKE_IDX_STEP"] = "1000"
+        rc, _, err = call("preflight")
+        self.assertEqual(rc, 1)
+        self.assertIn("reads through petition_receipt_no_key too often", err)
+        self.assertRegex(err, r"reads \d+ a minute, at most 560")
+        self.assertFalse([l for l in vm_sandbox.logged(self.tmp, "ssh-log") if l.startswith("login ")])
+        # An early-morning hour: about 50 reads in the 6-second window (about 500 a minute), each scan about 0.8 s.
+        env["FAKE_IDX_STEP"] = "50"
+        env["FAKE_SCAN_SECONDS"] = "0.8"
         rc, _, err = call("preflight")
         self.assertEqual(rc, 0, err)
         self.assertRegex(err, r"demand \d+ of 4800 milli-cores \(4 cores x 120 %\)")
+        self.assertRegex(err, r"reads \d+ a minute, at most 560")
         rc, _, err = call("run")
         self.assertEqual(rc, 0, err)
         login = [l for l in vm_sandbox.logged(self.tmp, "ssh-log") if l.startswith("login ")][0]
@@ -9435,7 +9445,7 @@ class SmsVmExecutorTests(unittest.TestCase):
     def test_s_index_drop_parameters(self) -> None:
         lock = self.module("vmdb.lock")
         contract = lock.CONTRACTS["F81-R"]
-        self.assertEqual(lock.check_parameters(contract), ["petition", "petition_receipt_no_key", "120", "6"])
+        self.assertEqual(lock.check_parameters(contract), ["petition", "petition_receipt_no_key", "120", "6", "560"])
         # The lock mode's parameters and arguments are as before.
         self.assertEqual(lock.check_parameters(self.params("vmdb.lock"))[3:],
                          ["lock", "LOCK TABLE petition IN ACCESS EXCLUSIVE MODE", "1", "300"])
@@ -9445,6 +9455,8 @@ class SmsVmExecutorTests(unittest.TestCase):
         self.refused_because("vmdb.lock", drop(index="petition_test_idx"), "must not carry the word test")
         self.refused_because("vmdb.lock", drop(table="pg_class"), "table must be one of")
         self.refused_because("vmdb.lock", drop(load_pct=80), "load_pct must be an integer between 100 and 400")
+        self.refused_because("vmdb.lock", drop(max_reads_per_min=10),
+                             "max_reads_per_min must be an integer between 60 and 6000")
         self.refused_because("vmdb.lock", drop(host="192.168.133.21", node="wassvr01"), "not a db VM")
         self.refused_because("vmdb.lock", {**drop(), "runtime_seconds": 300}, "parameters must be exactly")
         _, stdin = self.invocation("vmdb.lock", contract)
@@ -9631,7 +9643,7 @@ class SmsVmExecutorTests(unittest.TestCase):
         contract = lock.CONTRACTS["F88-R"]
         self.assertEqual(lock.check_parameters(contract), ["petition_history", "history_id", "100000", "60", "15", "95"])
         # The other modes keep their parameters and arguments.
-        self.assertEqual(lock.check_parameters(lock.CONTRACTS["F81-R"]), ["petition", "petition_receipt_no_key", "120", "6"])
+        self.assertEqual(lock.check_parameters(lock.CONTRACTS["F81-R"]), ["petition", "petition_receipt_no_key", "120", "6", "560"])
         self.assertEqual(lock.check_parameters(self.params("vmdb.lock"))[3:],
                          ["lock", "LOCK TABLE petition IN ACCESS EXCLUSIVE MODE", "1", "300"])
         rewind = lambda **c: {**contract, **c}  # noqa: E731
@@ -9792,7 +9804,7 @@ class SmsVmExecutorTests(unittest.TestCase):
         # The other modes keep their parameters and arguments.
         self.assertEqual(lock.check_parameters(lock.CONTRACTS["F88-R"]), ["petition_history", "history_id", "100000", "60", "15", "95"])
         self.assertEqual(lock.check_parameters(lock.CONTRACTS["F89-R"]), ["petition_app", "2"])
-        self.assertEqual(lock.check_parameters(lock.CONTRACTS["F81-R"]), ["petition", "petition_receipt_no_key", "120", "6"])
+        self.assertEqual(lock.check_parameters(lock.CONTRACTS["F81-R"]), ["petition", "petition_receipt_no_key", "120", "6", "560"])
         rename = lambda **c: {**contract, **c}  # noqa: E731
         self.refused_because("vmdb.lock", rename(mode="column-drop"), "mode must be one of")
         self.refused_because("vmdb.lock", rename(table="petition_history"), "table must be one of")
@@ -10039,7 +10051,7 @@ class SmsVmExecutorTests(unittest.TestCase):
         self.assertEqual(lock.check_parameters(lock.CONTRACTS["F90-R"]),
                          ["petition", "category", "petition_type", "petition_receipt_no_key", "60", "15", "30"])
         self.assertEqual(lock.check_parameters(lock.CONTRACTS["F88-R"]), ["petition_history", "history_id", "100000", "60", "15", "95"])
-        self.assertEqual(lock.check_parameters(lock.CONTRACTS["F81-R"]), ["petition", "petition_receipt_no_key", "120", "6"])
+        self.assertEqual(lock.check_parameters(lock.CONTRACTS["F81-R"]), ["petition", "petition_receipt_no_key", "120", "6", "560"])
         self.assertEqual(lock.check_parameters(lock.CONTRACTS["F86-R"])[4:],
                          ["petition petition_history petition_answer petition_archive petition_history_archive",
                           "/pgdata/backup", "petition_history", "300", "15", "2048", "1200"])

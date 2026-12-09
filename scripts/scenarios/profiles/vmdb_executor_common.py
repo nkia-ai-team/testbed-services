@@ -96,7 +96,10 @@ remove() { unit_stop; end_backends; }
 # Preflight measures whether the change will hurt (principle 9): how often the application reads through the index now
 # (the index's idx_scan over a few seconds) times what one read costs without it (one serial full scan of the table with
 # the index's first column compared, timed), against the server's cores. Below the contract's percent the run is refused:
-# at a quiet hour the scans fit in the cores and only slow the reads a little.
+# at a quiet hour the scans fit in the cores and only slow the reads a little. Above the contract's reads per minute the
+# run is refused too (added 2026-12-09 with the heavier resident load): the portal then sends so many requests that the
+# ones waiting out the pool hold every web server worker, every request (the submissions the runner watches included)
+# waits past the load generator's time limit and the run ends in the runner's mandatory abort instead of the fault.
 INDEX_NAME = re.compile(r"^[a-z][a-z0-9_]{2,62}$")
 PROBE_SECONDS = 6
 
@@ -111,8 +114,8 @@ def index_name(value: Any) -> str:
     return value
 
 
-# set -- <act> <table> <index> <load percent> <probe seconds>
-DDL_BODY = vm.OPERATOR_FUNCTIONS + br'''act="$1"; table="$2"; index="$3"; load_pct="$4"; probe="$5"
+# set -- <act> <table> <index> <load percent> <probe seconds> <max reads per minute>
+DDL_BODY = vm.OPERATOR_FUNCTIONS + br'''act="$1"; table="$2"; index="$3"; load_pct="$4"; probe="$5"; max_reads="$6"
 job="ddl-$index"
 db="${PETITION_DB:-petition}"
 pg_setpriv="${PG_SETPRIV:-setpriv}"
@@ -148,7 +151,7 @@ scan_ms() {
 }
 reads() { pq "SELECT coalesce(sum(idx_scan), 0) FROM pg_stat_user_indexes WHERE indexrelname = '$index'"; }
 check() {
-  local a b ms t0 t1 cores need have
+  local a b ms t0 t1 cores need have per_min
   command -v psql >/dev/null
   [[ "$(pq 'SELECT 1')" == 1 ]] || { echo "psql cannot reach $db" >&2; exit 1; }
   if [[ ! -s "$deffile" ]] && ! present; then echo "$index is not on $table" >&2; exit 1; fi
@@ -164,6 +167,10 @@ check() {
   need=$(( cores * 10 * load_pct ))
   echo "reads $(( b - a )) in $(( (t1 - t0) / 1000000 )) ms, one scan ${ms} ms, demand ${have} of ${need} milli-cores (${cores} cores x ${load_pct} %)" >&2
   if (( have < need )); then echo "the reads through $index would not fill the cores now; try at a busier hour" >&2; exit 1; fi
+  # reads per minute now; above the contract the requests waiting out the pool would hold every web server worker.
+  per_min=$(( (b - a) * 60000000000 / (t1 - t0) ))
+  echo "reads ${per_min} a minute, at most ${max_reads}" >&2
+  if (( per_min > max_reads )); then echo "the portal reads through $index too often now; try at a quieter hour" >&2; exit 1; fi
 }
 prepare() {
   mkdir -p "$state_root"; chmod 700 "$state_root"

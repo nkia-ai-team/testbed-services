@@ -96,7 +96,7 @@ sudo -u postgres psql -X -d petition -c "SELECT pg_terminate_backend(pid) FROM p
 
 1. 설치가 앱 계정을 LOGIN 으로 만든다: `civil-petition/deploy/steps/db.sh:41`(`CREATE ROLE %I LOGIN`), 계정 이름 `civil-petition/deploy/render.py:430`(db_user, 인벤토리의 petition_app). 이 계정이 DB petition 을 소유하고, 앱이 쓰는 유일한 계정이다.
 2. 풀이 그 계정 하나로 로그인하고 연결을 쥔다: `civil-petition/deploy/templates/was/petition-context.xml:13-15`(username, initialSize 5, minIdle 5, maxActive 40, testOnBorrow, validationInterval 30000, 최대 수명 칸 없음).
-3. 주입: `scripts/scenarios/profiles/vmdb_lock_executor.py:72-78`(CONTRACTS F89-R), `scripts/scenarios/profiles/vmdb_executor_common.py:475-478`(op_apply_script, 운영자가 치는 두 줄), `:479-481`(op_remove_script, cleanup 의 LOGIN), `:465-470`(undo_body, 가드).
+3. 주입: `scripts/scenarios/profiles/vmdb_lock_executor.py:76-82`(CONTRACTS F89-R), `scripts/scenarios/profiles/vmdb_executor_common.py:482-485`(op_apply_script, 운영자가 치는 두 줄), `:486-488`(op_remove_script, cleanup 의 LOGIN), `:472-477`(undo_body, 가드).
 4. PostgreSQL 은 NOLOGIN 계정의 새 세션을 인증 뒤 FATAL 로 거절하고, pg_terminate_backend 는 대상 백엔드를 'terminating connection due to administrator command' FATAL 로 끝낸다. 두 줄 모두 서버 로그 파일(`civil-petition/deploy/templates/db/logging.conf:7-8` stderr 를 /var/log/postgresql/postgresql-16-main.log 로, `:37-38` 접속 줄은 LOG)에 남고, 감시 패턴 `civil-petition/deploy/monitoring/log-monitors.json:74-78`(fatalPattern 'PANIC|FATAL')로 119 에 간다. ALTER ROLE 문장 줄은 `logging.conf:43`(log_statement ddl)의 LOG 수준이라 로컬에만 남는다.
 5. 앱: `civil-petition/petition-web/src/main/java/com/civilpetition/web/ApiExceptionHandler.java:23-26`(DataAccessException → 'database access failed' ERROR 와 503), `PetitionRepository.java:29`(@Transactional, 트랜잭션을 열 때 연결을 못 얻으면 500).
 6. 운영자 sudo 줄: `log-monitors.json:23-26`(auth-log warnPattern 'sudo:.*COMMAND'), T 는 rsyslog 전달로 syslog_local 에도 간다.
@@ -126,9 +126,9 @@ sudo -u postgres psql -X -d petition -c "SELECT pg_terminate_backend(pid) FROM p
 | 1. 사용자 피해 | `lucida_logs_local`, target_id web01 접근 로그 감시 `d510390b-…`(ERROR = 5xx 줄), was01, was02 Tomcat 접근 로그 `69ebf84f-…`, `63de5bcc-…` | 12-01 ~ 12-07 web01 5xx 0줄 | /petition/api 5xx 가 초당 수십 줄(F80-H 녹화 날 12-08 같은 꼴의 전면 장애에서 web01 1만 4천여 줄) |
 | 2. 어느 층이 실패하나 | was01, was02 앱 로그 감시 `5aad9fbb-…`, `e466fa3e-…`(ERROR) | 12-01 ~ 12-07 ERROR 0줄 | 'database access failed' 와 'FATAL: role "petition_app" is not permitted to log in'(처음 몇 초에는 'terminating connection due to administrator command'), 두 서버 같은 때 |
 | 3. DB 가 왜 거절하나 | db01 PostgreSQL 로그 감시 `17a5d386-…`(FATAL) | 12-01 ~ 12-07 0줄(12-08 은 다른 시험의 DB 멈춤 FATAL 14줄과 조회 오타 ERROR 2줄) | 같은 초 'petition_app@petition FATAL: terminating connection due to administrator command' 풀 연결 수만큼, 이어 연결 시도마다 'petition_app@petition FATAL: role "petition_app" is not permitted to log in'(첫 실행에서 확인) |
-| 4. DB 가 죽거나 멈췄나 | `syslog_local` hostname db01(systemd 줄), `process_snapshot`, `sms.netstat.listen_count`, db01 CPU, 메모리, ICMP | postgres 프로세스, listen 수 평시 꼴 | 그대로(PostgreSQL 은 멈추지 않는다). F80-H 와 가르는 핵심 |
+| 4. DB 가 죽거나 멈췄나 | `syslog_local` hostname db01(systemd 줄), `process_snapshot`, `sms.netstat.listen_count`, db01 CPU, 메모리, ICMP | postgres 프로세스, listen 수 평시 꼴. 새 평시(12-09 14:40 ~ 16:15 KST, 5분 평균) db01 CPU 20 ~ 30%(중앙 27.7, 대부분 browse 의 구절 검색), 1분 부하 약 1.1, postgres 표본당 약 16 | postmaster pid, listen 수 그대로(PostgreSQL 은 멈추지 않는다). CPU 는 앱 질의가 끊겨 평시보다 내려간다(포화되지 않는다). F80-H 와 가르는 핵심 |
 | 5. 누가 무엇을 바꿨나 | db01 auth.log 감시 `0f14cf70-…`(WARN, sudo COMMAND), `syslog_local` hostname db01 app_name sudo, sshd | 12-02 ~ 12-07 KST 온전한 날 하루 179 ~ 197줄(운영자 점검 systemctl status, tail, 읽기 psql, ALTER ROLE 없음). 날마다 흔들려 정답지는 녹화 앞 구간 대비로 쓴다 | 'sysop : TTY=pts/N ; … ; USER=postgres ; COMMAND=/usr/bin/psql -X -d petition -c ALTER ROLE petition_app NOLOGIN' 과 pg_terminate_backend … usename = 'petition_app' 줄(정확한 따옴표 표기는 첫 실행에서 확인), 앞에 운영자 ssh 로그인 |
-| 6. 연결 모양 | `host_connections` target db01, local_port 5432 | WAS 마다 ESTABLISHED 5(12-07 시간별 최소 5, 최대 7), 12-08 20:57 KST DB 재시작 뒤 6시간 내내 2 | WAS → 5432 ESTABLISHED 가 빠지거나 거의 없음(거절되는 시도가 짧게 잡힐 수 있음) |
+| 6. 연결 모양 | `host_connections` target db01, local_port 5432 | WAS 마다 ESTABLISHED 5(12-07 시간별 최소 5, 최대 7), 12-08 20:57 KST DB 재시작 뒤 12-09 09시 KST 까지 2, 새 평시(12-09 14:40 ~ 16:30 KST, 표본 213) WAS 마다 5 ~ 8(중앙 5) | WAS → 5432 ESTABLISHED 가 빠지거나 거의 없음(거절되는 시도가 짧게 잡힐 수 있음) |
 
 같은 꼴의 실측: 12-08 20:47 KST 같은 db01 의 운영자 `systemctl stop postgresql@16-main`(다른 시험)에서 PostgreSQL 로그 감시 FATAL 줄이 약 50초 뒤 119 에 닿았고, 'terminating connection due to administrator command' 가 풀 연결마다 한 줄씩 왔으며, 운영자 sudo 줄이 auth.log 감시 WARN 과 syslog 양쪽에 같은 초로 남았다. 두 WAS 앱 로그 ERROR 는 'PSQLException: FATAL: terminating connection due to administrator command' 를 담았다. 이 시나리오의 로그인 거절 줄은 같은 감시 경로를 타지만 아직 실측이 없다(첫 실행 확인 항목).
 
@@ -162,8 +162,8 @@ sudo -u postgres psql -X -d petition -c "SELECT pg_terminate_backend(pid) FROM p
 
 - 계정을 로그인 불가로만 바꾸면 피해가 거의 없다: 풀은 연결을 최대 수명 없이 쥐고, 평시 새 연결이 드물다(12-07 하루 WAS 마다 5 ~ 7). 그래서 퇴역 단계가 그 계정의 남은 세션을 끊는다(§2 다른 점 2).
 - 끊긴 뒤: 검증 간격(30초) 안에 빌린 연결은 검증을 건너뛰어 닫힌 연결로 질의하다 바로 오류가 나고, 그 뒤에는 검증이 실패해 풀이 새 연결을 열며 PostgreSQL 이 인증 뒤 거절한다. 어느 쪽이든 기다림 없이 몇 ms 안에 실패한다(인증은 scram-sha-256 한 번, 거절 FATAL 은 바로).
-- 앱: JdbcTemplate 경로(읽기, 로그인)는 DataAccessException 으로 503, @Transactional 경로(신청, 처리)는 트랜잭션을 열지 못해 500(F80-H 녹화 날 같은 처리기 꼴 실측). 그래서 DB 가 필요한 요청 전부(평균 초당 약 28, 하루 5 ~ 30)가 실패한다.
-- db01 쪽 부담: 실패한 요청마다 인증 한 번과 FATAL 한 줄, 초당 수 ~ 수십 번이라 CPU 와 로그 양이 작다(WAS 마다 풀 40 을 넘지 않음).
+- 앱: JdbcTemplate 경로(읽기, 로그인)는 DataAccessException 으로 503, @Transactional 경로(신청, 처리)는 트랜잭션을 열지 못해 500(F80-H 녹화 날 같은 처리기 꼴 실측). 그래서 DB 가 필요한 요청 전부가 실패한다(옛 평시(12-09 이전) 평균 초당 약 28, 하루 5 ~ 30. 새 평시(12-09 77bb1be 뒤) baseline 과 browse 를 합쳐 하루 평균 초당 약 53, 저점 15 ~ 피크 90, §9-5).
+- db01 쪽 부담: 실패한 요청마다 인증 한 번과 FATAL 한 줄, 초당 수 ~ 수십 번(새 평시 약 15 ~ 90)이라 CPU 가 작다(WAS 마다 풀 40 을 넘지 않음). 새 평시에는 db01 CPU 의 대부분이 browse 의 구절 검색이라(§9-5) 장애 동안 앱 질의가 끊겨 db01 CPU 는 평시보다 내려간다. 그래서 정답지는 db01 CPU 를 '포화되지 않는다' 로만 쓴다(같다고 쓰지 않는다).
 
 ### 9-2. 러너 필수 중단 조건(entry_status 0)에 걸리지 않는 이유
 
@@ -172,25 +172,42 @@ entry_status 는 부하기의 마지막 신청 상태이고 0 은 10초 안에 �
 ### 9-3. 판정과 강도
 
 - 성공: lookup_nonok_rate ≥ 0.5 를 3틱(15초 간격). 접수번호 조회는 로그인 없는 공개 경로라 장애 중 로그인이 실패해 가상 사용자의 로그인 상태가 풀려도 사라지지 않는다(신청, 내 민원, 처리는 사라진다, F80-H 와 같은 이유).
-- 모의(scratchpad `f89r/sim.py`, 결과 `f89r/sim-result.txt`, 2만 창, 조회 여정 30%, 평시 없는 번호 1% 가 404): 30초 창 조회 수는 저점 5rps 평균 45건, 최소 21건, 10rps 최소 53건. 평시 비정상 비율은 5rps 에서 99.99% 분위 0.095, 최대 0.121, 10rps 이상에서 최대 0.085 아래. 장애 중 최소 1.0. 그래서 성공 문턱 0.5 는 평시와 멀고, 회복 문턱 0.1 을 2틱 연속으로 둔다. 모의는 평시의 1분짜리 몰림을 넣지 않았지만 중단 조건이 부하와 무관해(즉시 응답) 영향이 없다.
-- 강도: 하나로 고정. 계약 `host 192.168.127.41, node db01, mode login-disable, role petition_app, min_sessions 2`. preflight 가 계정이 로그인할 수 있고 세션이 2 이상일 때만 주입한다(평시 WAS 마다 5, DB 재시작 직후 2). min_hold 10m, timeout 15m, cleanup 10m. 원본은 영향 22분, 탐지 뒤 2분 안 복구.
+- 옛 평시(12-09 이전) 모의(scratchpad `f89r/sim.py`, 결과 `f89r/sim-result.txt`, 2만 창, 조회 여정 30%, 평시 없는 번호 1% 가 404): 30초 창 조회 수는 저점 5rps 평균 45건, 최소 21건, 10rps 최소 53건. 평시 비정상 비율은 5rps 에서 99.99% 분위 0.095, 최대 0.121, 10rps 이상에서 최대 0.085 아래. 장애 중 최소 1.0. 그래서 성공 문턱 0.5 는 평시와 멀고, 회복 문턱 0.1 을 2틱 연속으로 둔다. 모의는 평시의 1분짜리 몰림을 넣지 않았지만 중단 조건이 부하와 무관해(즉시 응답) 영향이 없다. 새 평시 모의는 §9-5(조회가 약 4 배라 창이 더 촘촘해져 문턱과 더 멀다).
+- 강도: 하나로 고정. 계약 `host 192.168.127.41, node db01, mode login-disable, role petition_app, min_sessions 2`. preflight 가 계정이 로그인할 수 있고 세션이 2 이상일 때만 주입한다(평시 WAS 마다 5, DB 재시작 직후 2. 새 평시 12-09 14:40 ~ 16:30 KST 는 WAS 마다 5 ~ 8, §9-5). min_hold 10m, timeout 15m, cleanup 10m. 원본은 영향 22분, 탐지 뒤 2분 안 복구.
 - 배제: achieved_rps < 2.0(부하가 실제로 끊겼을 때만).
 - 녹화 시각: KST 02 ~ 05시(야간 보관 배치, 백업)를 피한다. 바뀐 계정으로 야간 배치도 실패해 원인 흔적이 섞인다.
 
 ### 9-4. 첫 실행 확인 항목 (아직 실측 없음)
 
 1. db01 auth.log 감시와 syslog 의 운영자 sudo 두 줄 꼴(psql 경로, 따옴표 표기, USER=postgres).
-2. PostgreSQL 로그 감시의 끊김 FATAL 줄 수(풀 연결 수)와 이어지는 로그인 거절 FATAL 의 속도, 감시 줄 수(초당 수 ~ 수십).
+2. PostgreSQL 로그 감시의 끊김 FATAL 줄 수(풀 연결 수)와 이어지는 로그인 거절 FATAL 의 속도, 감시 줄 수(초당 수 ~ 수십, 새 평시는 피크 약 90 까지).
 3. 두 WAS 앱 로그 ERROR 문구(처음 30초 안 끊긴 연결 오류와 그 뒤 로그인 거절)와 여러 줄 예외의 감시 줄 수.
 4. 접근 로그 5xx, 접수번호 조회 비정상 비율이 1.0 근처인지.
-5. postgres 프로세스, listen 수, db01 자원이 그대로인지(F80-H 와 가르는 핵심).
+5. postgres 프로세스(postmaster pid), listen 수가 그대로이고 db01 자원이 포화나 바닥 없이 이어지는지(F80-H 와 가르는 핵심). 새 평시에서 db01 CPU 가 녹화 앞 구간보다 얼마나 내려가는지 기록.
 6. cleanup 뒤 다음 요청부터 바로 회복하는지.
+7. 새 평시에서 앱 로그 감시가 밀려 건너뛰는 일('bytes of this log were skipped')이 있는지, 장애 동안 db01 CPU 가 얼마나 내려가는지.
+
+### 9-5. 새 평시(2026-12-09, testbed-services 77bb1be) 다시 계산
+
+평시 부하가 올라갔다: baseline(옛 여정) 저점 5 ~ 피크 30 rps 에 로그인 없는 조회 browse 저점 10 ~ 피크 60 rps 가 더해져 합계 15 ~ 90 rps(하루 평균 약 53). 접수번호 조회는 초당 0.30 x baseline + 0.45 x browse 로 저점 6.0, 9시 17.2, 피크 36.0(옛 평시 1.5 ~ 9.0). 실측은 scratchpad `fix02/baseline-summary.md`(119, 12-09 14:40 ~ 16:15 KST): db01 CPU 중앙 27.7%(20.4 ~ 29.9), 1분 부하 약 1.1, postgres 표본당 16.4(cpu_pct 평균 6.7), 5432 연결 WAS 마다 5 ~ 8(중앙 5, 아래 조회), 로그 감시 5xx, 'Pool empty', 느린 요청 0줄.
+
+```
+SELECT host_name, remote_addr, min(c), quantile(0.5)(c), max(c), count() FROM (SELECT host_name, timestamp, remote_addr, count() c
+FROM lucida.host_connections WHERE timestamp > toDateTime('2026-12-09 05:40:00') AND host_name='192.168.126.11' AND direction='in'
+  AND local_port=5432 AND state='ESTABLISHED' AND remote_addr LIKE '192.168.125.%' GROUP BY 1,2,3) GROUP BY 1,2
+→ 192.168.125.11 5 5 8 213 / 192.168.125.12 5 5 7 213
+```
+
+- 기전: 그대로 선다. 실패가 기다림 없는 로그인 거절이라 부하 크기와 상관없이 DB 가 필요한 요청이 모두 실패한다. 강도(계약 min_sessions 2), 성공 문턱 0.5, 회복 문턱 0.1, 배제 achieved_rps < 2.0(합계 저점 15 의 약 13%, 부하가 끊겼을 때만), 녹화 시각 조건(02 ~ 05시 피하기)은 바꿀 까닭이 없다. preflight 의 세션 수 문턱 2 는 새 평시 WAS 마다 5 ~ 8 에서 넉넉히 통과하고, 밤 저점(미실측)에도 minIdle 5 가 받친다(12-08 밤처럼 DB 재시작 직후 2 여도 통과).
+- 판정 모의(scratchpad `fix02/sim-F89-R/sim_new.py`, 결과 `sim_new.out`, 옛 모의와 같은 꼴, 조회 초당만 새 값, 큰 평균의 포아송은 조각 합으로 뽑음): 30초 창 조회 수 저점 평균 180(최소 131), 9시 516(최소 436), 피크 1,080(최소 964). 평시 비정상 비율 최대 저점 0.063, 9시 0.029, 피크 0.025. 장애 중 최소 1.0. 문턱 0.5 와 회복 0.1 이 옛 평시보다 더 넉넉히 가른다.
+- 끊김 FATAL 줄 수는 끊는 순간의 풀 연결 수(새 평시 WAS 마다 5 ~ 8, 합계 약 10 ~ 16)만큼이고, 이어지는 로그인 거절 FATAL 과 실패 요청은 초당 약 15 ~ 90(옛 평시 5 ~ 30)이다. 119 부담은 실패 요청마다 감시 줄 약 6 줄(웹 접근 1, Tomcat 접근 1, 앱 ERROR 와 Exception 줄 약 3, PostgreSQL FATAL 1)이라 10분에 약 5만 ~ 32만 줄로 옛 평시의 약 3 배다. 앱 로그 감시가 밀려 일부를 건너뛸 수 있다(F80-P 11-27 'bytes of this log were skipped' 꼴). 정답지 근거는 줄 수가 아니라 줄이 '들어온다, 이어진다' 로 적혀 있어 바꾸지 않는다. 첫 실행 확인 항목에 건너뛰기 여부를 더한다.
+- 대조 문장: 장애 동안 db01 CPU 는 평시(약 28%)보다 내려간다(앱 질의, 특히 구절 검색이 끊김). 정답지 근거 칸은 이미 'CPU 가 포화되지 않는다', '메모리가 바닥나지 않는다(세션이 끝나 내려갈 수 있다)' 로 적혀 있어 옛 평시를 전제로 한 문장이 없다. 근거 칸은 바꾸지 않았고, design_notes 의 '실패 요청 평균 초당 약 28건(하루 중 5~30)' 만 새 평시 값으로 고쳤다. infra_anchor 의 평시 값에 새 평시 실측을 더했다.
 
 ## 10. 설계 원칙 §5 점검표
 
 - [x] 원본 실제 사례(Harness 2026-01-08, 링크)와 요소별 대응표가 있고 기전이 같다(회전 단계가 앱이 쓰는 DB 계정을 비활성화해 인증을 잃음, 옛 계정 재활성화로 복구). 다른 점 셋을 §2 에 적었다 (원칙 1)
 - [x] 분류 장부를 갱신했다(§4-1 행, §6 기록). 묶음 O 3 → 4(3%), 정답 위치 DB 계정 4 → 5(4%), 결제 경로 14(10%) 무관, 서비스 민원 13(가장 적음). 어느 축도 20% 에 닿지 않고 단순 규칙 적중률 판정 통과 (원칙 2)
-- [x] 근본 원인 위치: db01 PostgreSQL 앱 계정 petition_app(`deploy/steps/db.sh:41`, `render.py:430`, 주입 `vmdb_executor_common.py:475-478`) (G1)
+- [x] 근본 원인 위치: db01 PostgreSQL 앱 계정 petition_app(`deploy/steps/db.sh:41`, `render.py:430`, 주입 `vmdb_executor_common.py:482-485`) (G1)
 - [x] 근본 원인의 흔적: `lucida_logs_local` 의 db01 PostgreSQL 로그 감시(FATAL)와 auth.log 감시(WARN), `syslog_local` hostname db01. 같은 감시 경로의 FATAL 과 sudo 줄이 12-08 같은 db01 에서 119 에 닿은 것을 조회했다(§7) (원칙 3)
 - [x] 핵심 증거가 표본 데이터에 있지 않다(로그 감시는 패턴에 맞는 줄 전수, 트레이스, APM 없음) (원칙 3)
 - [x] 계기의 흔적: 운영자 ssh 로그인과 sudo psql 두 줄(ALTER ROLE, pg_terminate_backend). 인공 지연 없음 (원칙 4)

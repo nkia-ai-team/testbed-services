@@ -54,7 +54,9 @@ CONTRACTS: dict[str, dict[str, Any]] = {
         "node": "rt-core01",
         "mode": "operator-rate",
         "device": "ens20",
-        "rate_kbit": 400,
+        # 2026-12-09: 400 → 1000. 상주 부하 올림(testbed-services 77bb1be) 뒤 바쁜 시간 ens20 송신이 약 1,050 kbit/s
+        # (옛 약 424) 라 가장 바쁜 시간의 수요/제한 비를 다시 약 1.05 에 둔다(설계 시트 F82-R §9-0).
+        "rate_kbit": 1000,
         "burst_kb": 32,
         "latency_ms": 400,
         "min_load_pct": 102,

@@ -114,7 +114,7 @@
             "parameters": {
               "domain": "civil-petition-sms"
             },
-            "_note": "상주 부하의 접수번호 조회(단계 lookup, 여정 30%, websvr01 → wassvr01, wassvr02 → dbsvr01 기본 키 조회) 비정상 비율. 쿠키 단지 없이 부르는 공개 경로라 균형기가 요청마다 두 WAS 에 나눈다. 평시 약 0.01(없는 번호 1% 가 404). 규칙이 wassvr02 를 빠뜨린 동안 wassvr02 로 간 몫이 503 이라 약 0.5",
+            "_note": "상주 부하의 접수번호 조회(단계 lookup, baseline 여정 30% 와 로그인 없는 browse 여정 45%, websvr01 → wassvr01, wassvr02 → dbsvr01 기본 키 조회) 비정상 비율. 쿠키 단지 없이 부르는 공개 경로라 균형기가 요청마다 두 WAS 에 나눈다(browse 도 같다). 평시 약 0.01(없는 번호 1% 가 404). 규칙이 wassvr02 를 빠뜨린 동안 wassvr02 로 간 몫이 503 이라 약 0.5",
             "freshness": "30s"
           },
           {
@@ -138,7 +138,7 @@
             }
           ],
           "consecutive_ticks": 3,
-          "_note": "설계 예상 약 0.5(byrequests 가 쿠키 없는 요청을 두 WAS 에 번갈아 나눔). 문턱 0.3 은 평시 창별 최대 약 0.087(이 시나리오 모의, 저점 5rps 30초 창 2000개)보다 충분히 크고, 나눔이 한쪽으로 치우쳐도 0.5 에서 0.2 이상 떨어지지 않는 한 선다. 신청 단계는 성공 조건에 쓰지 않는다(장애 중 로그인 상태가 바뀌면 신청 수가 흔들린다). min_hold 10m 은 피해와 원인 흔적(dbsvr01 auth.log 감시의 운영자 줄, postgres 새 pid, PostgreSQL 로그 감시의 pg_hba 거부 FATAL, 연결 표본의 wassvr02 출발 연결 사라짐, wassvr02 앱 로그 ERROR 와 접근 로그 5xx)이 쌓일 길이다"
+          "_note": "설계 예상 약 0.5(byrequests 가 쿠키 없는 요청을 두 WAS 에 번갈아 나눔). 문턱 0.3 은 평시 창별 최대 약 0.042(2026-12-09 새 평시 모의, 저점 KST 4시 조회 초당 약 6, 30초 창 2000개, 설계 시트 §9-5. 옛 평시 저점 5rps 는 0.087)보다 충분히 크고, 나눔이 한쪽으로 치우쳐도 0.5 에서 0.2 이상 떨어지지 않는 한 선다. 신청 단계는 성공 조건에 쓰지 않는다(장애 중 로그인 상태가 바뀌면 신청 수가 흔들린다). min_hold 10m 은 피해와 원인 흔적(dbsvr01 auth.log 감시의 운영자 줄, postgres 새 pid, PostgreSQL 로그 감시의 pg_hba 거부 FATAL, 연결 표본의 wassvr02 출발 연결 사라짐, wassvr02 앱 로그 ERROR 와 접근 로그 5xx)이 쌓일 길이다"
         },
         "must_rule_out": {
           "any": [
@@ -147,7 +147,7 @@
               "observation": "achieved_rps",
               "op": "lt",
               "value": 2.0,
-              "_note": "상주 부하 저점(KST 4시) 목표 5rps 의 40%. 부하가 실제로 끊겼을 때만 발화한다(빠른 503 은 도착률을 바꾸지 않는다)"
+              "_note": "상주 부하 저점(KST 4시) baseline 목표 5rps 의 40%(browse 를 더한 합계 저점 15rps 의 약 13%, 2026-12-09 새 평시). 부하가 실제로 끊겼을 때만 발화한다(빠른 503 은 도착률을 바꾸지 않는다)"
             }
           ],
           "consecutive_ticks": 2

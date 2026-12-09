@@ -280,7 +280,7 @@ case "$sql" in
   *"FROM pg_constraint WHERE conname"*) echo 1 ;;
   *a.attname*) echo receipt_no ;;
   *idx_scan*) n=$(cat "$VM_SANDBOX/idx-scans" 2>/dev/null || echo 0); n=$(( n + ${FAKE_IDX_STEP:-0} )); echo "$n" >"$VM_SANDBOX/idx-scans"; echo "$n" ;;
-  *enable_indexscan*) sleep 0.05; echo 0 ;;
+  *enable_indexscan*) sleep "${FAKE_SCAN_SECONDS:-0.05}"; echo 0 ;;
   *"DROP CONSTRAINT"*|*"DROP INDEX"*) echo 0 >"$VM_SANDBOX/index-present"; echo "ALTER TABLE" ;;
   *"ADD CONSTRAINT"*|*"CREATE UNIQUE INDEX"*|*"CREATE INDEX"*) echo 1 >"$VM_SANDBOX/index-present"; echo "ALTER TABLE" ;;
   *) sleep 0.2 ;;

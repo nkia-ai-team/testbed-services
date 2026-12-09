@@ -24,9 +24,12 @@ it, and the executor does whatever is left as root.
 
 F81-R (Chargebee 2018-03-02 rebuilt on the SMS testbed): the operator removes the unique constraint on
 petition.receipt_no, whose index was the only path of the portal's receipt lookup (30 % of the journeys). Each lookup
-then reads the whole table (about 2 million rows, about 0.8 s of one core); at the resident load of the busy hours
-(21 rps and up, about 6.3 lookups a second) the four cores fill, the connection pools fill behind the scans and the
-portal answers 503 after the pool's 3-second wait.
+then reads the whole table (about 2 million rows, about 0.8 s of one core); at a resident load of about 6 lookups a
+second and more the four cores fill, the connection pools fill behind the scans and the portal answers 503 after the
+pool's 3-second wait. Since 2026-12-09 the resident load adds a read-only scenario (lookups about 6 a second at the 4 am
+trough, about 36 at the 4 pm peak): above about 9 lookups a second (max_reads_per_min 560) the requests waiting out the
+pool hold all 150 web server workers and every request, the submissions the runner watches included, times out, so
+preflight refuses then too and the fault runs in the early-morning hours (KST about 05 to 07).
 """
 from __future__ import annotations
 
@@ -45,6 +48,7 @@ CONTRACTS: dict[str, dict[str, Any]] = {
         "table": "petition",
         "index": "petition_receipt_no_key",
         "load_pct": 120,
+        "max_reads_per_min": 560,
     },
     "F86-R": {
         "host": "192.168.127.41",
@@ -112,7 +116,7 @@ CONTRACTS: dict[str, dict[str, Any]] = {
     },
 }
 KEYS = {"host", "node", "unit", "description", "app_name", "table", "lock_mode", "runtime_seconds"}
-DROP_INDEX_KEYS = {"host", "node", "mode", "table", "index", "load_pct"}
+DROP_INDEX_KEYS = {"host", "node", "mode", "table", "index", "load_pct", "max_reads_per_min"}
 EXPORT_KEYS = {"host", "node", "mode", "unit", "description", "app_name", "tables", "lock_mode", "out_dir",
                "probe_table", "min_writes_per_min", "runtime_seconds"}
 SEQUENCE_KEYS = {"host", "node", "mode", "table", "column", "rewind_rows", "min_writes_per_min"}
@@ -134,7 +138,8 @@ def check_drop_index(p: dict[str, Any]) -> list[str]:
         raise ExecutorError(f"table must be one of {db.TABLES}")
     index = db.index_name(p["index"])
     load = vm.integer(p["load_pct"], "load_pct", 100, 400)
-    return [p["table"], index, str(load), str(db.PROBE_SECONDS)]
+    max_reads = vm.integer(p["max_reads_per_min"], "max_reads_per_min", 60, 6000)
+    return [p["table"], index, str(load), str(db.PROBE_SECONDS), str(max_reads)]
 
 
 # Mode export (added for F86-R, the modes above stay as they were): a records export job on the database VM (no operator

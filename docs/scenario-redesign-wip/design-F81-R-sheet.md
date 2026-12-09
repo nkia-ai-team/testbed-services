@@ -2,21 +2,69 @@
 title: F81-R 설계 시트, SMS 전용 민원 포털 DB 서버에서 운영자가 접수번호 유일 제약을 지워 조회가 표 전체를 읽고 DB CPU 100%
 status: Draft
 owner: project
-last_reviewed: 2026-11-27
+last_reviewed: 2026-12-09
 tags:
   - scenario
   - design
   - cpu
   - civil-petition-sms
-summary: SMS 전용 민원 포털(civil-petition-sms) DB 서버 dbsvr01 에서 운영자가 sudo -u postgres psql 로 민원 표의 접수번호 유일 제약(그 색인이 접수번호 조회의 유일한 길)을 지워, 조회마다 약 200만 행을 읽고 바쁜 시간에 코어 4개가 차며 두 WAS 풀이 표 읽기로 차 포털이 503, 500 을 내는 시나리오(Chargebee 2018-03-02 재구성)의 설계 근거. 사용자와 정한 카드 C9.
+summary: SMS 전용 민원 포털(civil-petition-sms) DB 서버 dbsvr01 에서 운영자가 sudo -u postgres psql 로 민원 표의 접수번호 유일 제약(그 색인이 접수번호 조회의 유일한 길)을 지워, 조회마다 약 200만 행을 읽고 코어 4개가 차며 두 WAS 풀이 표 읽기로 차 포털이 503, 500 을 내는 시나리오(Chargebee 2018-03-02 재구성)의 설계 근거. 사용자와 정한 카드 C9.
 ---
 
 # F81-R 설계 시트
 
 - id `F81-R`, slug `f81-r-petition-receipt-key-drop-db-cpu`, 도메인 `civil-petition-sms`(SMS 테스트베드)
 - 사용자와 정한 카드: C9 "운영자가 인덱스를 잘못 지워 앱 질의가 표 전체를 읽고 DB CPU 100%"(`~/dev/testbed-ops/v4/scenario-design/cards.md`)
-- 상태: 후보(ready + `stage: candidate`), 설계 강도 하나로 고정한 evaluation 모드, 녹화 대기 큐에 추가(note: 새 테스트베드 첫 시나리오, 흔적 표 실측과 119 보강 뒤, 3초 설정 적용 뒤, KST 13~19시 시작)
+- 상태: 후보(ready + `stage: candidate`), 설계 강도 하나로 고정한 evaluation 모드, 녹화 대기 큐에 추가(note: 새 테스트베드 첫 시나리오, 흔적 표 실측과 119 보강 뒤, 3초 설정 적용 뒤. 2026-12-09 새 평시 정정 뒤: 장애 구간이 KST 05:40~07:00 안, §0)
 - 주입 수단: 기존 실행기 `vmdb.lock` 에 새 모드 `drop-index`(운영자 경로의 DDL, preflight 부하 검사, 되돌리기는 카탈로그에서 읽은 같은 정의로 다시 만들기)와 첫 계약. 동반 부하 없음(상주 부하가 피해를 낸다)
+
+## 0. 새 평시 정정 (2026-12-09, 이 절이 §7 평시 값과 §9 의 옛 계산을 대체한다)
+
+배경: testbed-services 77bb1be(T 14:36, S 14:38 KST 적용)가 상주 부하에 로그인 없는 조회 시나리오 browse(저점 10 ~ 피크 60 rps: 접수번호 조회 45, 공개 검색 35, 구절 검색 15, 통계 5)를 더했다. baseline(옛 여정, 5 ~ 30 rps)은 그대로다. 그래서 접수번호 조회는 초당 0.30R + 0.45B 로 시각마다 약 4배가 됐다(피크 16시 9.0 → 36.0, 저점 4시 1.5 → 6.0, 정본 `vm-testbeds.md` "피해 계산").
+
+### 0-1. 새 평시 실측 (119, 2026-12-09 14:40 ~ 16:15 KST, 5분 평균)
+
+| 자리 | 값 | 조회 |
+|---|---|---|
+| dbsvr01 CPU `sms.cpu.utilization` | 중앙 28.6%(28 ~ 32.7, 첫 창 2.2 는 부하기 재시작 직후), user 27.5% | VM `avg_over_time({__name__="sms.cpu.utilization",host_name="192.168.131.31"}[5m])` step 300 |
+| dbsvr01 1분 부하 | 중앙 1.15, 최대 1.47 | 같은 꼴 `sms.cpu.load_average_1m` |
+| dbsvr01 iowait, ESTABLISHED | 0.09%, 19 ~ 20 | `sms.cpu.wait_utilization`, `sms.netstat.established_count` |
+| postgres 프로세스 표본 | 표본당 16.4개, cpu_pct 평균 6.7(한 코어 기준), p99 22.8, 최대 26.7 | CH `SELECT host_name, name, count() c, uniqExact(ts) t, round(c/t,1), round(max(cpu_pct),1), round(avg(cpu_pct),2), round(quantile(0.99)(cpu_pct),1) FROM lucida.process_snapshot WHERE ts > toDateTime('2026-12-09 05:40:00') AND host_name='192.168.131.31' GROUP BY 1,2` |
+| dbsvr01 이 받은 5432 연결(WAS 주소별, 표본당) | wassvr01 5.2, wassvr02 5.2 | CH `SELECT host_name, remote_addr, state, count()/uniqExact(timestamp) FROM lucida.host_connections WHERE timestamp > toDateTime('2026-12-09 05:40:00') AND host_name='192.168.131.31' AND direction='in' AND local_port=5432 GROUP BY 1,2,3` |
+| 로그 감시 5xx, 'Pool empty', 느린 요청 WARN | 0, 0, 0(ERROR 는 fwupd, update-notifier 잡음 몇 줄) | CH `lucida_logs_local`, `event_source='log_monitor'`, `host_name LIKE '192.168.131.%'`, 12-09 05:40 UTC 뒤 |
+| websvr01, WAS CPU | 3.7%, 4.1% | `sms.cpu.utilization` |
+
+- 밤 저점(KST 4시) DB CPU 는 아직 실측이 없다(설계 목표 4 ~ 8%). 원자료 scratchpad `fix02/baseline-summary.md`, `baseline-vm.txt`, `proc.txt`, `conn.txt`, `logs.txt`, `hours.txt`.
+- 옛 평시(11-27 조회, §7 표)와 견주면: DB CPU 약 0.7% → 약 29%, 1분 부하 0.4 이하 → 약 1.2, postgres cpu_pct 평균 0.2 → 6.7. 풀 연결(WAS 당 5)과 로그 감시 잡음은 그대로다. 그래서 정답지 근거 칸의 "평시 약 1% 에서 약 100%", "0.4 이하에서 수십", "평시 16개, 최대 1.88%", "5 에서 약 40", "10초 이상", "7일 N줄" 은 모두 "녹화 앞 구간 같은 시각대보다 크게 올라 포화 쪽으로", "논리 코어 수를 넘어", "풀 상한 쪽으로" 같은 방향과 문턱 문장으로 바꿨다(2026-12-09 사용자 결정의 근거 칸 규칙).
+
+### 0-2. 새 피해 계산과 모의
+
+- 모의: scratchpad `fix02/sim-F81-R/sim2.py`(옛 `sim.py` 를 고침: k6 시나리오 둘을 각자 maxVUs 150 으로, browse 비중 그대로, 구절 검색은 평시에도 DB CPU 0.12초를 쓰는 질의로 넣어 피크 평시 DB 약 1.1 코어 = 실측 약 28% 에 맞춤), `sweep2.py`, 결과 `sweep2.out`. 시각 12개(R, B) x C(0.55, 0.77, 1.0, 1.3, 1.8) x 씨앗 둘, 주입 60초, 900초, 30초 창.
+- 결과 요약(주입 120초 뒤 창):
+
+| KST 시(R, B, 합계) | 조회/초 | 조회 비정상 최소 | 30초 창 5xx | 30초 창 0(10초 초과) | 신청 0 합계 | 신청 최대 |
+|---|---|---|---|---|---|---|
+| 4시(5, 10, 15) | 6.0 | C 0.55 는 0.00, C ≥ 0.77 은 1.00 | 79 ~ 293 | 66 ~ 150 | 0 | 3.0초 |
+| 3, 5시(6, 11, 17) | 6.8 | C 0.55 는 0.00, C ≥ 0.77 은 1.00 | 135 ~ 350 | 66 ~ 150 | 0 | 3.0초 |
+| 2, 6시(7, 14, 21) | 8.4 | 모든 C 1.00 | 117 ~ 466 | 66 ~ 206 | 0 | 3.0초 |
+| 1, 7시(9, 18, 27) | 10.8 | 1.00 | 12 ~ 383 | 186 ~ 703 | C 0.77 이하 0 ~ 1, C ≥ 1.0 44 ~ 565 | 10초 |
+| 0, 8시 이후(11 ~ 30, 23 ~ 60) | 13.6 ~ 36 | 1.00 | 거의 0 | 약 770 ~ 900(전부) | 창마다 거의 전부 | 10초 |
+
+- 새로 생긴 갈림: 풀이 찬 뒤 다른 요청은 WAS 에서 풀을 3초 기다린다. 그동안 웹 서버 작업자(event MPM 기본 150)를 쥔다. 작업자 수요 ≈ 합계 rps x 3초 + 표 읽기를 쥔 연결 약 80 이다. 합계 21 rps 면 약 143 으로 150 안이고, 27 rps 면 약 161 로 넘는다. 넘으면 새 요청이 웹 서버 접수 줄에서 기다리고(부하기가 포기한 요청도 Apache 는 나중에 받아 처리해 작업자를 쓴다) 줄이 끝없이 늘어 모든 요청, 곧 러너가 보는 신청까지 10초 시간 초과(0)가 된다. 러너 필수 중단(entry_status 0, 2틱)에 걸려 장애 녹화가 안 된다. 옛 평시에서는 피크 30 rps 에서도 약 170 이라 신청 최대 7초였다(§9-4).
+- 기전은 그대로 선다: 제약을 지우면 조회가 표 전체를 읽고, 조회 초당 약 6건 이상이면 코어 4개를 넘어 CPU 가 차고 풀이 찬다. 바뀐 것은 피해가 너무 커서 필수 중단에 걸리는 시각대가 생긴 것이다(KST 07 ~ 23시, 합계 27 rps 이상).
+
+### 0-3. 강도와 시각 조건 (새 값)
+
+- 실행기 preflight 에 상한을 더했다: `max_reads_per_min` 560(약 초당 9.3, 조회 몫 0.4 로 합계 약 23 rps, 작업자 수요가 150 에 닿는 점). 하한 `load_pct` 120 은 그대로. 그래서 통과 띠는 "조회 x 한 번 읽기 ≥ 4.8 코어, 조회 ≤ 분당 560" 이다. stderr 에 'reads N a minute, at most 560' 한 줄을 더 남긴다(`vmdb_executor_common.py` DDL_BODY check, `vmdb_lock_executor.py` CONTRACTS, profiles.json, controllers.json, metadata injected_fault 세 곳 일치).
+- 시각별: 4시(조회 6.0/초) 하한 통과에 C ≥ 0.8, 5시(6.8) C ≥ 0.71, 6시(8.4) C ≥ 0.57 이 필요하다(dbsvr01 C 추정 0.9 ~ 1.3, §4-2). 상한은 6시 504/분으로 통과, 7시 648/분으로 거절. 6초 창의 흔들림(약 ±15 ~ 20%)으로 6시에 가끔 거절될 수 있고(안전한 쪽), 7시에 드물게 통과할 수 있다(그때 C ≤ 0.77 이면 모의상 신청 0 은 창 25개에 0 ~ 1건).
+- 녹화 대기 큐 note: 장애 구간(주입 ~ cleanup, 약 12 ~ 20분)이 KST 05:40 ~ 07:00 안에 들게 집어 간다(1차 정정의 05:15 를 2차 평가 권고로 05:40 으로 옮김, 아래 k6 위상). 앞 경계는 야간 보관 배치(02:20 ~ 05:00)와 03:30 백업이 끝난 뒤, 뒤 경계는 부하기의 시각 표가 합계 27 rps 로 바뀌는 07시다(부하기는 1시간 k6 실행을 이어 돌려 경계가 정각에서 밀릴 수 있으나 07시 전 시작분은 6시 값이라 늦어지는 쪽이 안전). 녹화의 평시 앞 구간 2시간은 야간 배치와 겹치나 그것은 평시 그대로의 모습이다.
+- k6 위상(2026-12-09 2차 평가 권고): entrypoint.sh 는 KST 시를 k6 1시간 반복을 시작할 때 읽는다. 77bb1be 를 14:36~14:38 KST 에 적용해 반복은 약 xx:37 에 시작한다(부하기 재시작마다 바뀐다). 그래서 05:15 ~ 약 05:37 에는 4시 값(baseline 5, browse 10, 조회 초당 6.0)이 돈다. 이때 preflight 수요는 6.0 x 약 0.8초 = 약 4.8 코어로 코어 4개의 120% 에 딱 걸려, 6초 표본(조회 평균 약 36건, 포아송 표준편차 약 6)으로 약 절반이 거절된다. 운영 하네스는 같은 사유로 두 번 실패하면 hold 로 두므로 시각 조건을 05:40 으로 옮겼다. 05:37 ~ 06:37 반복은 5시 값(조회 초당 6.8, 분당 408), 06:37 ~ 07:37 반복은 6시 값(분당 504)이다. 평가자 다시 돌림(시드 11 ~ 13)에서 R6 B11, R7 B14 는 C 0.8 ~ 1.3 모두 조회 비정상 최소 1.00, 신청 0 이 0건, 신청 최대 3.0초, R9 B18(7시 값, 분당 648)은 C 1.0 에서 신청 0 이 48 ~ 94건이라 상한이 7시 값을 가른다. 그날 loadgen 기록의 반복 시작 시각을 보고 주입한다.
+- 하루 창이 좁다(약 1시간 20분). preflight 가 범위 밖이면 변경 없이 거절하므로 깨진 녹화는 없다.
+- 상한 560 은 절벽 바로 아래다(2026-12-09 1차 평가 다시 돌림, 시드 3 ~ 5): 조회 분당 549(R8 B15)까지 신청 최대 3.0초, 분당 576(R8 B16)에서는 C 1.3 일 때 신청 최대 5.8 ~ 9.2초로 10초 문턱 바로 아래다. 상한은 절벽(약 576)보다 약 3% 아래이고, 6초 probe 의 조회 수는 6시 평균 약 50건에 표준편차 약 5.4(약 ±11%)라 상한만으로는 절벽을 가르지 못한다. 6시(실제 분당 504, 절벽보다 약 13% 아래)에도 probe 흔들림으로 거절이 난다(안전한 쪽). 탐침은 두 번 돈다(2026-12-09 3차 평가 권고): 실행기 preflight 때 한 번, 주입 직전 arm 이 check 를 다시 돌 때 한 번(vm_executor_common.py OPERATOR_DISPATCH 의 run 이 node_call arm 을 부르고 NODE_DISPATCH 의 arm 이 check 를 다시 부른다). 둘 다 통과해야 주입된다. 평가자 몬테카를로(도착 일정 간격, 조회 30%, 45% 이항, 통계 반영 흔들림 0 ~ ±1초) 기준 두 번 통과율: 6시 값(분당 504) 0.63 ~ 0.76(한 번 0.79 ~ 0.87), 5시 값(분당 408)은 상한에 거의 안 걸리고 하한이 C 에 달려 C 0.8 이면 0.57 ~ 0.71, C 0.9 이상이면 0.84 ~ 0.99. 그래서 시도마다 약 1/4 ~ 1/3 이 주입 전에 멈출 수 있고(같은 사유 두 번이면 hold), 5시 값이 도는 약 05:40 ~ 06:25 에 주입하면 상한에 덜 걸린다. 6시 뒤 늦은 시작을 막는 실제 방어는 상한이 아니라 큐 note 의 시각 조건(장애 구간 07:00 전 끝)이다. 오르는 시각대라 k6 1시간 반복이 약 xx:37 에 시작해도 실제 부하는 시계 시각 값 이하다(안전한 쪽).
+- 성공 조건 그대로: 조회 비정상 비율 ≥ 0.5, 3틱. 6시 모의에서 첫 30초 창 0.58 ~ 1.00, 다음 창부터 1.00. 30초 창 조회 최소 약 160 ~ 236 건이라 비율이 흔들리지 않는다. 회복 문턱 0.1: 평시 창별 값은 없는 번호 1% 로 옛 평시보다 작다(조회가 많아 표본이 큼).
+- 필수 중단: 05 ~ 07시 모의에서 신청 0 이 0건, 신청 최대 3.0초.
+- must_rule_out(achieved_rps < 2.0): 05 ~ 07시 달성 17 ~ 21 rps, 부하기 반복 버림 없음.
+- 첫 실행 확인에 더함: preflight stderr 의 'reads N a minute' 값(시각별 실측), 웹 서버 작업자가 정말 150 인지(Ubuntu 기본 `mpm_event.conf`, 템플릿에 MPM 설정 없음), 신청 응답 최대 시간.
 
 ## 1. 요약과 비유
 
@@ -60,11 +108,11 @@ SMS 전용 민원 포털은 웹(websvr01), WAS 두 대(wassvr01, wassvr02), DB(d
 
 ### 4-1. 사슬
 
-1. 계기(dbsvr01): 실행기(opsjob, 상시 관리 연결 192.168.133.31)가 preflight 부하 검사(§9-2)를 통과시키고 제약 정의를 카탈로그에서 읽어 가드를 먼저 건다. 이어 러너가 운영자 단말(192.168.122.21, S 관리망에서 192.168.133.5)에서 sysop 으로 새 ssh 로그인(pty)을 열고 `sudo -u postgres psql -X -d petition -c 'ALTER TABLE petition DROP CONSTRAINT petition_receipt_no_key'` 를 친다(`scripts/scenarios/profiles/vmdb_lock_executor.py:34-43` CONTRACTS["F81-R"], `vmdb_executor_common.py` DDL_BODY).
+1. 계기(dbsvr01): 실행기(opsjob, 상시 관리 연결 192.168.133.31)가 preflight 부하 검사(§9-2)를 통과시키고 제약 정의를 카탈로그에서 읽어 가드를 먼저 건다. 이어 러너가 운영자 단말(192.168.122.21, S 관리망에서 192.168.133.5)에서 sysop 으로 새 ssh 로그인(pty)을 열고 `sudo -u postgres psql -X -d petition -c 'ALTER TABLE petition DROP CONSTRAINT petition_receipt_no_key'` 를 친다(`scripts/scenarios/profiles/vmdb_lock_executor.py:43-52` CONTRACTS["F81-R"], `vmdb_executor_common.py` DDL_BODY).
 2. 스키마: `civil-petition/db/schema.sql:27` `receipt_no varchar(20) NOT NULL UNIQUE` 가 유일 제약 `petition_receipt_no_key` 와 그 색인을 만든다. 같은 열의 다른 색인은 없다(보관 표의 `petition_archive_receipt_idx` 는 다른 표).
 3. 질의: `PetitionRepository.java:48-53` findByReceipt `... FROM petition p JOIN department d ON d.dept_id = p.dept_id WHERE p.receipt_no = ?`. 경로 `PortalController.java:74-81` GET /api/petitions/{receiptNo}(로그인 없음). 부하기 `loadgen/script.js:186-192` lookup(시간 제한 10초), 여정 30%(`script.js:273-282`).
 4. 계획 바뀜(104 docker 실측, §4-2): 색인 조회 0.6ms → 병렬 순차 읽기(작업자 2) 344~364ms, 직렬 802ms, 버퍼 188,903 쪽(표 전체).
-5. CPU: 조회 수요 = 초당 조회 × 한 번의 CPU. 상주 부하(`loadgen/entrypoint.sh:20-35` KST 시각별 rps: 0시 11, 4시 5, 10시 18, 11시 21, 12시 24, 14시 28, 15~17시 30, 21시 21, 22시 18)의 30%. 21 rps 이상이면 초당 약 6.3건 × 약 0.77~1.3 CPU초 = 4.9~8.2 코어 > 4(§9-1).
+5. CPU: 조회 수요 = 초당 조회 × 한 번의 CPU. 상주 부하(`loadgen/entrypoint.sh:24-39` KST 시각별 rps: 0시 11, 4시 5, 10시 18, 11시 21, 12시 24, 14시 28, 15~17시 30, 21시 21, 22시 18)의 30%. 21 rps 이상이면 초당 약 6.3건 × 약 0.77~1.3 CPU초 = 4.9~8.2 코어 > 4(§9-1).
 6. 풀: `civil-petition/deploy/templates/was/petition-context.xml:9-15` minIdle 5, maxActive 40, maxWait 3초, PgJDBC connectTimeout, loginTimeout 3초, socketTimeout 없음. 표 읽기가 쌓이면 연결을 10~20초 쥐고(부하기가 10초에 포기해도 질의는 끝까지 돈다) 풀이 찬다. 나머지 요청은 3초 뒤 'Timeout: Pool empty. Unable to fetch a connection in 3 seconds' → `ApiExceptionHandler.java:23-26` 503(신청과 처리는 @Transactional 이 연결을 못 열어 500).
 7. 느린 요청 줄: `SlowRequestFilter.java:17-30` 3초 넘은 요청은 끝날 때 WARN `slow request method=GET uri=/petition/api/petitions/CP... status=200 took_ms=...`. 풀 대기 실패는 약 3초라 경계에 걸쳐 WARN 이 될 수도 있다(11-26 S 풀 고갈 때 실제로 WARN 1,033 줄).
 8. 웹: websvr01 Apache(event MPM, Ubuntu 기본 작업자 150, 프록시 시간 제한 30초)가 WAS 응답을 그대로 돌려준다. 접근 로그 감시 패턴 `" 5[0-9][0-9] ` 이 5xx 를 잡는다.
@@ -106,7 +154,7 @@ dbsvr01 의 한 번 비용 추정: 통계 배치의 비(1.15~1.65)를 곱해 약
 
 ## 7. SRE 가 데이터로 원인을 찾는 길 (합격 기준)
 
-알람과 AI 설정과 상관없이 119 에 쌓인 데이터만으로 간다. 장애 때 모양은 모두 "시험 실행에서 확인"(흔적 표 실측 전)이다. 평시 값은 2026-11-27 KST 조회. 로그 감시 7일은 S 시험 구간 둘(11-26 09:00~12:30 KST 풀 고갈, 11-27 20:55 KST 이후 F80-P 실행)을 뺀 값이다.
+알람과 AI 설정과 상관없이 119 에 쌓인 데이터만으로 간다. 장애 때 모양은 모두 "시험 실행에서 확인"(흔적 표 실측 전)이다. 평시 값은 2026-11-27 KST 조회(옛 평시. 2026-12-09 새 평시 값은 §0-1, 장애 때 모양의 CPU, 부하 평균 기대는 그대로). 로그 감시 7일은 S 시험 구간 둘(11-26 09:00~12:30 KST 풀 고갈, 11-27 20:55 KST 이후 F80-P 실행)을 뺀 값이다.
 
 | 단계 | 질문 | 어느 표, 칸, 대상 번호 | 평시 값(119 실조회) | 장애 때 모양 |
 |---|---|---|---|---|
@@ -160,6 +208,8 @@ WHERE timestamp > toDateTime('2026-11-27 10:30:00') AND timestamp < toDateTime('
 
 ### 9-1. 피해가 나는 이유: 서비스 자신이 CPU 를 쓴다
 
+(아래 표와 모의는 옛 평시(12-09 이전, baseline 만) 기준이다. 기전 설명은 그대로 맞고, 시각별 수치와 모의는 §0-2 가 대체한다.)
+
 - 앞서 막힌 카드("DB 서버의 별도 작업이 CPU 를 다 씀")는 별도 프로세스 몇 개가 CPU 를 먹어도 CFS 가 앱 백엔드에 공정한 몫을 주어 몇 ms ~ 수십 ms 만 느려졌다. 여기서는 CPU 를 쓰는 것이 앱의 조회 질의 그 자체다. 조회가 요구하는 총 CPU(초당 조회 λ × 한 번 C)가 코어 4개를 넘으면 처리량은 초당 4/C 건에 묶이고 남는 조회가 쌓인다. 공정 분배는 쌓인 조회를 고르게 느리게 할 뿐 줄여 주지 않는다.
 - 한도가 찬다: 쌓인 조회가 연결을 쥐어 두 풀(각 40)이 찬다. 읽기 상한(socketTimeout)이 없어 부하기가 10초에 포기해도 질의는 끝까지 돈다. 풀이 찬 뒤 다른 요청은 maxWait 3초 뒤 실패한다.
 - 계산(λ = 0.3 × R, 처리 가능 4/C):
@@ -198,7 +248,7 @@ WHERE timestamp > toDateTime('2026-11-27 10:30:00') AND timestamp < toDateTime('
 - 동반 부하로 rps 를 올리는 길은 쓰지 않았다: 진입 트래픽이 평시의 두 배가 되면 "부하 급증" 이 두 번째 원인 후보가 되고(웹 NIC, WAS CPU 에 보임), 원본(평소 트래픽에서 CPU 100%)과도 다르다.
 - 대신 실행기 preflight 가 실행마다 dbsvr01 에서 잰다: ① 그 색인을 탄 조회 수(`pg_stat_user_indexes.idx_scan`)의 약 6초 증가분 → 초당 조회 ② 직렬 표 전체 읽기 한 번(`max_parallel_workers_per_gather=0`, 색인 계획 끔, 색인 첫 열 비교)의 시간 → C ③ 둘의 곱이 `nproc × load_pct(120)%` 이상일 때만 통과. 결과는 stderr 한 줄('reads N in M ms, one scan S ms, demand D of E milli-cores')로 러너 기록에 남는다. 104 docker 로 실제 PostgreSQL 에 돌려 확인: 초당 약 5건에서 3,851 대 4,800 으로 거절, 초당 약 15건에서 12,094 대 4,800 으로 통과.
 - 이 검사가 남기는 것: 실행기 psql 한 번(postgres 계정, 0.8~1.3초 CPU 한 코어)과 6초 대기. 실행기 호출을 10초 안에 끝내는 규칙(설계 §6-2 표본 줄)을 지킨다. 느린 문장 줄(LOG)이 dbsvr01 로컬 서버 로그에 남을 수 있으나 119 에 가지 않는다.
-- 결과적으로 preflight 가 통과시키는 시각은 상주 부하 약 21 rps 이상, KST 약 11~21시다(C 가 1.3 이면 9시부터). 다만 측정 창 6초와 PostgreSQL 통계 반영 지연(유휴 백엔드는 최대 약 10초 뒤 반영)으로 측정값이 약 ±20% 흔들리고, 120% 문턱이 모의의 갈림 경계(약 1.05배)에 가깝다. 그래서 문턱은 그대로 두고 녹화 대기 큐 note 의 집어 갈 시각을 KST 13~19시(26 rps 이상, 수요 1.5배 이상)로 좁혔다. 피크 30 rps 에서도 신청 최대 7초라 필수 중단에 닿지 않는다(§9-4).
+- (옛 평시 계산, 2026-12-09 부터는 §0-3 이 대체) 결과적으로 preflight 가 통과시키는 시각은 상주 부하 약 21 rps 이상, KST 약 11~21시다(C 가 1.3 이면 9시부터). 다만 측정 창 6초와 PostgreSQL 통계 반영 지연(유휴 백엔드는 최대 약 10초 뒤 반영)으로 측정값이 약 ±20% 흔들리고, 120% 문턱이 모의의 갈림 경계(약 1.05배)에 가깝다. 그래서 문턱은 그대로 두고 녹화 대기 큐 note 의 집어 갈 시각을 KST 13~19시(26 rps 이상, 수요 1.5배 이상)로 좁혔다. 피크 30 rps 에서도 신청 최대 7초라 필수 중단에 닿지 않는다(§9-4).
 
 ### 9-3. 판정과 강도
 
@@ -213,6 +263,8 @@ WHERE timestamp > toDateTime('2026-11-27 10:30:00') AND timestamp < toDateTime('
 - 안전: 실행기 가드(U8)가 변경보다 먼저 걸리고, 기한(max_injection_duration + 600초 = 30분)이 되면 root 가 같은 정의로 만든다(104 docker 실제 PostgreSQL 로 가드 되돌리기를 돌려 확인). 정의는 변경 직전 카탈로그에서 읽어 `/var/lib/opsjobs/ddl-petition_receipt_no_key.sql` 에 두고 다음 부팅에 지운다.
 
 ### 9-4. 러너 필수 중단 조건(entry_status 0)에 걸리지 않는 이유
+
+(옛 평시 기준. 새 평시에서는 합계 27 rps 이상이면 웹 서버 작업자가 차 신청이 0 이 되므로 §0-2, §0-3 의 상한과 시각 조건이 이 절을 대체한다.)
 
 - entry_status 는 상주 부하의 마지막 신청 응답 상태다. 0 은 10초 안에 응답이 없을 때다.
 - 신청은 지운 색인과 무관한 INSERT 다(nextval, petition 과 history 쓰기). 풀에서 연결을 얻으면 CPU 가 찬 서버에서도 짧게 끝나고(1ms 남짓의 CPU 가 수십 개 백엔드와 공정 분배로 수십~수백 ms), 3초 안에 못 얻으면 500 이다. 웹 서버 작업자 150 이 차 접수 줄에서 기다리는 시간을 더해도 모의 최대 7.0초(R 30, C 1.8)다. 모든 격자에서 신청 0 은 0건이다(§9-1 표).
@@ -287,5 +339,5 @@ F72-P 시트 §9-4 와 같다. 이 시나리오는 조회 자체가 피해 경�
 
 - S 의 wassvr01, wassvr02 에 앱 DB 기다림 3초 설정이 적용되고 재기준선이 끝났는지(§9-4).
 - 운영 러너(tb-ops)의 `CIVIL_PETITION_SMS_OPS` 가 켜져 있는지(F80-P 시트 §13 과 같음).
-- 한가한 시간에 집히면 흐름은 이렇다: 주입 전 실행기 preflight 가 실패하고(변경 없음, 운영자 로그인 없음), 운영 하네스가 resume 한 번이나 재실행 세 번 뒤 그 항목을 hold 로 둔다. 무한 대기나 깨진 녹화는 아니다. **사람이 정할 것**: 지휘 세션이 큐 순서를 시각(KST 13~19시)에 맞출지, 운영 하네스가 큐 note 의 시각 조건을 읽게 할지.
+- 한가한 시간에 집히면 흐름은 이렇다: 주입 전 실행기 preflight 가 실패하고(변경 없음, 운영자 로그인 없음), 운영 하네스가 resume 한 번이나 재실행 세 번 뒤 그 항목을 hold 로 둔다. 무한 대기나 깨진 녹화는 아니다. **사람이 정할 것**: 지휘 세션이 큐 순서를 시각(2026-12-09 정정 뒤 KST 05:40~07:00, §0-3)에 맞출지, 운영 하네스가 큐 note 의 시각 조건을 읽게 할지.
 - 운영자 sysop 이 dbsvr01 에서 `sudo -u postgres psql` 을 비밀번호 없이 칠 수 있는지(11-27 유지보수 줄에 `USER=postgres ; COMMAND=/usr/bin/psql` 이 있어 될 것으로 봄).

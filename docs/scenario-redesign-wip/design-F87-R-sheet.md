@@ -126,8 +126,8 @@ SMS 전용 민원 포털은 웹(websvr01), WAS 두 대(wassvr01, wassvr02), DB(d
 | 4. DB 쪽에서 무엇이 바뀌었나 | dbsvr01 PostgreSQL 로그 감시 `0fb375aa-...`(FATAL) | 7일 0줄 | 재시작의 'terminating connection due to administrator command' FATAL, 그 뒤 wassvr02 주소만 적힌 pg_hba 거부 FATAL(시도마다 한두 줄) |
 | 5. 누가 무엇을 바꿨나 | dbsvr01 auth.log 감시 `fb2b26aa-...`(WARN, 'COMMAND=') | sudo COMMAND 줄 하루 8~18(운영자의 점검, 로그 읽기 줄. 설정 파일 변경과 restart 줄 없음) | 운영자 sysop 의 cp -p pg_hba.conf, 옛 줄(/24)과 새 줄(192.168.131.21/32)을 값으로 가진 awk, cp, systemctl restart postgresql@16-main |
 | 6. 재시작 확인 | `process_snapshot`, dbsvr01(`ef2e9ef9-...`), name postgres | 표본마다 16, 같은 pid | 운영자 restart 줄 시각에 새 pid 와 시작 시각 |
-| 7. 연결 확인 | `host_connections`, dbsvr01, local_port 5432, remote_addr | 192.168.131.21 에서 5, 192.168.131.22 에서 5(1시간 표본 120 모두) | .21 출발은 다시 생기고 .22 출발은 평시 5 에서 거의 0 으로(초당 7~15번 거부되는 시도가 30초 표본에 잠깐 ESTABLISHED 로 잡힐 수 있음) |
-| 8. 다른 원인 배제 | VM `sms.cpu.utilization`, `sms.memory.*`, `/pgdata` 사용률, `sms.server.icmp_status`(dbsvr01, wassvr02), 두 WAS, websvr01 auth.log 감시 | 평시 | 그대로(DB 자원 문제, 망 단절, WAS 설정 변경 아님) |
+| 7. 연결 확인 | `host_connections`, dbsvr01, local_port 5432, remote_addr | 192.168.131.21 에서 5, 192.168.131.22 에서 5(1시간 표본 120 모두). 새 평시(12-09 14:40 ~ 16:30 KST, 표본 213) .21 5 ~ 7, .22 5 ~ 8(중앙 5) | .21 출발은 다시 생기고 .22 출발은 평시 5 에서 거의 0 으로(초당 7~15번 거부되는 시도가 30초 표본에 잠깐 ESTABLISHED 로 잡힐 수 있음) |
+| 8. 다른 원인 배제 | VM `sms.cpu.utilization`, `sms.memory.*`, `/pgdata` 사용률, `sms.server.icmp_status`(dbsvr01, wassvr02), 두 WAS, websvr01 auth.log 감시 | 평시. 새 평시(12-09 14:40 ~ 16:15 KST, 5분 평균) dbsvr01 CPU 중앙 28.6%(28 ~ 32.7, 대부분 browse 의 구절 검색), 1분 부하 약 1.15 | 포화나 바닥 없음, ICMP 와 보고 이어짐(DB 자원 문제, 망 단절, WAS 설정 변경 아님). dbsvr01 CPU 는 wassvr02 몫의 질의가 끊겨 평시보다 내려갈 수 있다 |
 
 조회 예(평시 dbsvr01 쪽 5432 연결):
 ```
@@ -167,10 +167,10 @@ FROM lucida.host_connections WHERE timestamp > now() - INTERVAL 1 HOUR
 
 ### 9-1. 피해가 나는 이유: 한 WAS 가 DB 길을 잃는다
 
-- 평시 부하 약 26~28 rps(저점 5, 피크 30), 대부분 DB 를 쓴다(정적 첫 화면 제외).
+- 평시 부하: 옛 평시(12-09 이전) 약 26~28 rps(저점 5, 피크 30). 새 평시(12-09 testbed-services 77bb1be 뒤) baseline 저점 5 ~ 피크 30 에 로그인 없는 조회 browse 저점 10 ~ 피크 60 이 더해져 합계 15 ~ 90 rps(하루 평균 약 53). 대부분 DB 를 쓴다(정적 첫 화면 제외). browse 요청도 쿠키가 없어 균형기가 요청마다 두 WAS 에 나눈다(§9-5).
 - pg_hba.conf 는 새 연결에만 적용된다. reload 였다면 wassvr02 풀의 기존 연결 5개가 maxAge 없이 계속 살아 피해가 나지 않거나, 부하가 몰려 풀이 6개째를 맺을 때만 들쭉날쭉 실패한다(강도를 고정할 수 없음, 원본이 사흘 늦게 드러난 것과 같은 성질). 운영자가 재시작으로 적용해 열린 연결이 모두 끊기고, wassvr02 의 다음 연결부터 거부된다.
 - wassvr02 의 요청마다 풀이 새 연결을 맺으려 하고 PostgreSQL 이 인증 단계에서 곧바로 거부한다(TCP 와 인증 교환 수 ms, PgJDBC 3초 상한에 닿지 않음). 풀은 실패를 기다리지 않고 예외를 내 503(신청과 처리 500)이 빠르게 돌아간다.
-- websvr01 균형기는 연결 실패만 구성원을 빼고 응답한 503 은 빼지 않는다(`render.py:463-464`, retry=30 은 연결 실패에만). 쿠키 없는 요청은 byrequests 로 두 WAS 에 번갈아, 세션이 wassvr02 에 고정된 사용자는 계속 wassvr02 로 간다. 그래서 요청 절반쯤이 실패한다: 평균 초당 약 14건(하루 중 약 2.5~15).
+- websvr01 균형기는 연결 실패만 구성원을 빼고 응답한 503 은 빼지 않는다(`render.py:463-464`, retry=30 은 연결 실패에만). 쿠키 없는 요청은 byrequests 로 두 WAS 에 번갈아, 세션이 wassvr02 에 고정된 사용자는 계속 wassvr02 로 간다. 그래서 요청 절반쯤이 실패한다: 옛 평시 평균 초당 약 14건(하루 중 약 2.5~15), 새 평시 하루 평균 초당 약 26건(하루 중 약 7.5~45).
 - "별도 작업이 CPU 를 쓴다" 꼴이 아니라 "길이 막힌다" 꼴이라 테스트베드가 한가해도 피해가 난다.
 
 ### 9-2. 러너 필수 중단 조건(entry_status 0)에 걸리지 않는 이유
@@ -183,7 +183,7 @@ FROM lucida.host_connections WHERE timestamp > now() - INTERVAL 1 HOUR
 - 강도: 계약 하나(옛 줄 → 192.168.131.21/32 줄), 10분 유지(min_hold 10m, settle 60s, timeout 15m, max_injection_duration 20m). 강도 찾기 사다리 없음.
 - 성공: `lookup_nonok_rate`(loadgen.read_step_status_rate, 접수번호 조회 단계, 쿠키 없는 공개 경로라 요청마다 두 WAS 에 나뉨) ≥ 0.3, 3틱. 설계 예상 약 0.5.
 - 배제: achieved_rps < 2.0(2틱), 중단: entry_status = 0(2틱), 회복: target_health 200, entry_status 200, lookup_nonok_rate < 0.1(2틱).
-- 모의(scratchpad `f87/sim_lookup.py`, 결과 `sim_lookup.out`, 비관적으로 나눔을 독립 무작위로 둠): wassvr02 몫 0.5 일 때 임의의 연속 3틱이 모두 0.3 이상일 확률 저점 5rps 0.990, 10rps 0.999, 20rps 이상 1.000. 몫이 0.4 로 치우쳐도 5rps 0.80, 10rps 0.94, 20rps 0.99 이고 10분(40틱) 안에 한 번 서면 되므로 성공한다. 평시(장애 없음) 창 최댓값 5rps 0.087, 30rps 0.036 이라 문턱 0.3 과 겹치지 않는다. 모의는 1분짜리 몰림 같은 평시의 튐을 넣지 않았다(성공 쪽으로는 영향이 작다).
+- 옛 평시(12-09 이전) 모의(scratchpad `f87/sim_lookup.py`, 결과 `sim_lookup.out`, 비관적으로 나눔을 독립 무작위로 둠): wassvr02 몫 0.5 일 때 임의의 연속 3틱이 모두 0.3 이상일 확률 저점 5rps 0.990, 10rps 0.999, 20rps 이상 1.000. 몫이 0.4 로 치우쳐도 5rps 0.80, 10rps 0.94, 20rps 0.99 이고 10분(40틱) 안에 한 번 서면 되므로 성공한다. 평시(장애 없음) 창 최댓값 5rps 0.087, 30rps 0.036 이라 문턱 0.3 과 겹치지 않는다. 모의는 1분짜리 몰림 같은 평시의 튐을 넣지 않았다(성공 쪽으로는 영향이 작다). 새 평시 모의는 §9-5(조회가 약 4 배라 저점에서도 1.000).
 - 신청 단계는 성공 조건에 쓰지 않는다(장애 중 로그인 상태가 바뀌면 신청 수가 흔들린다, F72-P, F84-R 과 같은 이유).
 - 녹화 시각: KST 02~05시(야간 보관 배치, 백업)를 피한다. 피해가 비율이라 그 밖의 시간대는 어디든 선다.
 
@@ -193,8 +193,24 @@ FROM lucida.host_connections WHERE timestamp > now() - INTERVAL 1 HOUR
 2. wassvr01 이 재시작 뒤 몇 초 안에 다시 붙는가(testOnBorrow 검증 간격 30초 동안 끊긴 연결로 실패하는 몫).
 3. 조회 비정상 비율이 약 0.5 인가(byrequests 나눔).
 4. 연결 표본의 dbsvr01 쪽 192.168.131.22 출발 5432 연결이 0 으로 남는가.
-5. FATAL 줄 양(wassvr02 요청 초당 약 7~15 × 한두 줄): 로그 감시가 받아 내는가.
+5. FATAL 줄 양(wassvr02 요청 초당 옛 평시 약 2.5~15, 새 평시 약 7.5~45 × 한두 줄): 로그 감시가 받아 내는가, 밀려 건너뛰는 일('bytes of this log were skipped')이 있는가. 장애 동안 dbsvr01 CPU 가 녹화 앞 구간보다 얼마나 내려가는가(wassvr02 몫의 질의가 끊김).
 6. 119 전달 확인: dbsvr01 PostgreSQL 로그 감시(`0fb375aa-e758-4101-a680-6cfb43b719a1`)와 wassvr02 Tomcat 접근 로그 감시(`0c4c7c2b-506a-4c1a-9368-23dc40e18120`)는 11-30 뒤 119 에 0줄이다(2026-12-09 재조회, `lucida_logs_local` 의 `event_source='log_monitor'` 를 서버 대상 번호와 파일 경로로 셈). 정답지 must_support 2, 3, 5번과 must_rule_out 4번이 이 둘이 줄을 '남긴다' 를 근거로 쓰므로 **첫 실행에서 전달을 확인한다**. 안 오면 그 근거를 사람이 다시 본다(원인 추적 길은 auth.log 감시의 운영자 줄, 프로세스 표본, 연결 표본, wassvr02 앱 로그 ERROR 로도 이어진다). wassvr01 앱 로그(`d2063720-6a36-4452-b3d5-64a2d2167207`)와 wassvr01 Tomcat 접근 로그(`86fc8dcd-5b23-4ece-8c0c-8bfcada414e0`) 감시도 0줄이라 '오류 없음' 근거에서 뺐다. 같은 감시의 '녹화 앞 구간에는 이 꼴이 없다' 는 '생긴다' 와 묶어 '전달이 확인되면' 조건으로만 정답지에 남겼다(2차 평가 반영).
+
+### 9-5. 새 평시(2026-12-09, testbed-services 77bb1be) 다시 계산
+
+평시 부하가 올라갔다: baseline(옛 여정) 저점 5 ~ 피크 30 rps 에 로그인 없는 조회 browse(접수번호 조회 45, 공개 검색 35, 구절 검색 15, 통계 5) 저점 10 ~ 피크 60 rps 가 더해져 합계 15 ~ 90 rps(하루 평균 약 53). 접수번호 조회는 초당 0.30 x baseline + 0.45 x browse 로 저점 6.0, 9시 17.2, 11시 25.2, 피크 36.0(옛 평시 1.5 ~ 9.0). 실측은 scratchpad `fix02/baseline-summary.md`(119, 12-09 14:40 ~ 16:15 KST): dbsvr01 CPU 중앙 28.6%, 1분 부하 약 1.15, postgres 표본당 16.4, 5432 연결 WAS 마다 5 ~ 8(중앙 5), WAS CPU 약 4.1%, 로그 감시 5xx, 'Pool empty', 느린 요청 0줄.
+
+```
+SELECT host_name, remote_addr, min(c), quantile(0.5)(c), max(c), count() FROM (SELECT host_name, timestamp, remote_addr, count() c
+FROM lucida.host_connections WHERE timestamp > toDateTime('2026-12-09 05:40:00') AND host_name='192.168.131.31' AND direction='in'
+  AND local_port=5432 AND state='ESTABLISHED' AND remote_addr IN ('192.168.131.21','192.168.131.22') GROUP BY 1,2,3) GROUP BY 1,2
+→ 192.168.131.21 5 5 7 213 / 192.168.131.22 5 5 8 213
+```
+
+- 기전: 그대로 선다. browse 요청도 JSESSIONID 가 없어 균형기가 요청마다 두 WAS 에 나누므로(byrequests), wassvr02 로 간 browse 요청도 즉시 인증 거부로 실패한다. 실패 몫은 옛 평시와 같이 약 절반이고 부하 크기와 상관없다. 강도(계약 한 줄), 성공 문턱 0.3, 회복 문턱 0.1, 배제 achieved_rps < 2.0(합계 저점 15 의 약 13%), 녹화 시각 조건(02 ~ 05시 피하기)은 바꿀 까닭이 없다.
+- 판정 모의(scratchpad `fix02/sim-F87-R/sim_lookup_new.py`, 결과 `sim_lookup_new.out`, 옛 모의와 같은 꼴, 조회 초당만 새 값): 몫 0.5 일 때 임의의 연속 3틱이 모두 0.3 이상일 확률 저점, 9시, 11시, 피크 모두 1.000(3틱 최소값 하위 1% 0.406 ~ 0.462). 몫 0.4 로 치우쳐도 저점 0.9965, 그 밖 1.000. 평시 창 최댓값 저점 0.042, 피크 0.021. 문턱 0.3 이 옛 평시보다 더 넉넉히 가른다.
+- 피해 양: wassvr02 로 가는 요청 초당 약 7.5 ~ 45(옛 평시 2.5 ~ 15)가 즉시 실패하고, 그만큼 PostgreSQL 인증 거부 FATAL(시도마다 한두 줄)과 wassvr02 앱 ERROR, 접근 로그 5xx 가 생긴다. 10분에 감시 줄 약 2.7만 ~ 16만 줄(실패 요청마다 약 6 줄)로 옛 평시의 약 3 배다. 앱 로그 감시가 밀려 일부를 건너뛸 수 있어 첫 실행 확인 항목에 더했다(근거 칸은 줄이 '들어온다, 이어진다' 로 적혀 있어 줄 수에 기대지 않는다).
+- 대조 문장: 장애 동안 dbsvr01 CPU 는 wassvr02 몫의 질의(구절 검색 포함)가 끊겨 평시(약 28%)보다 내려갈 수 있다. 정답지 근거 칸은 이미 'CPU 가 포화되지 않고 메모리가 바닥나지 않으며(재시작으로 내려갈 수 있다)' 로 적혀 있어 옛 평시를 전제로 한 문장이 없다. 근거 칸은 바꾸지 않았고, design_notes 의 '실패 요청 평균 초당 약 14건(하루 중 약 2.5~15)' 을 새 평시 값으로 고쳤다. infra_anchor 의 평시 값에 새 평시 실측을 더했다. wassvr01 이 혼자 받는 몫은 그대로라(균형기가 응답한 5xx 를 빼지 않아 wassvr01 로 넘기지 않는다) wassvr01 쪽 풀과 CPU 에는 새 부담이 없다.
 
 ## 10. 설계 원칙 §5 점검표
 

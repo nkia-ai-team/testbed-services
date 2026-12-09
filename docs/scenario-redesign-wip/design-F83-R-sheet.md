@@ -16,6 +16,7 @@ summary: 민원 포털(civil-petition) DB 서버 db01(8GB, 스왑 없음)에서 
 - id `F83-R`, slug `f83-r-petition-db-job-memory-thrash-hypervisor-reset`, 도메인 `civil-petition`(SMS + NMS 테스트베드)
 - 사용자와 정한 카드: C11 "SMS + NMS db01 이 메모리 바닥으로 먹통, 하이퍼바이저로 되살림"(C8 대체, 지시 `~/dev/testbed-ops/v4/scenario-design/brief-C11-db-freeze.md`)
 - 상태: 후보(ready + `stage: candidate`), 설계 강도 하나로 고정한 evaluation 모드, 녹화 대기 큐에 추가(note: 새 테스트베드 첫 시나리오, 흔적 표 실측과 119 보강 뒤 녹화)
+- 2026-12-09 새 평시(상주 부하 15~90 rps, db01 CPU 약 20~30%) 정정: §9-7. 강도와 문턱은 그대로, 녹화 시각을 장애 구간 KST 07:30~10:00 로 좁혔다(웹 서버 작업자 상한, 23시 창은 평가 권고로 뺌), 근거 칸에서 페이지 폴트와 작업 크기 숫자를 뺐다
 - 주입 수단: 기존 실행기 `vmhost.job` 에 새 모드 `memload`(이름 붙은 유닛으로 도는 python3 작업, 파일 캐시를 한 띠에 묶음)와 첫 계약, 66 도우미 `t4-hv-exec` 에 새 동작 `vm-check`, `vm-state`, `vm-hold`, `vm-reset`, `vm-release`(QMP system_reset). 동반 부하 없음(상주 부하가 피해를 낸다)
 
 ## 1. 요약과 비유
@@ -106,10 +107,10 @@ db01 에서 일회성 데이터 작업(이름 붙은 유닛 `petition-export`, r
 
 | 단계 | 질문 | 어느 표, 칸, 대상 번호 | 평시 값(119 실조회) | 장애 때 모양 |
 |---|---|---|---|---|
-| 1 | 사용자가 실패하나 | CH `lucida.lucida_logs_local`(`event_source='log_monitor'`), web01 접근 로그 감시 `d510390b-d2d3-4da4-9f1b-64af8cd16bdd`(패턴 `" 5[0-9][0-9] `), Tomcat 접근 로그 `69ebf84f-81c2-42f0-b45d-a49f93804e1f`(was01), `63de5bcc-f7cf-478b-ba1e-d9f044a70730`(was02) | 11-27 하루 세 감시 모두 0줄(11-25, 11-26 T4 시험 날만 수천 줄) | 시험 실행에서 확인. 기대: /petition/api 요청마다 503, 500(초당 5~30) |
+| 1 | 사용자가 실패하나 | CH `lucida.lucida_logs_local`(`event_source='log_monitor'`), web01 접근 로그 감시 `d510390b-d2d3-4da4-9f1b-64af8cd16bdd`(패턴 `" 5[0-9][0-9] `), Tomcat 접근 로그 `69ebf84f-81c2-42f0-b45d-a49f93804e1f`(was01), `63de5bcc-f7cf-478b-ba1e-d9f044a70730`(was02) | 11-27 하루 세 감시 모두 0줄(11-25, 11-26 T4 시험 날만 수천 줄) | 시험 실행에서 확인. 기대: /petition/api 요청마다 503, 500(초당 5~30, 12-09 새 평시 15~90 이지만 먹통 동안 웹 서버 작업자 상한으로 초당 약 47 이하가 끝난다, §9-7) |
 | 2 | 어디서 실패하나 | was01 앱 로그 `5aad9fbb-ec04-44b0-ba02-f81ced10af73`, was02 앱 로그 `e466fa3e-c26a-41a6-9c04-90e840b6df21` | 11-27 하루 ERROR 0줄, WARN 은 was02 2줄(밤 배치 느린 요청). T4 시험 날에는 'database access failed: java.net.SocketTimeoutException: Connect timed out' 1,418줄과 Caused by 줄 1,499줄로 같은 감시 통로가 이 꼴의 줄을 실어 나름을 확인. 느린 요청 took_ms 는 11-25, 11-26 에 10초 근처가 대부분이라 3초 설정은 아직 적용 전 | 시험 실행에서 확인. 기대: 두 WAS 같은 때 'database access failed' 와 'Connection attempt timed out.', 'Connect timed out', 'Unable to fetch a connection in 3 seconds' 가운데 하나 이상, 'slow request ... took_ms=' 약 3000 |
 | 3 | DB 서버가 죽었나, 길이 끊겼나 | VM `sms.cpu.utilization`(db01 `60579e7c-ac4f-41a0-a479-3cf25654fa28`) 표본 수, `sms.server.icmp_status`, `sms.server.rtt`(db01 `73343434-0302-468f-b738-643aec7ab84b`); CH `lucida.process_snapshot`(host_name 192.168.126.11); PG `target_availability_history`(db01); VM `nms.interface.if_oper_status`, `if_in_octets`(rt-core01 ens21 `79a3ac72-fde1-400a-89ca-bcbf414a4b92`) | CPU 표본 1시간 60개(1분마다), 프로세스 표본 1시간 60회(약 140행씩), ICMP 24시간 내내 1(RTT 4.14~16.85ms, 중앙 5.0), db01 가용성 11-19 06:15 UTC 부터 UP(그 앞은 에이전트 재시작 때 UNKNOWN 27초), ens21 if_oper_status 24시간 최소 1, if_in_octets 3시간 중앙 약 103,295 | 시험 실행에서 확인. 기대: db01 의 SMS 보고와 프로세스 표본이 몇 분 끊긴다. ICMP 는 커널이 답하면 1 이 이어질 수 있다(F72-H 는 0). 가용성은 UNKNOWN 이 될 수 있다(에이전트 공백). 라우터 ens21 은 올라간 채, 트래픽은 WAS 의 연결 시도로 이어짐 |
-| 4 | 끊기기 직전 db01 에 무슨 일이 | VM `sms.memory.utilization`, `sms.memory.cached`, `sms.memory.used`(db01 메모리 `1acbd536-3e3c-4425-a9cb-a8fbd91c0141`), `sms.other_memory.available_pages`, `page_in_bytes`, `page_faults`, `page_scans`(`ebe3b100-cde7-4382-ae0b-725ba4c46d08`), `sms.cpu.load_average_1m`, `wait_utilization`, `sms.cpu.waiting_processes`; CH `lucida.process_snapshot`(name, user, mem_rss) | 24시간: 사용률 0.97~1.84%(중앙 1.27), cached 7.08~7.33GB, used 81~153MB, 가용 쪽 1,334,378~1,389,392, page_in_bytes 중앙 0 최대 약 4.8 MB/s(밤 백업), page_faults 중앙 62 최대 4,840/s, page_scans 중앙 0 최대 1,690, 부하 평균 1분 중앙 0.01 최대 0.61, CPU 대기 최대 0.9%, 대기 프로세스 최대 5. python3 프로세스 7일 0(root 의 unattended-upgr 만, RSS 22 MiB), postgres 는 스냅숏마다 약 16개(백엔드 pid 는 풀 연결이 바뀔 때 바뀜, 7일 고유 pid 345개) | 시험 실행에서 확인. 기대: 약 4분 동안 사용률이 1분마다 약 18%p 씩 올라 약 70%, cached 와 가용 쪽 급감, 마지막 표본들에서 페이지 읽기, 페이지 폴트, 부하 평균이 녹화 앞 구간(pre_window)의 같은 계열 최댓값을 넘음(평시 24시간 최댓값은 날마다 흔들린다: 11-28 첫 조회 page_in 약 4.8 MB/s, 부하 0.61, 재조회 6.16 MB/s, 0.36). 프로세스 표본에 root python3(RSS 가 표본마다 약 1.4 GiB 씩 자람) |
+| 4 | 끊기기 직전 db01 에 무슨 일이 | VM `sms.memory.utilization`, `sms.memory.cached`, `sms.memory.used`(db01 메모리 `1acbd536-3e3c-4425-a9cb-a8fbd91c0141`), `sms.other_memory.available_pages`, `page_in_bytes`, `page_faults`, `page_scans`(`ebe3b100-cde7-4382-ae0b-725ba4c46d08`), `sms.cpu.load_average_1m`, `wait_utilization`, `sms.cpu.waiting_processes`; CH `lucida.process_snapshot`(name, user, mem_rss) | 24시간(옛 평시, 12-09 새 평시 값은 §9-7): 사용률 0.97~1.84%(중앙 1.27), cached 7.08~7.33GB, used 81~153MB, 가용 쪽 1,334,378~1,389,392, page_in_bytes 중앙 0 최대 약 4.8 MB/s(밤 백업), page_faults 중앙 62 최대 4,840/s, page_scans 중앙 0 최대 1,690, 부하 평균 1분 중앙 0.01 최대 0.61, CPU 대기 최대 0.9%, 대기 프로세스 최대 5. python3 프로세스 7일 0(root 의 unattended-upgr 만, RSS 22 MiB), postgres 는 스냅숏마다 약 16개(백엔드 pid 는 풀 연결이 바뀔 때 바뀜, 7일 고유 pid 345개) | 시험 실행에서 확인. 기대: 약 4분 동안 사용률이 1분마다 약 18%p 씩 올라 약 70%, cached 와 가용 쪽 급감, 마지막 표본들에서 페이지 읽기, 페이지 폴트, 부하 평균이 녹화 앞 구간(pre_window)의 같은 계열 최댓값을 넘음(평시 24시간 최댓값은 날마다 흔들린다: 11-28 첫 조회 page_in 약 4.8 MB/s, 부하 0.61, 재조회 6.16 MB/s, 0.36). 프로세스 표본에 root python3(RSS 가 표본마다 약 1.4 GiB 씩 자람) |
 | 5 | 무엇이 시작됐나(계기) | CH `lucida.syslog_local`(hostname db01, app_name systemd, 'Started ...') | 7일 'Started' 줄: fwupd 163, sysop 세션과 user@ 각 40여(평시 운영자 세션), launchpadlib 타이머 43, T4 시험 날 유닛 셋(reindexjob 2, nightlyarchive 1, auditreport 1). 'petition-export' 0 | 시험 실행에서 확인. 기대: 'Started petition-export.service - Yearly petition statistics export.' 한 줄이 메모리 경사 시작과 같은 분 |
 | 6 | 어떻게 되살렸나 | VM `sms.server.last_boot_time`, `sms.server.master_agent_uptime`(db01); CH `lucida.syslog_local`(hostname db01, 커널 'Linux version' 과 시작 유닛 줄); CH `lucida.process_snapshot`(postgres pid); PostgreSQL 로그 감시 `17a5d386-4f83-42c2-9e05-e7eecbafeb74` | last_boot_time 2026-11-17 16:35:58 UTC 그대로, 에이전트 시작 11-19 06:14:19 UTC. db01 syslog 하루 약 1,900줄, 7일 부팅 줄 0, 커널 OOM 줄 0. 66 의 쿠버네티스 VM 재부팅(11-20 14:47 UTC)에서 부팅 줄 약 1,000줄이 'Linux version 6.8.0-149-generic' 부터 119 에 들어온 것을 실측. PostgreSQL 로그 감시 FATAL 은 11-25 PG 재시작 때 20줄('terminating connection due to administrator command', 'the database system is shutting down')뿐, 11-27 0 | 시험 실행에서 확인. 기대: last_boot_time 이 리셋 시각으로, 부팅 줄이 종료 줄('Stopping', 'Reached target Shutdown') 없이, 늘 있던 postmaster 를 포함해 모든 postgres pid 바뀜. 'the database system is starting up' FATAL 은 에이전트가 PostgreSQL 복구보다 먼저 tail 을 시작했을 때만 남는다(로그 감시는 파일 끝부터 읽음) |
 
@@ -176,11 +177,11 @@ select target_id, status, started_at from target_availability_history where star
 
 ### 9-1. 피해가 나는 이유: 서버가 멈추고, 앱 상한 3초에 연결 시도가 끝난다
 
-- 평시(근거 `~/dev/testbed-ops/v4/agent-out/APT2-facts/`): 평균 약 28 rps(한가할 때 5, 바쁠 때 30), 피크 p95 약 8ms, db01 CPU 약 1%.
+- 평시(근거 `~/dev/testbed-ops/v4/agent-out/APT2-facts/`): 평균 약 28 rps(한가할 때 5, 바쁠 때 30), 피크 p95 약 8ms, db01 CPU 약 1%(옛 평시, 12-09 이전. 새 평시 합계 15~90 rps, db01 CPU 약 20~30% 로 다시 계산한 것은 §9-7).
 - 부하기의 모든 요청은 `/petition/api/...` 이고 모든 경로가 DB 를 쓴다. 피해는 "CPU 를 나눠 써서 몇 ms 느려짐"(앞선 막힌 카드의 함정)이 아니라 **DB 서버의 프로세스가 디스크 다시 읽기에 묶여 대답하지 못함**에서 난다. PostgreSQL 이 새 연결의 시작 패킷에 3초 안에 답하지 못하면 PgJDBC 가 끊어(§9-2) 정적 첫 화면을 뺀 요청이 거의 100% 실패한다.
 - 지속: 경사 약 4분(파일 캐시 약 5.5GB 를 24 MiB/s 로, 약 235초) 뒤 먹통, min_hold 14분(주입부터 셈)과 성공 3틱(45초)으로 리셋까지 약 10.7분, 부팅과 PostgreSQL 복구 약 1~1.5분. 사용자 피해 약 12분. 원본은 약 13분.
-- 문턱: 설계 §6-3 피해 판정 "사용자 비정상 비율 5% 이상 2분 지속" 에 대해 약 100% 가 약 12분. 감시 패턴에 걸리는 피해 줄은 웹 접근 로그 5xx, Tomcat 접근 로그 5xx, 앱 ERROR 와 `Exception` 줄, 3초 느린 요청 WARN 이다. 실패 요청마다 약 6줄이라 약 12분에 저점 약 2만, 피크 약 13만 줄(F72-H, F80-P 와 같은 양).
-- 한가한 시간에도 피해가 난다: 먹통은 부하와 상관없이 작업이 만든다(서버 쪽 다시 읽기는 에이전트, sshd, journald, PostgreSQL 백그라운드 프로세스가 늘 일으킨다). 다만 먹통의 깊이는 PostgreSQL 이 하는 일의 양에 따라 달라 바쁜 시간이 확실하다. 녹화 시각은 KST 09:00~21:00(밤 보관 배치 02:20~05:00, 논리 백업 03:30 회피).
+- 문턱: 설계 §6-3 피해 판정 "사용자 비정상 비율 5% 이상 2분 지속" 에 대해 약 100% 가 약 12분. 감시 패턴에 걸리는 피해 줄은 웹 접근 로그 5xx, Tomcat 접근 로그 5xx, 앱 ERROR 와 `Exception` 줄, 3초 느린 요청 WARN 이다. 실패 요청마다 약 6줄이라 약 12분에 저점 약 2만, 피크 약 13만 줄(F72-H, F80-P 와 같은 양, 옛 평시. 새 평시는 웹 작업자 상한으로 끝나는 요청이 초당 약 47 이하라 약 6.5만~20만 줄, §9-7).
+- 한가한 시간에도 피해가 난다: 먹통은 부하와 상관없이 작업이 만든다(서버 쪽 다시 읽기는 에이전트, sshd, journald, PostgreSQL 백그라운드 프로세스가 늘 일으킨다). 다만 먹통의 깊이는 PostgreSQL 이 하는 일의 양에 따라 달라 바쁜 시간이 확실하다. 녹화 시각은 KST 09:00~21:00(밤 보관 배치 02:20~05:00, 논리 백업 03:30 회피)(옛 평시. 12-09 새 평시에서는 장애 구간을 KST 07:30~10:00 또는 23:00~00:30 로 좁혔다, §9-7).
 
 ### 9-2. 3초 상한이 막는가 (카드 지시 3, PgJDBC 42.3.3 소스)
 
@@ -217,7 +218,7 @@ Maven Central `postgresql-42.3.3-sources.jar` 를 읽었다(WAS 의 `libpostgres
 | 300 | 5 | 2(0.5%) | 0 | 0 | 0 |
 | 300 | 10 | 6(1.5%) | 1(0.25%) | 0 | 2(0.5%) |
 
-(표 값은 2틱 연속 0 이 난 횟수.) 0 틱 하나라도 나는 비율은 2.5~21% 이지만 다음 틱의 500 이 덮는다. 조회는 장애 중 30초 창마다 저점에서도 18건 넘게 실려 성공 조건이 늘 선다. 모의는 평시 데이터의 튐(1분 몰림)을 넣지 않아 중단 확률은 모의보다 클 수 있다(공통 일반 규칙 ⑦). 그래서 녹화는 상주 부하가 있는 KST 09:00~21:00 로 둔다(저점 5 rps 근처의 새벽을 피함).
+(표 값은 2틱 연속 0 이 난 횟수.) 0 틱 하나라도 나는 비율은 2.5~21% 이지만 다음 틱의 500 이 덮는다. 조회는 장애 중 30초 창마다 저점에서도 18건 넘게 실려 성공 조건이 늘 선다. 모의는 평시 데이터의 튐(1분 몰림)을 넣지 않아 중단 확률은 모의보다 클 수 있다(공통 일반 규칙 ⑦). 그래서 녹화는 상주 부하가 있는 KST 09:00~21:00 로 둔다(저점 5 rps 근처의 새벽을 피함). 이 표와 결정은 옛 평시(baseline 만, 웹 서버 작업자 상한 없는 모의)다. 12-09 새 평시 모의와 바뀐 녹화 시각은 §9-7.
 
 ### 9-4. 되살리기 길 (카드 지시 4)
 
@@ -266,6 +267,40 @@ Maven Central `postgresql-42.3.3-sources.jar` 를 읽었다(WAS 의 `libpostgres
 - 실제 db01 의 작업 집합(코드, 로그, WAL, 공유 버퍼 밖 데이터)은 모르므로 하한 32 MiB 는 "작업 집합보다 충분히 작고 OOM 경계보다는 큰" 값으로 골랐다. 먹통 깊이는 첫 실행에서 잰다. 얕으면 하한을 8~24 MiB 로 낮추는 보강을 계약만으로 낼 수 있다(실행기 하한 8 MiB).
 - 실행기 작업 코드의 결함 하나를 시험이 잡아 고쳤다: 늘린 조각을 가리키던 변수가 남아 돌려줄 때 한 조각이 늦게 풀렸다(`del b`).
 
+### 9-7. 새 평시(2026-12-09, testbed-services 77bb1be)로 다시 계산
+
+조회: 119, 12-09 14:40 ~ 16:20 KST(VictoriaMetrics query_range `avg_over_time(...[5m])` step 300, `max_over_time` 로 1분값 최대, CH `process_snapshot`, `host_connections`). 원자료와 스크립트 `/home/sjbang/tmp/claude-1008/s/481730496879/scratchpad/fix02/`(baseline-summary.md, vmstat.py, baseline-vm.txt, mem-extra.txt, pg-rss.txt, pg-count.txt, conn.txt, hours.txt). 모의 `/home/sjbang/tmp/claude-1008/s/481730496879/scratchpad/fix02/f83r/`(f83r_abort_sim2.py, f83r_abort_sim2_grid.py, 결과 sim-w150-tr30.txt, -tr120.txt, -tr300.txt, -mid.txt).
+
+| 값(db01) | 옛 평시(11-28) | 새 평시(12-09) | 이 시나리오에 주는 영향 |
+|---|---|---|---|
+| CPU | 약 1% | 20.4~29.9%(중앙 27.7, user 27.0) | 먹통은 IO 대기라 CPU 몫과 무관하다. PostgreSQL 이 늘 일해 먹통이 깊어지는 쪽 |
+| 부하 평균(1분) | 중앙 0.01, 최대 0.61 | 0.36~1.36(중앙 1.12) | 먹통 때 디스크 대기 프로세스로 수십까지 오를 것이라 "pre_window 최댓값을 넘는다" 는 그대로 선다 |
+| 페이지 읽기 | 중앙 0, 최대 약 4.8 MB/s(밤 백업) | 중앙 약 2.5 KB/s, 5분 평균 최대 약 40 KB/s | 먹통의 다시 읽기는 MB/s 단위라 그대로 선다 |
+| 페이지 폴트 | 중앙 62, 최대 4,840/s | 중앙 약 200/s, 5분 평균 최대 약 1.6만/s, 1분값 최대 약 3만/s | 구절 검색의 병렬 작업자와 새 백엔드가 공유 버퍼를 처음 만질 때 튄다. 먹통 직전 폴트가 이 최댓값을 넘는다는 보장이 없어 **근거 칸에서 뺐다**(must_support, distinguishing_evidence 영, 한) |
+| 가용 페이지 | 1,334,378~1,389,392(약 5.1~5.3 GiB) | 1,515,300~1,527,709(약 5.8 GiB) | db01 PostgreSQL 이 12-08 다시 떠 공유 버퍼를 아직 다 만지지 않았다(가장 큰 RSS 1,033 MiB, 옛 약 2.1 GB). 다 차면 옛 값으로 돌아간다. 작업은 파일 캐시 띠를 지키며 가용만큼 늘므로 쥐는 양(지금이면 약 5.8 GiB)과 사용률이 녹화마다 다르다. 그래서 근거 칸의 "약 5.5 GiB", "약 70%" 를 "수 GiB", "pre_window 대비 크게" 로 바꿨다. 강도(띠 32~48 MiB, 24 MiB/s)는 그대로. 공유 버퍼가 덜 찬 동안 postgres 가 새 쪽을 만지면 익명 메모리가 늘고 작업이 그만큼 돌려준다(§9-6 경쟁 프로세스 모의 꼴, OOM 쪽으로 가지 않음) |
+| postgres 프로세스 | 약 16개 | 표본당 16~20, 1.7시간 pid 45개 | 근거 칸은 이미 "늘 있던 postmaster pid 를 포함해 모든 pid 가 바뀐다" 라 맞다 |
+| 5432 연결(WAS 주소별) | 5 | 약 5.1 | 같다(먹통 순간 붙잡히는 K = 5 그대로) |
+| 상주 부하 | 5~30 rps | baseline 5~30 + browse 10~60 = 15~90 rps | 아래 |
+
+- **웹 서버 작업자 상한이 새로 걸린다.** 먹통 중 DB 를 쓰는 요청은 약 3.0~3.3초에 끝난다. web01 Apache 는 저장소 템플릿에 MPM 설정이 없어 Ubuntu 기본(event, MaxRequestWorkers 150)으로 보고, 그러면 초당 약 150 / 3.15 ≈ 47 요청만 끝낸다. 옛 평시(최대 30 rps)는 닿지 않았지만 새 평시는 합계가 약 45 rps 를 넘는 시각(KST 10~22시)에 닿는다. 그러면 요청이 접수 줄에서 기다려 사용자 응답이 약 5~6.3초로 늘고, 부하기 browse 는 가상 사용자 150 에 닿아 반복을 버리며(13분에 약 3,600~23,500), 피크에는 baseline 도 약 4,200 반복을 버린다. WAS 마다 들어오는 요청은 초당 약 24 이하로 묶여 풀 판단(§9-2)은 같은 꼴(풀이 차고 3초 뒤 실패)이다. 끝나는 요청이 묶이니 실패 줄은 약 12분에 약 6.5만~20만 줄이다.
+- 중단 모의(옛 모의에 browse 시나리오, 시나리오별 가상 사용자 상한, 웹 작업자 150, 붙잡힌 요청이 웹 작업자를 프록시 시간 제한 30초까지 쥠을 더함, 100회씩). 2틱 연속 0 이 난 횟수:
+
+| TR(초) | K | 5+10(4시) | 11+23(8시, 0시) | 14+29(9시, 23시) | 18+35(10시, 22시) | 21+42(11시, 21시) | 26+53(13시, 19시) | 30+60(16시) |
+|---|---|---|---|---|---|---|---|---|
+| 30 | 5 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| 30 | 10 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| 120 | 5 | 0 | 0 | 0 | 0 | 0 | 1 | 2 |
+| 120 | 10 | 0 | 0 | 1 | 1 | 0 | 1 | 2 |
+| 300 | 5 | 0 | 0 | 0 | 0 | 2 | 2 | 1 |
+| 300 | 10 | 1 | 0 | 0 | 4 | 1 | 1 | 5 |
+| (참고) 먹통 중 신청 응답 중앙/최대(초) | | 3.1/3.3 | 3.1/3.3 | 3.2/5.6 | 5.0/6.6 | 5.6/7.7 | 6.2/7.9 | 6.3/7.9 |
+
+  성공 조건(조회 비정상 0.5, 3틱)은 모든 갈래 100/100 이고 장애 중 30초 창 조회 최소 138~474건이다. 웹이 차지 않는 시각(합계 43 rps 이하)은 옛 평시 모의와 같은 크기(0~1%)이고, 웹이 차는 시각은 0~5%(가장 나쁜 갈래 피크 TR 300, K 10)다. 모의는 평시 튐을 넣지 않아 실제는 더 클 수 있다.
+- **결정: 녹화 시각을 좁힌다.** 장애 구간(주입부터 리셋 뒤 회복까지 약 20분)이 상주 부하 합계 약 43 rps 이하인 시각에 들게 한다: KST 07:30~10:00 또는 23:00~00:30. 까닭: ① 웹 작업자 상한 아래라 중단 위험이 옛 평시와 같다 ② 이 시각의 DB 일(조회 초당 10.8~17.2, 구절 검색 2.7~4.3)은 옛 평시 피크(조회 초당 9)보다 많아 "상주 부하가 있는 시간에 먹통이 깊다" 는 옛 결정의 뜻을 지킨다 ③ 평시 앞 구간(약 2시간)이 밤 보관 배치(02:20~05:00), 백업(03:30)과 겹치지 않아(07:30 주입이면 앞 구간이 05:30 부터) must_support 의 "pre_window 최댓값을 넘는다" 가 배치 읽기로 흐려지지 않는다 ④ 00:30 에 끝나면 식힘 30분이 01:10 월 통계 배치 앞에서 끝난다. 큐 note 의 시각 조건을 이렇게 바꿨다.
+- **정정(2026-12-09 1차 평가 권고): 23:00~00:30 창은 뺀다.** ① 러너가 KST 23:20~02:30 에 주입 시작을 미룬다(rca-scenario-runner `backend/app/live_queue.py` 의 야간 미룸). 그래서 그 창에서 쓸 수 있는 것은 23:00~23:20 시작뿐이고, 그 뒤 집히면 02:30 뒤로 밀려 02~05시 회피와 부딪친다. ② 부하기는 매시 경계가 아니라 k6 1시간 반복이 시작할 때(77bb1be 적용 뒤 약 xx:37) 그 시각의 목표 rps 를 정한다. 그래서 내려가는 시각대인 23:00~23:37 에는 22시 값(합계 53 rps, 중단 모의 0~5%)이 이어진다. 오르는 시각대인 07:30~10:00 은 반대로 실제 부하가 시계 시각 값보다 낮거나 같다(09:37 시작 반복이 9시 값 43 rps 를 10:37 까지 유지). 그래서 07:30~10:00 창만 남긴다.
+- 강도(file_floor_mib 32, file_ceiling_mib 48, ramp_mib_s 24, runtime_seconds 1500), 실행기 preflight(파일 캐시 > 1,072 MiB 등, 지금 cached 약 7.0GB 로 통과), 러너 문턱은 바꾸지 않는다.
+- 첫 실행에서 더 볼 것: 먹통 중 web01 의 접수 줄(Apache 작업자가 차는지, 오류 로그 'server reached MaxRequestWorkers'), 신청 응답 최대 시간과 entry_status 0 틱, 부하기 반복 버림, 작업이 쥔 양(가용이 공유 버퍼 채움 정도에 따라 다름), 먹통 직전 페이지 폴트가 평시 튐과 어떻게 다른지(근거로 다시 쓸 수 있는지).
+
 ## 10. 설계 원칙 §5 점검표
 
 - [x] 원본 실제 사례(Wikimedia 2014-06-19, 링크)와 요소별 대응표가 있고 기전이 같다. 계기 꼴, OOM 표시, 재시작 꼴의 차이를 적었다(§2) (원칙 1)
@@ -307,4 +342,4 @@ Maven Central `postgresql-42.3.3-sources.jar` 를 읽었다(WAS 의 `libpostgres
 - 66 도우미 재설치와 러너 쪽 deploy 사본 갱신을 같은 창에서 하는 것(어긋나면 도메인 전체 preflight 가 막힌다).
 - 리셋을 qm 이나 Proxmox 화면처럼 66 작업 줄을 남기게 할지(사람의 회복 행동이 66 syslog 에 남음, 지금은 vmlink 와 같이 남기지 않음).
 - cleanup 의 WAS 연결 끊기(ss -K): 실제로는 Tomcat 재시작이나 붙잡힌 채 두기가 흔하지만, 다음 녹화의 평시를 지키려고 넣었다. 그 순간 두 WAS 앱 로그에 IO 오류 줄 몇 개가 남는다(식힘 앞쪽).
-- 녹화 시각 KST 09:00~21:00 을 운영 하네스가 지키게 할지.
+- 녹화 시각(12-09 새 평시: 장애 구간 KST 07:30~10:00, §9-7)을 운영 하네스가 지키게 할지.

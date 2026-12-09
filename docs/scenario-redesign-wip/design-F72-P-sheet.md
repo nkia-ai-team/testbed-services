@@ -17,6 +17,7 @@ summary: 민원 포털(SMS, NMS 전용 전통 3계층 테스트베드) 라우터
 - 사용자와 정한 카드: C2 "운영자가 라우터 접근 규칙을 잘못 고쳐 WAS → DB 길이 막힘"(`~/dev/testbed-ops/v4/scenario-design/cards.md`)
 - 상태: 후보(ready + `stage: candidate`), 설계 강도 하나로 고정한 evaluation 모드, 녹화 대기 큐에 추가(note: 새 테스트베드 첫 시나리오, 흔적 표 실측과 119 보강 뒤 녹화)
 - 주입 수단: 기존 실행기 `router.config`(운영자 경로) 에 첫 계약과 새 판정 `reset`(`reject with tcp reset`)을 더함. 동반 부하 없음(상주 부하가 피해를 낸다)
+- 새 평시 정정(2026-12-09, 상주 부하 올림 77bb1be 뒤): 평시 값(§7), 피해 계산(§9-1, §9-3, §9-4, 119 부담)을 새 평시로 다시 계산했다. 기전이 부하와 무관한 즉시 거부라 강도, 판정 문턱, preflight, 녹화 시각 조건은 그대로다. 정답지 근거 칸은 같은 날 사용자 결정 규칙(방향과 문턱)대로 고쳤다.
 
 ## 1. 요약과 비유
 
@@ -98,20 +99,20 @@ summary: 민원 포털(SMS, NMS 전용 전통 3계층 테스트베드) 라우터
 | 층 | 무엇으로 | 기대(합격 조건 아님) |
 |---|---|---|
 | 감지(lucida-next) | 지금 이 도메인에서 이벤트가 되는 것은 지표 이상(stream-anomaly)뿐이다(공통 지시의 119 사실). 후보: 라우터 ens21 송신, 수신 트래픽(NMS 인터페이스 트래픽은 밴드가 있다) 급감, db01 네트워크 롤업 감소 | 이벤트, 이벤트 클러스터, 인시던트는 기대로만 적는다. 로그 감시 ERROR 줄, syslog, 연결 거부는 이벤트가 되지 않는다(§11) |
-| 피해 판정(러너) | 상주 부하(loadgen VM) 요약의 접수번호 조회 비정상 비율 ≥ 0.5, 3틱(§9-3, 로그인 없는 경로라 장애 내내 값이 실림) | 평시 조회 약 0.01(없는 번호 1% 고정, 30초 창 최대 약 0.055) |
+| 피해 판정(러너) | 상주 부하(loadgen VM) 요약의 접수번호 조회 비정상 비율 ≥ 0.5, 3틱(§9-3, 로그인 없는 경로라 장애 내내 값이 실림) | 평시 조회 약 0.01(없는 번호 1% 고정, 30초 창 최대 옛 평시 약 0.055, 새 평시 약 0.014~0.032) |
 | RCA(합격 기준) | §7 의 SRE 길: 사용자 피해 줄 → WAS 연결 거부 줄 → db01 생존 → 라우터 운영자 명령과 커널 차단 줄 → NMS ens21 송신 감소 | 각 단계 평시 데이터가 119 에 있음을 조회로 확인(§7, §8) |
 
 ## 7. SRE 가 데이터로 원인을 찾는 길 (합격 기준)
 
-알람과 AI 설정과 상관없이 119 에 쌓인 데이터만으로 간다. 장애 때 모양은 모두 "시험 실행에서 확인"(흔적 표 실측 전)이다. 평시 값은 2026-11-25 KST 조회.
+알람과 AI 설정과 상관없이 119 에 쌓인 데이터만으로 간다. 장애 때 모양은 모두 "시험 실행에서 확인"(흔적 표 실측 전)이다. 평시 값은 2026-11-25 KST 조회이고, 상주 부하를 올린 뒤(2026-12-09, 77bb1be) 부하에 따라 바뀌는 값은 **새 평시**(12-09 14:40~16:30 KST 119 재조회, 조회 근거 아래 블록 끝)로 함께 적는다.
 
 | 단계 | 질문 | 어느 표, 칸, 대상 번호 | 평시 값(119 실조회) | 장애 때 모양 |
 |---|---|---|---|---|
 | 1 | 사용자가 실패하나 | CH `lucida.lucida_logs_local`(`event_source='log_monitor'`), web01 접근 로그 감시 `d510390b-d2d3-4da4-9f1b-64af8cd16bdd`(패턴 `" 5[0-9][0-9] `), 웹 오류 로그 `66b554a1-5bdd-4452-bbbf-ed2a24877701` | 7일 접근 로그 5xx 6줄, 오류 로그 18줄(11-23 WAS 재배포 미끼 때 AH00957, AH01114) | 시험 실행에서 확인. 기대: /petition/api 요청마다 503, 500 줄(초당 5~30) |
 | 2 | 어디서 실패하나 | was01 앱 로그 `5aad9fbb-ec04-44b0-ba02-f81ced10af73`, was02 앱 로그 `e466fa3e-c26a-41a6-9c04-90e840b6df21`(패턴 ` ERROR ` 또는 `Exception`), Tomcat 접근 로그 `69ebf84f-81c2-42f0-b45d-a49f93804e1f`, `63de5bcc-f7cf-478b-ba1e-d9f044a70730` | 7일 앱 로그 ERROR 0줄(WARN 은 야간 배치 느린 요청 25, 35줄), Tomcat 접근 로그 5xx 0줄 | 시험 실행에서 확인. 기대: 두 WAS 같은 초에 'database access failed: java.net.ConnectException: Connection refused', 'Caused by: org.postgresql.util.PSQLException: Connection to 192.168.126.11:5432 refused', 신청 경로는 'Forwarding to error page ... Could not open JDBC Connection for transaction' |
-| 3 | DB 가 죽었나 | VM `sms.server.icmp_status{host_name="192.168.126.11"}`, `sms.server.rtt`, `sms.cpu.utilization`(db01 대상 `73343434-0302-468f-b738-643aec7ab84b`), CH `lucida.process_snapshot`(host_name 192.168.126.11, name postgres), PostgreSQL 로그 감시 `17a5d386-4f83-42c2-9e05-e7eecbafeb74`, CH `syslog_local`(db01) | ICMP 3시간 내내 1, RTT 4.31~13.3ms(중앙 5.38), CPU 0.98~1.38%, postgres 프로세스 16개 pid 그대로(1시간 60표본), PostgreSQL 로그 감시 줄 0 | 시험 실행에서 확인. 기대: 모두 평시 그대로(살아 있음). 연결 표본에서 db01 쪽 postgres ESTABLISHED 는 WAS 마다 5(평시)에서 그대로 남고(재설정은 WAS 쪽만 받는다) WAS 쪽 java → 192.168.126.11:5432 는 사라질 것 |
+| 3 | DB 가 죽었나 | VM `sms.server.icmp_status{host_name="192.168.126.11"}`, `sms.server.rtt`, `sms.cpu.utilization`(db01 대상 `73343434-0302-468f-b738-643aec7ab84b`), CH `lucida.process_snapshot`(host_name 192.168.126.11, name postgres), PostgreSQL 로그 감시 `17a5d386-4f83-42c2-9e05-e7eecbafeb74`, CH `syslog_local`(db01) | ICMP 3시간 내내 1, RTT 4.31~13.3ms(중앙 5.38), CPU 0.98~1.38%(옛 평시), postgres 프로세스 16개 pid 그대로(1시간 60표본), PostgreSQL 로그 감시 줄 0. **새 평시**: CPU 중앙 27.7%(20.4~29.9, 5분 평균), user 27.0%, 1분 부하 1.1, postgres 표본당 16.4개(cpu_pct 평균 6.7), RTT 중앙 5.0ms(p95 11.2) | 시험 실행에서 확인. 기대: 살아 있음(ICMP, postmaster pid, PostgreSQL 로그 그대로). 새 평시에서 db01 CPU 의 대부분은 앱 읽기 질의(구절 검색)라 장애 중에는 앱 질의가 끊겨 CPU 가 크게 내려간다(관제 에이전트와 주기 작업 몫만 남음). 연결 표본에서 db01 쪽 postgres ESTABLISHED 는 WAS 마다 5(평시)에서 그대로 남고(재설정은 WAS 쪽만 받는다) WAS 쪽 java → 192.168.126.11:5432 는 사라질 것 |
 | 4 | 무엇이 바뀌었나 | CH `lucida.syslog_local`(source_ip 192.168.123.254, hostname rt-core01), app_name sshd, sudo, kernel | 7일 라우터 sudo 명령: `nft list ruleset` 30, `tail -n` 27(평시 운영자 세션), 설치 작업 줄 몇 개. `nft -f` 0. 라우터 kernel 줄 7일 3줄(conntrack 가득 참 시험 1, apparmor 2), DPT 를 담은 줄 0 | 시험 실행에서 확인. 기대: 실패 시작 직전 'Accepted publickey for sysop from 192.168.127.5', 'COMMAND=/usr/sbin/nft -f /home/sysop/db-acl.nft', 그 뒤 '[DB ACL] IN=ens20 OUT=ens21 ... SRC=192.168.125.11 DST=192.168.126.11 ... PROTO=TCP ... DPT=5432' 분당 최대 6줄, cleanup 의 'nft delete table inet db-acl' |
-| 5 | 길이 어디서 끊겼나 | VM `nms.interface.if_out_octets`, `if_out_ucast_pkts`, `if_in_octets`, `if_oper_status`(rt-core01 ens21 `79a3ac72-fde1-400a-89ca-bcbf414a4b92`, ens20 `8dd90421-b8fa-435d-b3fd-5fd5be103296`), CH `snmp_traps_local` | 3시간 5분 표본: ens21 송신 옥텟 90K~131K(중앙 109K), 송신 유니캐스트 80~111(중앙 92), 수신 옥텟 215K~332K, ens20 수신 옥텟 451K~685K. 라우터 NMS ICMP 1 | 시험 실행에서 확인. 기대: ens21 이 올라간 채(trap 없음) 송신이 거의 0, 수신은 db01 의 SMS 보고와 syslog 몫만 남음. ens20 수신은 거의 그대로(WAS 가 보낸 시도가 라우터에 들어와서 버려짐) |
+| 5 | 길이 어디서 끊겼나 | VM `nms.interface.if_out_octets`, `if_out_ucast_pkts`, `if_in_octets`, `if_oper_status`(rt-core01 ens21 `79a3ac72-fde1-400a-89ca-bcbf414a4b92`, ens20 `8dd90421-b8fa-435d-b3fd-5fd5be103296`), CH `snmp_traps_local` | 3시간 5분 표본(옛 평시): ens21 송신 옥텟 90K~131K(중앙 109K), 송신 유니캐스트 80~111(중앙 92), 수신 옥텟 215K~332K, ens20 수신 옥텟 451K~685K. 라우터 NMS ICMP 1. **새 평시**(60초 값, 85~90 rps): ens21 송신 중앙 243K(p95 293K), 송신 유니캐스트 중앙 195, 수신 중앙 656K, ens20 수신 중앙 1.36M | 시험 실행에서 확인. 기대: ens21 이 올라간 채(trap 없음) 송신이 거의 0, 수신은 db01 의 SMS 보고와 syslog 몫만 남음. ens20 수신은 거의 그대로(WAS 가 보낸 시도가 라우터에 들어와서 버려짐) |
 
 조회 근거(모두 분할 칸과 시각 범위를 건 읽기 전용, 104 의 readonly=2 사본):
 
@@ -130,6 +131,13 @@ WHERE timestamp > now() - INTERVAL 1 HOUR AND (local_port=5432 OR remote_port=54
 SELECT hostname, extract(message, 'COMMAND=(\S+ ?\S*)'), count() FROM lucida.syslog_local
 WHERE received_at > now() - INTERVAL 7 DAY AND source_ip LIKE '192.168.12%' AND app_name='sudo' GROUP BY 1,2
 -- 단계 5: VictoriaMetrics query_range nms.interface.if_out_octets{target_id="79a3ac72-..."} 3시간, step 300
+-- 새 평시(2026-12-09 14:40~16:30 KST, 77bb1be 뒤). 원자료와 스크립트: /home/sjbang/tmp/claude-1008/s/481730496879/scratchpad/fix02/
+--   (baseline-vm.txt, router-nms.txt, rtt.txt, conn.txt, proc.txt, vmstat.py, nms.py)
+-- 단계 3: avg_over_time({__name__="sms.cpu.utilization",host_name="192.168.126.11"}[5m]) step 300, sms.server.rtt step 60
+-- 단계 3: SELECT host_name, name, count()/uniqExact(ts), avg(cpu_pct) FROM lucida.process_snapshot
+--         WHERE ts > toDateTime('2026-12-09 05:40:00') AND host_name='192.168.126.11' GROUP BY 1,2
+-- 단계 5: {__name__=~"nms.interface.if_out_octets|nms.interface.if_out_ucast_pkts|nms.interface.if_in_octets",
+--          host_target_id="65b4ab9c-d1b4-42f6-be5c-7efb5c34cb3c"} step 60
 ```
 
 표본 데이터 여부: 1~4 단계는 전수 원천(로그 감시 줄, syslog, 60초 프로세스 표본의 전체 목록, SMS 지표)이고 5 단계는 60초 NMS 폴링이다. 트레이스, APM 은 이 도메인에 없다.
@@ -147,10 +155,11 @@ WHERE received_at > now() - INTERVAL 7 DAY AND source_ip LIKE '192.168.12%' AND 
 
 ### 9-1. 피해가 나는 이유: 길이 막힌다
 
-- 평시(근거 `~/dev/testbed-ops/v4/agent-out/APT2-facts/` 의 q3-no-db.txt, k6 창): 24시간 1,644,767 요청(평균 약 19 rps, 설계 피크 30, 저점 5), 비정상 0, 피크 p95 최대 8.6ms. db01 CPU 약 1%, WAS CPU 약 1.6%.
+- 옛 평시(12-09 이전, 근거 `~/dev/testbed-ops/v4/agent-out/APT2-facts/` 의 q3-no-db.txt, k6 창): 24시간 1,644,767 요청(평균 약 19 rps, 설계 피크 30, 저점 5), 비정상 0, 피크 p95 최대 8.6ms. db01 CPU 약 1%, WAS CPU 약 1.6%.
+- 새 평시(2026-12-09 부터, 77bb1be, `vm-testbeds.md` 피해 계산 절): baseline 저점 5 ~ 피크 30 rps 에 로그인 없는 조회 browse 저점 10 ~ 피크 60 rps 가 더해져 합계 15 ~ 90 rps. 119 실측(12-09 14:40~16:30 KST): db01 CPU 중앙 27.7%, WAS 약 4.2%, 웹 약 3.5%, db01 쪽 풀 연결 WAS 마다 5, 부하기 p95 baseline 6~8ms, browse 125~155ms. browse 도 모든 요청이 `/petition/api/...` 의 DB 읽기라(접수번호 조회, 공개 검색, 구절 검색, 통계) 길이 막히면 똑같이 실패한다. 기전(재설정으로 바로 거부)은 부하 크기와 무관하므로 강도와 판정은 바꾸지 않는다. 바뀌는 것은 피해 요청 수(약 3배), 판정 신호의 표본 수(늘어 더 안정), 장애 중 db01 CPU 의 방향(앱 질의가 끊겨 약 27% 에서 크게 내려감, 옛 평시에서는 1% 라 보이지 않던 차이)이다.
 - 부하기의 모든 요청은 `/petition/api/...` 이고 모든 경로가 DB 를 쓴다(로그인 app_user 조회, 신청과 처리는 쓰기 트랜잭션, 조회, 목록, 검색, 담당자 함, 통계는 읽기). 그래서 길이 막히면 정적 첫 화면을 뺀 사용자 요청이 100% 실패한다. CPU 계산(앞선 카드의 함정)과 무관하다: 피해는 "자원 경쟁"이 아니라 "연결이 맺어지지 않음" 에서 난다.
 - 실패 시간: TCP 재설정이라 연결 시도가 라우터 왕복(1ms 안팎) 만에 'Connection refused' 로 끝나고 앱이 몇 ms 안에 503(신청과 처리는 500 또는 503)을 낸다(§4 의 커널 실측 0.0초).
-- 풀: WAS 마다 유휴 5개(minIdle 5, 평시 db01 쪽 ESTABLISHED 가 WAS 마다 5 로 고정)는 다음 사용 때 검증 질의(`SELECT 1`, 30초마다)나 업무 질의에서 재설정되어 버려지고, 새로 맺기는 바로 거부된다. 실패한 생성은 풀 크기에서 빠지므로 maxActive 40 에 닿지 않고 maxWait(10초) 대기도 생기지 않는다(WAS 당 동시 연결 시도 = 초당 2.5~15건 × 몇 ms 로 1 미만).
+- 풀: WAS 마다 유휴 5개(minIdle 5, 평시 db01 쪽 ESTABLISHED 가 WAS 마다 5 로 고정)는 다음 사용 때 검증 질의(`SELECT 1`, 30초마다)나 업무 질의에서 재설정되어 버려지고, 새로 맺기는 바로 거부된다. 실패한 생성은 풀 크기에서 빠지므로 maxActive 40 에 닿지 않고 maxWait(3초, 2026-11-26 전 10초) 대기도 생기지 않는다(WAS 당 동시 연결 시도 = 초당 7.5~45건(옛 평시 2.5~15건) × 몇 ms 로 1 미만).
 - 문턱: 설계 §6-3 피해 판정 "사용자 비정상 비율 5% 이상 2분 지속" 에 대해 약 100% 가 10분. 감시 패턴에 걸리는 피해 줄은 웹 접근 로그 5xx(`" 5[0-9][0-9] `), Tomcat 접근 로그 5xx, 앱 로그 ERROR 와 `Exception` 줄이다. 3초 이상 느린 요청 WARN 은 생기지 않는다(빨리 실패한다).
 
 ### 9-2. drop 이 아니라 reset 인 이유 (카드와 달라진 점 1)
@@ -163,7 +172,7 @@ WHERE received_at > now() - INTERVAL 7 DAY AND source_ip LIKE '192.168.12%' AND 
 
 ### 9-3. 판정과 강도
 
-- 강도: 하나로 고정(`approved-fixed-f72-p`). 규칙은 켜거나 끄는 것뿐이라 사다리가 없다. 동반 부하 없음: 저점(5 rps)에서도 접수번호 조회가 초당 1.5건(30초 창 약 45건) 모두 실패해 판정이 선다.
+- 강도: 하나로 고정(`approved-fixed-f72-p`). 규칙은 켜거나 끄는 것뿐이라 사다리가 없다. 동반 부하 없음: 저점(합계 15 rps, 옛 평시 5 rps)에서도 접수번호 조회가 초당 약 6건(30초 창 약 180건, 옛 평시 1.5건과 약 45건) 모두 실패해 판정이 선다.
 - success: 상주 부하(domain civil-petition) 접수번호 조회 비정상 비율 ≥ 0.5, 3틱(45초). min_hold 10m, settle 60s, level timeout 15m, max_injection_duration 20m. 신청 단계 비율은 쓰지 않는다(§9-4).
 - must_rule_out: achieved_rps < 2.0(저점 목표의 40%, 부하가 끊겼을 때만).
 - abort: entry_status(같은 도메인 상주 부하의 마지막 신청 상태) = 0, 2틱. reset 이라 신청은 500 이나 503 으로 바로 답해 0 이 되지 않는다. 장애 중 신청이 사라져도(§9-4) 모니터는 마지막 신청 상태를 그대로 싣는다(창으로 자르지 않는 값).
@@ -176,10 +185,11 @@ WHERE received_at > now() - INTERVAL 7 DAY AND source_ip LIKE '192.168.12%' AND 
 - 부하기(`civil-petition/loadgen/script.js`)는 가상 사용자마다 시민과 담당자 세션을 하나씩 들고 있다. 신청(8%), 내 민원(25%)은 `ensureCitizen()`, 담당자 처리(11%)는 `ensureStaff()` 가 로그인 상태를 먼저 보고, 풀렸으면 로그인 요청만 보내고 끝난다. 재로그인 여정(5%, 반은 시민 반은 담당자)은 `login()` 결과로 상태를 덮어쓴다.
 - 장애 중 로그인도 DB(app_user 조회)를 거쳐 503 이라, 재로그인 여정을 만난 가상 사용자는 로그인 상태가 풀리고 장애가 끝날 때까지 다시 서지 않는다. 그래서 신청 단계 요청이 몇 분 안에 사라진다(평가자 모의: 10~15분 30초 창 10개 중 신청이 있는 창이 19 rps 에서 20회 중 19회 0개, 30 rps 에서 20회 모두 0개). 모니터는 신청이 0건인 창에 그 비율을 싣지 않고 러너는 unusable 로 본다. 1회차 설계의 성공 조건(신청 비율 ≥ 0.5)은 그래서 버렸다.
 - 접수번호 조회(30%)와 공개 검색(15%), 통계(6%)는 쿠키 단지 없이 부르는 공개 경로라 로그인 상태와 무관하게 계속 나간다. 성공 조건은 조회 비율 하나다.
-- 같은 꼴 모의(`/home/sjbang/tmp/claude-1008/-home-sjbang-dev-lucida-next/ee261603-595a-4ca8-a253-3a4bd5d2bb18/scratchpad/f72p_lookup_sim.py`, 평가자 모의와 같은 도착 꼴, 같은 누적 비중표, 장애 0~15분, 30초 창 30개 x 20회): 조회 0건 창은 5, 10, 19, 30 rps 모두 0개, 창당 조회 최소 27, 70, 143, 230건, 장애 중 비정상 비율 최소 1.00. 평시 같은 모의의 창별 비정상 비율 최대 0.055, 0.044, 0.031, 0.023(없는 번호 404). 그래서 문턱 0.5 는 장애와 평시를 넉넉히 가르고 회복 문턱은 0.1 로 둔다.
+- 같은 꼴 모의(옛 평시, `/home/sjbang/tmp/claude-1008/-home-sjbang-dev-lucida-next/ee261603-595a-4ca8-a253-3a4bd5d2bb18/scratchpad/f72p_lookup_sim.py`, 평가자 모의와 같은 도착 꼴, 같은 누적 비중표, 장애 0~15분, 30초 창 30개 x 20회): 조회 0건 창은 5, 10, 19, 30 rps 모두 0개, 창당 조회 최소 27, 70, 143, 230건, 장애 중 비정상 비율 최소 1.00. 평시 같은 모의의 창별 비정상 비율 최대 0.055, 0.044, 0.031, 0.023(없는 번호 404). 그래서 문턱 0.5 는 장애와 평시를 넉넉히 가르고 회복 문턱은 0.1 로 둔다.
+- 새 평시 다시 모의(`/home/sjbang/tmp/claude-1008/s/481730496879/scratchpad/fix02/sim-F72-P/lookup_new.py`, 결과 `lookup_new.out`, browse 의 조회 45% 를 더함, 같은 창, 600창): 4시(R5 B10), 9시(R14 B29), 11시(R21 B42), 16시(R30 B60) 모두 조회 0건 창 0개, 창당 조회 최소 152, 467, 694, 1013건, 장애 중 비정상 비율 최소 1.00, 평시 창별 비정상 최대 0.032, 0.022, 0.016, 0.014. 문턱 0.5 와 회복 문턱 0.1 이 더 넉넉히 가른다. browse 는 로그인을 쓰지 않아 장애 중 로그인 소실과도 무관하다.
 - achieved_rps(배제 조건)는 반복 수라 로그인 소실과 무관하다(로그인이 풀린 신청 여정도 로그인 요청 하나를 보내는 반복이다).
 
-- 119 부담: 실패 요청마다 감시 패턴에 걸리는 줄이 약 6줄(웹 접근 1, Tomcat 접근 1, 앱 ERROR 1, 스택의 Exception 줄 약 3)이라 10분에 약 1.8만~10.8만 줄(저점~피크). 처음 실행에서 로그 감시 수집 지연과 119 ClickHouse 메모리 예산(설계 §3-6)을 함께 본다.
+- 119 부담: 실패 요청마다 감시 패턴에 걸리는 줄이 약 6줄(웹 접근 1, Tomcat 접근 1, 앱 ERROR 1, 스택의 Exception 줄 약 3)이라 10분에 약 5.4만~32만 줄(새 평시 저점 15 ~ 피크 90 rps, 옛 평시 1.8만~10.8만 줄). 처음 실행에서 로그 감시 수집 지연과 119 ClickHouse 메모리 예산(설계 §3-6)을 함께 본다.
 
 ### 9-5. 첫 실행 확인 항목 (아직 실측 없음)
 
@@ -188,6 +198,7 @@ WHERE received_at > now() - INTERVAL 7 DAY AND source_ip LIKE '192.168.12%' AND 
 - 라우터 운영자 sudo `nft -f` 줄이 UDP syslog 에서 빠지지 않는지(F44-P 에서 몰린 sudo 줄 유실 선례).
 - 두 WAS 앱 로그 ERROR 와 Exception 줄 꼴과 수(설계 예상 약 6줄 x 요청 수), 로그 감시 수집 지연.
 - 장애 중 상주 부하 조회 비정상 비율이 1.0 근처로 실리고(§9-4), 신청 단계가 실제로 사라지는지.
+- (새 평시) 장애 중 db01 CPU 가 녹화 앞 구간(약 20~30%)보다 크게 내려가는지(앱 질의가 끊김), 10분에 수십만 줄 꼴의 로그 감시 줄이 119 수집 지연 없이 들어오는지.
 - (2회차 평가 권고) 장애 구간 중 k6 재시작(1시간 주기, 확률 약 20%)이 나면 setup() 이 가장 최근 번호를 SEED_PETITIONS(200만)로 잡는다. 가장 최근 번호가 약 400만을 넘은 뒤에는 회복 직후 조회가 가상 사용자마다 자기 신청이 성공할 때까지 404 가 되어 lookups-recovered(< 0.1)가 4~5분 늦어질 수 있다(회복 제한 10분 안).
 - (2회차 평가 권고) cleanup 뒤 db01 쪽 옛 백엔드 10개(재설정은 WAS 쪽만 받음)가 TCP keepalive 기본값(약 2시간)까지 남아, 연결 표본과 postgres 프로세스 수가 평시 10, 16 이 아니라 20, 26 으로 보일 수 있다.
 - (2회차 평가 권고) nf_log '[DB ACL]' 줄과 운영자 sudo 줄의 119 도달(UDP 유실 여부)을 실측한다.
