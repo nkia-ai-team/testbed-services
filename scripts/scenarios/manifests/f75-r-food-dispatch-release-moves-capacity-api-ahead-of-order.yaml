@@ -98,7 +98,7 @@
             "adapter": "http_probe",
             "query_id": "http.entry_health",
             "freshness": "15s",
-            "_note": "food 진입점(동반 부하 k6 의 order 와 restaurant NodePort, tb-cp 30180, 30181) 상태. 이 주입은 order 를 건드리지 않는다. dispatch 롤아웃 동안 옛 dispatch 파드가 새 파드 Ready 까지 요청을 받고(기본 전략 maxSurge 25%, 평시 롤아웃 약 42초: KCM 2026-10-11 06:46:15 새 ReplicaSet → 06:46:57 옛 ReplicaSet 축소), 그 뒤 order 의 용량 확인(GET /api/deliveries/capacity)이 새 dispatch 의 /api/deliveries/{id} 에 걸려 400 을 받고 재시도 3회 끝에 서킷 대체 응답으로 503 을 돌려준다(로컬 실측 13건 모두 503, 0.64~0.85초, order health 내내 UP). 용량 확인은 주문 행을 쓰기 전이라 order 풀이 묶이지 않는다. 0(연결 불가)은 노드나 order 파드가 죽었을 때만 나온다"
+            "_note": "food 진입점(동반 부하 k6 의 order 와 restaurant NodePort, tb-cp 30180, 30181) 상태. 이 주입은 order 를 건드리지 않는다. dispatch 롤아웃 동안 옛 dispatch 파드가 새 파드 Ready 까지 요청을 받고(기본 전략 maxSurge 25%, 롤아웃 녹화 실측 약 2분: 새 ReplicaSet 부터 옛 ReplicaSet 축소까지 2분 11초, 되돌릴 때 2분 6초. 2026-10-11 실측 약 42초보다 길다), 그 뒤 order 의 용량 확인(GET /api/deliveries/capacity)이 새 dispatch 의 /api/deliveries/{id} 에 걸려 400 을 받고 재시도 3회 끝에 서킷 대체 응답으로 503 을 돌려준다(로컬 실측 13건 모두 503, 0.64~0.85초, order health 내내 UP). 용량 확인은 주문 행을 쓰기 전이라 order 풀이 묶이지 않는다. 0(연결 불가)은 노드나 order 파드가 죽었을 때만 나온다"
           },
           {
             "id": "target_health",

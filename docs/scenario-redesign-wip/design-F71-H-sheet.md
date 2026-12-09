@@ -151,7 +151,7 @@ F71-H 는 엔진(PostgreSQL), 적용 지점(DB 자신의 접근 설정), 실패 
 - 부하: 동반 부하 없음. 기준선 loadgen-commerce 는 하루 주기 2~10 요청/초이고 브라우징 65%, 검색 15% 는 로그인이 필요 없어 가장 한가한 시간에도 30초 창에 조회 약 48건이 흐른다.
   서킷브레이커는 피해를 숨기지 않는다(게이트웨이 product 서킷 폴백도 502).
 - 배제: 진입점 429, commerce PostgreSQL 파드 NotReady. 중단: 진입점 연결 불가(게이트웨이는 DB 를 안 써 살아 있어야 한다).
-- 회복: cleanup 뒤 재시작 반복 중인 파드는 CrashLoopBackOff 대기(최대 5분)와 기동, startupProbe(30회 x 5초 안)를 지나 붙는다. 약 7.5분이라 recovery 15m.
+- 회복: cleanup 뒤 재시작 반복 중인 파드는 CrashLoopBackOff 대기(최대 5분)와 기동, startupProbe(30회 x 5초 안)를 지나 붙는다. 계산 약 7.5분, 첫 녹화 실측 약 10분이라 recovery 15m.
 - F71-R 과 다른 점: 러너의 commerce DB 조회(NodePort 30432 → 10.244.3.1)는 허용 목록 안이라 고장 중에도 된다. DPM 도 같다. 그래서 "DB 는 답한다, 서비스 대역만 거절"이 관측으로 갈린다.
 
 ## 10. 설계 원칙 §5 점검표

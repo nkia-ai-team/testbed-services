@@ -16,7 +16,7 @@ summary: banking api-service 를 결함 있는 새 릴리스(core-banking-api:1.
 
 banking api-service 의 새 릴리스 1.5.0 은 이체 접수(POST /api/transfers → account)와 거래 내역 조회(GET /api/transfers → transfer)에 전체 처리 마감 시간 5초를 더한다. 하류 호출은 읽기 10초에 재시도 3회라 30초 넘게 요청을 붙잡을 수 있어서다. 마감 처리는 요청마다 `Executors.newFixedThreadPool(1)` 로 풀을 만들어 하류 호출을 맡기고 `Future.get(5초)` 로 기다리는데, 풀을 닫지 않는다. 고정 크기 풀의 작업 스레드는 다음 작업을 기다리며 멈춰 있는 비데몬 스레드이고 자기 풀을 붙잡고 있어서, 스레드도 풀도 회수되지 않는다. 요청 하나마다 멈춘 스레드가 하나씩 남는다.
 
-스레드마다 접근한 스택 페이지와 커널 스택(16KiB)이 컨테이너 메모리로 잡혀 약 130KiB 씩 쌓인다. 동반 부하에서 api 를 거치는 요청이 초당 약 11건이면 컨테이너 메모리가 평시 약 290MiB 에서 한도 1GiB 까지 약 8분에 오른다. 힙은 그대로다. 한도에 닿으면 회수할 수 없는 메모리 압박으로 요청과 헬스 확인이 잠깐(로컬 약 30초) 느려지다 커널의 memory cgroup OOM 이 java 를 죽이고, kubelet 이 같은 파드에서 컨테이너를 바로 다시 띄운다(앞 크래시가 10분보다 앞이면 재시작 대기 없음, 10분 안이면 10초, 109 실측 기동에서 Ready 까지 26~29초). 멈춤, 재시작, 기동 동안 banking nginx 가 api 로 보내는 이체와 거래 내역은 502 다. 새 컨테이너도 같은 릴리스라 약 10분마다 되풀이한다. 잔액 조회(nginx → account 직행), commerce 정산(transfer 직행), account, transfer, Oracle 은 멀쩡하다.
+스레드마다 접근한 스택 페이지와 커널 스택(16KiB)이 컨테이너 메모리로 잡혀 약 130KiB 씩 쌓인다. 동반 부하에서 api 를 거치는 요청이 초당 약 11건이면 컨테이너 메모리가 평시 약 290MiB 에서 한도 1GiB 까지 약 8분에 오른다. 힙은 한도 안에서 오를 수 있으나 OOM 은 힙 밖에서 난다. 한도에 닿으면 회수할 수 없는 메모리 압박으로 요청과 헬스 확인이 잠깐(로컬 약 30초) 느려지다 커널의 memory cgroup OOM 이 java 를 죽이고, kubelet 이 같은 파드에서 컨테이너를 바로 다시 띄운다(앞 크래시가 10분보다 앞이면 재시작 대기 없음, 10분 안이면 10초, 기동에서 Ready 까지 109 무부하 실측 26~29초, 66 동반 부하 중 녹화 약 90~100초). 멈춤, 재시작, 기동 동안 banking nginx 가 api 로 보내는 이체와 거래 내역은 502 다. 새 컨테이너도 같은 릴리스라 약 10분마다 되풀이한다. 잔액 조회(nginx → account 직행), commerce 정산(transfer 직행), account, transfer, Oracle 은 멀쩡하다.
 
 비유: 창구(api)에 새로 온 규칙이 "손님마다 전담 직원 한 명을 새로 불러 일을 맡기고 결과만 받는다"인데, 일이 끝난 전담 직원을 돌려보내지 않는다. 직원 대기실(컨테이너 메모리)이 손님 수만큼 차서, 몇 분 뒤 창구 건물이 꽉 차 문을 닫고(OOM) 다시 연다. 다시 열어도 같은 규칙이라 또 찬다. 고칠 곳은 대기실 크기가 아니라 새 규칙(api 릴리스)이다.
 
@@ -94,7 +94,7 @@ origin/main core-banking 에 패치를 얹어 `./mvnw -o -pl api-service -am pac
 - 근본(`root_cause.target_id`): `core-banking-api`(api-service 의 새 릴리스). 결함을 가진 곳이자 되돌려야 재발이 막히는 곳.
 - 계기(`trigger_target_id`): 비움. 계기(릴리스 롤아웃)와 결함이 같은 곳이다. 사용자와 loadgen 의 요청은 평시와 같다(원칙 6). 컨테이너 한도와 JVM 옵션도 그대로다.
 - 부분 점수: `testbed-nginx`, `banking-nginx`(502 를 낸 증상 위치). 노드(tb-w2)는 부분 점수에 넣지 않는다: 노드 메모리는 여유가 있고 한도에 닿은 것은 api 컨테이너 cgroup 하나다.
-- 층위: 원본 사후 보고의 결론("thread leak bug" 가 든 새 카운터 구현, 누수 수정 배포로 끝남)과 같은 층위. 패치 속 코드 줄을 맞히라고 요구하지 않는다(원칙 5, 결함 버전 이미지 규칙 7). 관제 데이터로 낼 수 있는 결론: "api 를 1.5.0 으로 롤아웃한 뒤 api 의 비데몬 대기 스레드가 요청 수에 비례해 수천으로 늘고(힙은 그대로) api 컨테이너가 메모리 한도에서 OOM 으로 죽기를 되풀이한다 → api 새 버전의 스레드 누수, 롤백".
+- 층위: 원본 사후 보고의 결론("thread leak bug" 가 든 새 카운터 구현, 누수 수정 배포로 끝남)과 같은 층위. 패치 속 코드 줄을 맞히라고 요구하지 않는다(원칙 5, 결함 버전 이미지 규칙 7). 관제 데이터로 낼 수 있는 결론: "api 를 1.5.0 으로 롤아웃한 뒤 api 의 비데몬 대기 스레드가 요청 수에 비례해 수천으로 늘고(힙은 한도 안) api 컨테이너가 메모리 한도에서 OOM 으로 죽기를 되풀이한다 → api 새 버전의 스레드 누수, 롤백".
 
 ## 6. 감지, 피해 판정, RCA 증거 구분 (원칙 7)
 
@@ -102,7 +102,7 @@ origin/main core-banking 에 패치를 얹어 `./mvnw -o -pl api-service -am pac
 |---|---|
 | 감지 | core-banking-api JVM 스레드 수 이상(jvm.thread.count.bands 가 있음), api 서버 스팬 지연(멈춘 구간), api 스팬과 로그가 끊겼다 다시 생김(service.instance.id 바뀜), tb-w2 커널 OOM 로그, KCM Unhealthy(readiness, liveness 시간 초과)와 재시작 |
 | 피해 판정(러너) | 동반 부하 이체 5xx 비율 ≥ 0.5 가 1틱(구간이 최대 틱 간격보다 김, 30초 창 하나가 이체 약 330건). 평시 0. 배제: 잔액 조회 비정상 비율 ≥ 0.05(2틱, 0 근처여야 함) |
-| RCA | 롤아웃 이벤트와 새 이미지 태그, api 비데몬 대기 스레드의 요청 비례 직선 상승과 재시작마다 초기화, 힙은 그대로(데몬 스레드는 요청 비례로 쌓이지 않음), api cgroup OOM 커널 보고(kernel_stack 수십 MB), 바뀌지 않은 한도와 JVM 옵션, account, transfer, Oracle 정상 |
+| RCA | 롤아웃 이벤트와 새 이미지 태그, api 비데몬 대기 스레드의 요청 비례 직선 상승과 재시작마다 초기화, 힙은 한도 안에서 오를 수 있으나 OOM 은 힙 밖(데몬 스레드는 요청 비례로 쌓이지 않음), api cgroup OOM 커널 보고(kernel_stack 수십 MB), 바뀌지 않은 한도와 JVM 옵션, account, transfer, Oracle 정상 |
 
 ## 7. 관측 근거 표 (119 실조회, 2026-10-11 02:00~03:30 UTC)
 
@@ -110,7 +110,7 @@ origin/main core-banking 에 패치를 얹어 `./mvnw -o -pl api-service -am pac
 |---|---|---|---|
 | 계기: 롤아웃과 이미지 태그 | CH `kcm_events_local`(reason, object_name, body) | `namespace='rca-testbed-banking' AND object_name LIKE 'testbed-api%'` reason 별 | Unhealthy 12(startup 'connection refused'), ScalingReplicaSet 8, Created·Killing·Pulled·Scheduled·Started·SuccessfulCreate·SuccessfulDelete 각 4(2026-10-09 13:52~14:08). Pulled 본문에 태그가 담김('Container image "core-banking-api:latest" already present on machine'). api 롤아웃과 시작 프로브 실패가 수집된다 |
 | 근본: 스레드 누수 | VM `apm.agent.otel.java.jvm.thread.count`(service_name, jvm_thread_daemon, jvm_thread_state) | `max_over_time(sum(...{service_name="core-banking-api",jvm_thread_daemon="false"})[7d:5m])` | 8(7일 최대). 같은 질의를 모든 서비스에 하면 최대 12(food notify). 지금 값: 비데몬 runnable 1, timed_waiting 2, waiting 1, 데몬 36(전체 7일 중앙값 47, 데몬 중앙값 43). 에이전트가 10초마다 내보내는 런타임 지표라 트레이스 표본과 무관. 고장 때 비데몬 waiting 이 요청 수만큼(분당 약 660) 직선으로 오른다 |
-| 감별: 힙은 그대로 | VM `apm.agent.otel.java.jvm.memory.used{jvm_memory_type="heap"}`, `jvm.memory.limit` | api 7일 | heap 중앙값 74MB, 최대 127MB, 한도(풀 합) 259,522,560 바이트(기본값, 컨테이너 한도의 1/4). 로컬 실측에서 스레드 5,500 개일 때도 힙은 이 범위(누수는 스택, 커널 스택이라 힙 밖) |
+| 감별: 힙은 한도 안 | VM `apm.agent.otel.java.jvm.memory.used{jvm_memory_type="heap"}`, `jvm.memory.limit` | api 7일 | heap 중앙값 74MB, 최대 127MB, 한도(풀 합) 259,522,560 바이트(기본값, 컨테이너 한도의 1/4). 로컬 실측에서 스레드 5,500 개일 때도 힙은 이 범위(누수는 스택, 커널 스택이라 힙 밖) |
 | 근본: 컨테이너 OOM | CH `syslog_local`(hostname, app_name, message) | `hostname='tb-w2' AND app_name='kernel'` | tb-w2 커널 메시지 858건(2026-08-16~). memcg OOM 보고가 통째로 수집됨: 2026-09-28 02:31 Oracle 파드 cgroup 'memory: usage 4194304kB, limit 4194304kB', 'Memory cgroup stats for /kubepods.slice/...pod<UID>.slice', 'kernel_stack 1851392', 'Tasks state' 프로세스 표. tb-w3 은 'Memory cgroup out of memory: Killed process 433032 (mysqld) ...' 까지 수집(2026-10-08). 고장 때는 api 파드 cgroup 에 limit 1048576kB, kernel_stack 수십 MB(스레드 수 × 16KiB), Killed process (java) |
 | 전파: 재시작 | CH `kcm_events_local` | 같은 파드 이름에 Scheduled 없이 Pulled, Created, Started 반복, 앞서 Unhealthy('Readiness probe failed', 'Liveness probe failed' 시간 초과) | api 는 평시 재시작 0. 컨테이너 재시작 이벤트는 다른 시나리오(food order, dispatch liveness)에서 수집됨 |
 | 전파: 재시작 흔적(로그) | CH `lucida_logs_local`(host_name, resource_attributes['service.instance.id']) | core-banking-api 7일 | 195,627행, service.instance.id 3개, host_name(파드) 3개. JVM 이 다시 뜰 때마다 같은 파드 이름에 새 service.instance.id 가 생긴다 |
@@ -121,7 +121,7 @@ origin/main core-banking 에 패치를 얹어 `./mvnw -o -pl api-service -am pac
 
 ## 8. 감별
 
-- must_support: api 롤아웃과 1.5.0 태그, api 비데몬 대기 스레드의 요청 비례 상승(평시 최대 8 → 수천)과 재시작마다 초기화, 힙은 평시 그대로, 데몬 스레드는 요청 비례로 쌓이지 않음(요청 처리 스레드라 응답이 늦은 구간에 수십 개 늘 수 있다. F63-R-run-81153e98 은 33 → 95), tb-w2 커널의 api cgroup OOM 보고, KCM 재시작(OOM 앞 시간 초과 Unhealthy 는 없을 수 있다. 81153e98 은 Unhealthy 없이 바로 OOM), 이체와 거래 내역 실패가 멈춤과 재시작 구간에 몰림, account, transfer, Oracle 정상, 한도와 JVM 옵션 불변.
+- must_support: api 롤아웃과 1.5.0 태그, api 비데몬 대기 스레드의 요청 비례 상승(평시 최대 8 → 수천)과 재시작마다 초기화, 힙은 한도 안에서 오를 수 있으나 OOM 은 힙 밖, 데몬 스레드는 요청 비례로 쌓이지 않음(요청 처리 스레드라 응답이 늦은 구간에 수십 개 늘 수 있다. F63-R-run-81153e98 은 33 → 95), tb-w2 커널의 api cgroup OOM 보고, KCM 재시작(OOM 앞 시간 초과 Unhealthy 는 없을 수 있다. 81153e98 은 Unhealthy 없이 바로 OOM), 이체와 거래 내역 실패가 멈춤과 재시작 구간에 몰림, account, transfer, Oracle 정상, 한도와 JVM 옵션 불변.
 - must_rule_out: account 결함(F41-R, F41-H: 잔액 조회 정상), transfer 나 DB(F17-H, F42-R, F01-P, F35-R: transfer, Oracle Ready, commerce 정산 정상), 하류 요청 폭증(F47-R: account 평시 그대로, 늘어난 것은 비데몬 대기 스레드), 한도나 힙 설정 축소(F05-R, F09-H), 노드 메모리 압박(F05-P), 이름 해석, 주소 오설정(F37-R, F39-R).
 - contrast_with: F41-R, F41-H, F47-R, F05-R, F05-P.
 - F41-R, F41-H 와는 '릴리스 뒤 재시작 고리' 겉 증상이 같다(카탈로그 관계 H 에 가까움). 가르는 관측 근거: 재시작하는 파드(account 대 api), 실패하는 사용자 경로(잔액 조회 대 이체·거래 내역), 차오르는 자원(Tenured 힙 대 비데몬 스레드와 컨테이너 메모리), 죽는 방식(JVM OutOfMemoryError 뒤 liveness, liveness 404 대 커널 memcg OOM).
@@ -130,7 +130,7 @@ origin/main core-banking 에 패치를 얹어 `./mvnw -o -pl api-service -am pac
 ## 9. 러너 판정 조건과 강도, 부하 계산 (원칙 9)
 
 - 강도는 릴리스 하나로 고정(approved-fixed-f63-r, 실행기 파라미터 = 이미지 태그). 누수 속도는 api 를 거치는 요청 수에 비례한다(요청 1건 = 스레드 1개).
-- 부하 계산: 동반 부하 load.north_south core-banking transfer-balance-surge.js 20rps(이체 55% 약 11건/초 → api 약 11건/초, 잔액 35%와 계좌 목록 10%는 account 직행, 거래 내역 단계 없음). transfer-heavy-surge.js(이체 40, 잔액 35, 거래 내역 15, 목록 10)에서 거래 내역 몫을 이체로 옮긴 파생본이라 api 를 거치는 요청률은 같다. 상주 기준선(1~4 iter/s 의 35%)이 api 에 약 0.4~1.4건/초를 더한다. 한도까지 필요한 스레드 = (1024 − 290)MiB ÷ 약 130KiB ≈ 5,800개. ramp 2분(평균 약 5.5건/초, 약 660개) 뒤 초당 약 11.5개면 롤아웃 뒤 약 9~10분에 한도, 짧은 멈춤(로컬 30초~2분, 운영 파드 cgroup 은 회수할 파일 페이지가 160KiB 뿐이라 더 짧기 쉬움) 뒤 OOM. kubelet 은 앞 크래시 뒤 10분(2 × 최대 대기 5분)을 넘겨야 재시작 대기를 초기화하므로 첫 크래시와 주기가 10분보다 긴 뒤 크래시는 바로 재시작, 주기가 10분보다 짧으면 두 번째 크래시는 10초 대기(실패 구간이 늘어 판정엔 유리)이고, 기동에서 Ready 까지 26~29초(109 실측: testbed-api-bdd59894b-ghfxw Started 14:07:41 → Ready 14:08:07, 앞선 롤아웃 Started 13:52:27 → 옛 파드 Killing 13:52:56) 뒤 다시 약 8분에 한도. 한 주기 약 10분. 운영 api 의 스레드 스택 실제 RSS 는 12~176KiB(평균 약 97KiB, 평가 실측 smaps)라 스레드 RSS 97~130KiB 면 OOM 은 롤아웃 뒤 약 9.7~12.8분, 실패 구간은 약 10~13분과 20~25.5분 근처라 min_hold 9m 과 timeout 28m 사이에 둘 다 든다. 주기가 8분이면 첫 구간은 min_hold 앞이지만 둘째, 셋째가 timeout 안이고, 14분이면 둘째가 28m 을 넘는다(첫 실행에서 실제 주기 기록).
+- 부하 계산: 동반 부하 load.north_south core-banking transfer-balance-surge.js 20rps(이체 55% 약 11건/초 → api 약 11건/초, 잔액 35%와 계좌 목록 10%는 account 직행, 거래 내역 단계 없음). transfer-heavy-surge.js(이체 40, 잔액 35, 거래 내역 15, 목록 10)에서 거래 내역 몫을 이체로 옮긴 파생본이라 api 를 거치는 요청률은 같다. 상주 기준선(1~4 iter/s 의 35%)이 api 에 약 0.4~1.4건/초를 더한다. 한도까지 필요한 스레드 = (1024 − 290)MiB ÷ 약 130KiB ≈ 5,800개. ramp 2분(평균 약 5.5건/초, 약 660개) 뒤 초당 약 11.5개면 롤아웃 뒤 약 9~10분에 한도, 짧은 멈춤(로컬 30초~2분, 운영 파드 cgroup 은 회수할 파일 페이지가 160KiB 뿐이라 더 짧기 쉬움) 뒤 OOM. kubelet 은 앞 크래시 뒤 10분(2 × 최대 대기 5분)을 넘겨야 재시작 대기를 초기화하므로 첫 크래시와 주기가 10분보다 긴 뒤 크래시는 바로 재시작, 주기가 10분보다 짧으면 두 번째 크래시는 10초 대기(실패 구간이 늘어 판정엔 유리)이고, 기동에서 Ready 까지 26~29초(109 실측: testbed-api-bdd59894b-ghfxw Started 14:07:41 → Ready 14:08:07, 앞선 롤아웃 Started 13:52:27 → 옛 파드 Killing 13:52:56, 66 동반 부하 중 녹화에서는 약 90~100초) 뒤 다시 약 8분에 한도. 한 주기 약 10분. 운영 api 의 스레드 스택 실제 RSS 는 12~176KiB(평균 약 97KiB, 평가 실측 smaps)라 스레드 RSS 97~130KiB 면 OOM 은 롤아웃 뒤 약 9.7~12.8분, 실패 구간은 약 10~13분과 20~25.5분 근처라 min_hold 9m 과 timeout 28m 사이에 둘 다 든다. 주기가 8분이면 첫 구간은 min_hold 앞이지만 둘째, 셋째가 timeout 안이고, 14분이면 둘째가 28m 을 넘는다(첫 실행에서 실제 주기 기록).
 - 운영 실측(F63-R-run-81153e98, 거래 내역 15% 믹스 20rps, api 를 거치는 요청률은 지금과 같음): 비데몬 스레드 4 → 5,883(30초마다 약 +370, 초당 약 12.3개, 상주 기준선 몫 포함), 롤아웃 Ready(09:46:26) 뒤 7분 55초(롤아웃 시작 09:45:00 뒤 9분 21초)에 첫 memcg OOM(09:54:21). OOM 앞의 readiness, liveness 시간 초과 Unhealthy 는 0건이라 멈춤 없이 바로 죽었다(Unhealthy 21건은 모두 시작 프로브 'connection refused'). OOM 보고는 'usage 1048576kB, limit 1048576kB', kernel_stack 99,483,648(약 95MiB, 스레드 수 × 16KiB 와 맞음), anon-rss 859,336kB. 힙은 38~154MiB 로 스레드에 비례하지 않았다. 데몬 스레드는 33~35 → 92~96 으로 늘었다. 이는 Oracle 포화로 하류가 늦어 요청 처리(Tomcat) 스레드가 는 것으로 보인다. 위 예측(롤아웃 뒤 약 9.7~12.8분)보다 이르다. 적용(09:44:40) 뒤 min_hold 9m 은 09:53:40 이라 첫 OOM 은 그 41초 뒤였다. 더 이르면 첫 구간은 min_hold 앞이 되지만 둘째 구간(약 8분 30초 뒤)이 timeout 28m 안에 든다.
 - Oracle 여유: 첫 설계(거래 내역 15%)는 "거래 내역 3건/초는 Oracle 전수 스캔 약 0.64 CPU 라 여유"로 잡았으나 실측과 맞지 않았다. F63-R-run-81153e98 에서 transfer 의 거래 내역 건수 질의 `byb2y2hv7p4ag`(실행당 논리 읽기 약 11.3만)가 평시 분당 49~68회(CPU 24~33초)에서 주입 중 분당 160~170회(CPU 115~121초, 약 2 CPU)가 됐고, Oracle `cpu_time` 이 평시 0.45~0.65 에서 1.91~1.97(상한 2), `db_time` 이 0.5 에서 13.2~14.9 로 뛰었다. account, transfer Hikari 고갈 1,899건, readiness 실패(transfer 14, account 8), 잔액 조회 비정상 0.02~0.18, commerce 결제 실패 43건이 나 러너 성공(09:53:51)이 첫 OOM(09:54:21)보다 앞서 DB 갈래 5xx 로 섰다. F47-R-run-3d446438(같은 20rps 믹스)도 같은 꼴이었다(Oracle 1.87~1.93). 평시 분당 약 165회(약 2.5배)에서 2 CPU 가 찼으므로 여유를 두려면 상주 기준선의 1.2배 안쪽이어야 한다. 그래서 동반 부하에서 거래 내역 단계를 뺐다. 이제 `byb2y2hv7p4ag` 는 상주 기준선 몫(분당 50~68회, 약 0.4~0.55 CPU)만 남는다. 이체 약 11건/초가 account, transfer, Oracle 에 여유가 있는지는 F47-R 실측(이체 약 8건/초에서 account, transfer 여유)을 근거로 하되, 수치로 보장된 것은 아니므로 첫 실행에서 확인한다(§11).
 - success: transfer_5xx_rate ≥ 0.5, 1틱(선례 F20-R). 러너는 틱을 끝낸 뒤 15초를 쉬므로(rca-scenario-runner `backend/app/runner.py`) 실제 틱 간격은 15~25초(109 ticks.jsonl F40-R, F17-R, F14-P 실행 평균 약 18초)다. 이 관측은 갱신 간격이 30초라 연속 수는 참 표본이 앞선 표시보다 30초 이상 뒤일 때만 오른다(`adaptive.py` `_updated_streaks`). 그래서 2틱은 첫 참 틱과 약 38초 뒤 참 틱이 모두 구간 안에 있어야 하고, 평가 시뮬레이션으로 참 구간 43초면 33%, 30초면 0% 다. 비율은 마지막 k6 포인트 기준 30초 슬라이딩 창(`loadgen_monitor.py`)이라 0.5 이상인 구간은 [OOM 순간 − (S − 15초), 엔드포인트 복귀 + 15초](S 는 멈춤 중 걸렸다 OOM 순간 한꺼번에 502 가 되는 요청의 길이)이고, 운영 cgroup 은 회수할 파일 페이지가 160KiB 뿐이라 S 가 짧기 쉬워 약 30~45초다. 1틱 근거: ① 엔드포인트 복귀까지 약 28~31초(109 KCM Started → 옛 파드 Killing 26~29초 + 재기동 1~2초)만으로 L ≥ 28초라 최대 틱 간격 25초보다 길어 어느 위상이든 한 틱은 든다. ② 30초 창 하나가 동반 부하 이체 약 330건(11건/초 × 30초)의 집계라 표본 한 개짜리 잡음이 아니고, 평시 이 비율은 0 이다. ③ min_hold 9m 이 롤아웃 직후 과도 구간(새 파드 기동, 동반 부하 ramp)을 막는다. 실패 구간 사이에는 0 근처다.
@@ -150,7 +150,7 @@ origin/main core-banking 에 패치를 얹어 `./mvnw -o -pl api-service -am pac
 - [x] 근본 원인의 흔적 조회: VM api jvm.thread.count(비데몬 7일 최대 8, 모든 서비스 최대 12), jvm.memory.used heap, CH syslog_local tb-w2 커널 memcg OOM 보고 수집, CH kcm_events_local api 롤아웃·Pulled 태그·Unhealthy, CH lucida_logs_local service.instance.id (§7)
 - [x] 핵심 증거가 표본 데이터만이 아님: JVM 런타임 지표, syslog 커널 메시지, KCM 이벤트, 로그 자원 속성 (§7)
 - [x] 계기 흔적: 롤아웃 이벤트와 새 태그(인공 지연 없음, 지연과 실패는 실제 메모리 고갈과 OOM 에서 남) (§7)
-- [x] 정답이 관제 데이터로 낼 수 있는 결론: "api 롤아웃 뒤 api 비데몬 스레드가 요청에 비례해 쌓이고 힙은 그대로인데 api 컨테이너가 OOM 으로 죽기를 되풀이 → api 새 버전의 스레드 누수, 롤백". 코드 줄 추론 불필요 (§5)
+- [x] 정답이 관제 데이터로 낼 수 있는 결론: "api 롤아웃 뒤 api 비데몬 스레드가 요청에 비례해 쌓이고 힙은 한도 안인데 api 컨테이너가 OOM 으로 죽기를 되풀이 → api 새 버전의 스레드 누수, 롤백". 코드 줄 추론 불필요 (§5)
 - [x] 정답지 세 칸(근본 core-banking-api, 계기 비움, 부분 testbed-nginx, banking-nginx) (§5). class A(코드 결함). fault_pattern 은 P1~P8 어느 것도 '요청마다 스레드 누수'에 맞지 않아 생략(새 P 번호를 만들지 않는 규칙)
 - [x] 감지, 피해 판정, RCA 증거 구분 (§6)
 - [x] 시나리오 id 흔적 없음: 패치 문자열(withinDeadline, DEADLINE_MS, 'transfer submit', 'transfer list', 'did not finish within', 'timed out', 'interrupted')에 id, fault, bug, chaos, scenario, leak 없음(테스트로 확인), 태그 1.5.0, 실행기 인자와 상태 파일에 id 없음
@@ -159,14 +159,14 @@ origin/main core-banking 에 패치를 얹어 `./mvnw -o -pl api-service -am pac
 ## 11. 첫 실행(곧 녹화 실행)에서 확인할 것
 
 - 배포 단계에서 `bash scripts/scenarios/fault-images/build.sh f63-r` 로 109 docker 에 core-banking-api:1.5.0 이 있어야 preflight 가 통과한다(빌드 전후 기본 이미지 ID 비교는 스크립트가 한다).
-- KCM 이 새 파드의 'Pulled ... core-banking-api:1.5.0' 을 잡는지, api 비데몬 waiting 스레드가 분당 수백씩 직선으로 오르는지, 힙이 그대로인지.
+- KCM 이 새 파드의 'Pulled ... core-banking-api:1.5.0' 을 잡는지, api 비데몬 waiting 스레드가 분당 수백씩 직선으로 오르는지, 힙이 한도 안에 머무는지(오를 수는 있다).
 - 한도 도달 시각과 죽는 방식(커널 OOM 인지 liveness 인지), tb-w2 syslog 에 api cgroup 의 OOM 보고와 Killed process (java) 가 남는지, KCM 이 같은 파드의 재시작과 Unhealthy 를 남기는지.
 - 이체 5xx 비율이 실패 구간마다 0.5 를 넘는 길이(참 구간 L)와 실제 틱 간격, 실제 누수 주기(롤아웃에서 OOM 까지), achieved_rps 최저값이 5 위인지, 잔액 조회는 0 근처인지, 인시던트가 생기는지(원칙 7).
 - entry_status 가 0 이 되지 않는지(멈춤 구간 이체가 k6, nginx 의 60초를 넘지 않는지, 운영의 멈춤 길이).
 - 녹화 검증: F41-R, F41-H 와 겉 증상이 비슷하므로 재시작 대상이 api 이고 비데몬 스레드 상승과 api cgroup OOM 이 있어야 F63-R 녹화로 인정.
-- cleanup 뒤 tb-w2 containerd 에 1.5.0 의 이름 참조와 ID 참조가 모두 남지 않았는지(recovery 가 확인).
-- (동반 부하 교체 뒤 재실행) Oracle `cpu_time` 이 1 아래인지, `byb2y2hv7p4ag` 이 상주 기준선 몫(분당 50~68회)에 머무는지, account, transfer Hikari 고갈과 readiness 실패, commerce 'Checkout payment failed' 가 0건인지, 잔액 조회 비정상 비율이 0 근처인지(account-path-failing 이 서지 않는지). 이체 약 11건/초에서 account, transfer p95 가 평시 근처인지.
-- 러너 성공이 첫 OOM 뒤(멈춤과 재시작 구간)에 서는지, api 서버 스팬 5xx 가 그 구간에 몰리는지.
+- cleanup 뒤 tb-w2 containerd 에 1.5.0 의 이름 참조와 ID 참조가 모두 남지 않았는지(cleanup 이 지우고 부재를 확인한다. recovery 조건에는 이 확인이 없다).
+- (동반 부하 교체 뒤 재실행) Oracle `cpu_time` 이 1 아래인지, `byb2y2hv7p4ag` 이 상주 기준선 몫(시간대마다 다르다: 낮 분당 약 50~68회, 밤 약 10~35회)에 머무는지, account, transfer Hikari 고갈과 readiness 실패, commerce 'Checkout payment failed' 가 0건인지, 잔액 조회 비정상 비율이 0 근처인지(account-path-failing 이 서지 않는지). 이체 약 11건/초에서 account, transfer p95 가 평시 근처인지.
+- 러너 성공이 첫 OOM 뒤(멈춤과 재시작 구간)에 서는지, api 스팬과 로그가 그 구간에 비고 재기동 직후 몰리는지(502 는 수집 밖 nginx 가 내고, 죽은 api 는 스팬을 남기지 못한다).
 
 ## 12. 평가 반영 기록
 

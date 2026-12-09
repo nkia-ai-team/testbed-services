@@ -72,7 +72,7 @@ payment-service 는 결제마다 외부 PG 를 부르기 전에 PENDING 결제 �
 ## 4. 인과 사슬과 코드, 인프라 위치
 
 1. Job `payment-audit-export`(rca-testbed-food, tb-w3, mysql:8.0, CPU 150m)가 `scripts/scenarios/profiles/k8s_job_executor.py:182-187`(EXPORT_SCRIPT) 의 `mysqldump --host="$DB_HOST" --user="$DB_USER" --no-tablespaces "$DB_NAME" $EXPORT_TABLES | xz -6 -T1` 을 돈다. 계정 DB_USER, MYSQL_PWD 는 mysql-secret 에서(앱 계정 fooddelivery, `fooddelivery.*` 전체 권한, LOCK TABLES 포함).
-2. mysqldump 8.0.46 기본값 `--lock-tables` → `LOCK TABLES payments READ /*!32311 LOCAL */, settlement_summary READ /*!32311 LOCAL */` → payments 를 `SELECT /*!40001 SQL_NO_CACHE */ * FROM payments` 로 한 행씩 흘림(--quick). 받는 쪽 xz 가 느려 서버 세션은 'Sending to client' 로 머무른다.
+2. mysqldump 8.0.46 기본값 `--lock-tables` → `LOCK TABLES payments READ /*!32311 LOCAL */, settlement_summary READ /*!32311 LOCAL */` → payments 를 `SELECT /*!40001 SQL_NO_CACHE */ * FROM payments` 로 한 행씩 흘림(--quick). 받는 쪽 xz 가 느려 서버 세션이 오래 머무른다(로컬 실측 상태는 'Sending to client', 녹화 case-f69-r-v3-ca74a36b 의 DPM 세션 스냅숏은 'executing', 트랜잭션 ACTIVE).
 3. `food-delivery/payment-service/src/main/java/com/fooddelivery/payment/service/PaymentService.java:50-66` processPayment 의 첫 쓰기 `paymentRepository.save(payment)`(66) 가 SHARED_WRITE 메타데이터 잠금 대기. 서버 `@@lock_wait_timeout` 31536000.
 4. `food-delivery/payment-service/src/main/resources/application.yml:12-15` Hikari 15, 연결 대기 3000ms → 결제 약 15건 뒤 'Connection is not available, request timed out after 3000ms'.
 5. `PaymentRetentionService.java:48-64`(6초마다 DELETE), `SettlementBatch.java:36-62`(saveAll) 도 대기.
@@ -85,7 +85,7 @@ payment-service 는 결제마다 외부 PG 를 부르기 전에 PENDING 결제 �
 - 근본(`root_cause.target_id`): `rca-testbed-food/job/payment-audit-export`. 정당한 결제 쓰기를 막는 잠금을 건 작업이 원인이다. payment, order, MySQL 은 코드, 설정, 스키마, 요청량이 그대로이고 정당한 요청을 처리했을 뿐이다. 원본 사후 보고가 원인을 내보내기 작업으로 지목하고 그 작업을 치워 완화한 층위와 같다. 정답 위치는 장부 §2-1 '내부 배치 작업'(F59-R, F59-P 와 같은 말).
 - 계기(`trigger_target_id`): 비움. 작업 시작이 곧 근본이다.
 - 부분 점수(`scoring.partial`): `food-mysql:fooddelivery.payments`(잠긴 표, 증상이 모이는 곳), `food-delivery-payment`, `food-payment`, `testbed-payment`(풀이 마른 서비스), `food-mysql`, `food-delivery-order`(주문 502 를 낸 곳). 합리적인 관제 답(잠긴 표를 지목)을 오답으로 두지 않는다.
-- 관제 데이터로 낼 수 있는 결론인가: 예. "새 Job 이 뜬 직후, 그 파드의 DB 세션 하나가 오래 'Sending to client' 이고 결제 세션들이 메타데이터 잠금을 기다린다" 는 KCM 과 DPM 만으로 이어진다. 코드 설계 결함 추론이 필요 없다.
+- 관제 데이터로 낼 수 있는 결론인가: 예. "새 Job 이 뜬 직후, 그 파드의 DB 세션 하나가 오래 'executing' 이고 결제 세션들이 메타데이터 잠금을 기다린다" 는 KCM 과 DPM 만으로 이어진다. 코드 설계 결함 추론이 필요 없다.
 
 ## 6. 감지, 피해 판정, RCA 증거 (원칙 7)
 
@@ -93,7 +93,7 @@ payment-service 는 결제마다 외부 PG 를 부르기 전에 PENDING 결제 �
 |---|---|---|
 | 감지 | lucida 이상 탐지 | food-delivery-order 오류율 급증(POST /api/orders 502), order 오류 로그 'Failed to process payment for order', payment 의 Hikari 오류 로그와 KCM Unhealthy, Killing. 별도 업무 규칙 없이 인시던트가 생길 겉 증상 |
 | 피해 판정 | 러너(loadgen-food 기준선 문서) | 주문 생성 5xx 비율 ≥ 0.5, 2xx 비율 < 0.2 를 3틱. 평시 5xx 는 배차 한도 거절이 드물게 섞이는 0 근처 |
-| RCA | 녹화 데이터 | KCM 의 새 Job 과 파드, DPM 세션 스냅숏(작업 파드 IP 의 긴 'Sending to client', payment 파드의 'Waiting for table metadata lock'), 덤프 뒤 DPM Top SQL 의 mysqldump 문장, 롤아웃·스키마 변경 없음 |
+| RCA | 녹화 데이터 | KCM 의 새 Job 과 파드, DPM 세션 스냅숏(작업 파드 IP 의 긴 'executing' 세션, payment 파드의 'Waiting for table metadata lock'), 덤프가 끝까지 돌면 DPM Top SQL 에 남을 수 있는 mysqldump 문장(정리 작업이 덤프를 끊으면 남지 않을 수 있음), 롤아웃·스키마 변경 없음 |
 
 ## 7. 관측 근거 표 (119 실조회, 평시. 장애 시 모양은 첫 실행에서 다시 확인)
 

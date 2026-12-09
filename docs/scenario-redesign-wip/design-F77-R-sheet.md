@@ -14,7 +14,7 @@ summary: transfer-service 매니페스트를 복사해 이미지만 원장 이�
 
 ## 1. 요약
 
-banking 팀이 원장 재처리 워커를 더하려고 transfer-service 매니페스트(`core-banking/k8s/22-transfer-service.yaml`)를 복사해 컨테이너 이미지만 `core-banking-ledger:latest` 로 바꾸고, 이름 `testbed-transfer` 와 라벨은 그대로 둔 채 적용한다. 이름이 겹쳐 새 워크로드가 생기지 않고 살아 있는 transfer Deployment 의 이미지 한 칸이 원장 이미지로 바뀐다. transfer 의 정본 전략 maxSurge 0 / maxUnavailable 1 이 옛 파드를 먼저 내리고, 새 파드는 transfer 의 환경으로 원장 앱을 띄워 원장 포트 8083 에서 듣는다. transfer 프로브는 8082 를 보므로 기동 확인(30회 x 5초)이 연결 거절 끝에 실패해 kubelet 이 약 150초마다 재시작한다. transfer 엔드포인트가 비어 banking 이체, 거래 내역, commerce checkout 정산이 Connection refused 끝에 502 가 된다. 잔액 조회와 진짜 원장(testbed-ledger)은 정상이다.
+banking 팀이 원장 재처리 워커를 더하려고 transfer-service 매니페스트(`core-banking/k8s/22-transfer-service.yaml`)를 복사해 컨테이너 이미지만 `core-banking-ledger:latest` 로 바꾸고, 이름 `testbed-transfer` 와 라벨은 그대로 둔 채 적용한다. 이름이 겹쳐 새 워크로드가 생기지 않고 살아 있는 transfer Deployment 의 이미지 한 칸이 원장 이미지로 바뀐다. transfer 의 정본 전략 maxSurge 0 / maxUnavailable 1 이 옛 파드를 먼저 내리고, 새 파드는 transfer 의 환경으로 원장 앱을 띄워 원장 포트 8083 에서 듣는다. transfer 프로브는 8082 를 보므로 기동 확인(60회 x 5초)이 연결 거절 끝에 실패해 kubelet 이 약 300초마다 재시작한다. transfer 엔드포인트가 비어 banking 이체, 거래 내역, commerce checkout 정산이 Connection refused 끝에 502 가 된다. 잔액 조회와 진짜 원장(testbed-ledger)은 정상이다.
 
 비유: 새 직원 책상을 마련하려고 옆 사람 명패를 복사해 이름만 바꾸려다 이름 바꾸기를 잊고 걸었더니, 이체 창구 명패 자리에 원장 담당자가 앉았다. 손님은 이체 창구를 찾아가지만 그 자리의 직원은 다른 번호로만 대답한다.
 
@@ -67,7 +67,7 @@ banking 팀이 원장 재처리 워커를 더하려고 transfer-service 매니�
 1. 적용: 실행기(k8s.image foreign 모드)가 `kubectl set image deploy/testbed-transfer transfer-service=core-banking-ledger:latest`. 복사한 매니페스트와 살아 있는 객체의 차이가 이 한 칸뿐이라 적용 결과와 같다(`core-banking/k8s/22-transfer-service.yaml:4` 이름, `:36-37` 이미지와 Never 정책). 원장 이미지는 `core-banking/k8s/23-ledger-service.yaml:25-30` 의 testbed-ledger 가 tb-w2 에서 쓰는 것이다(노드 status.images 에 core-banking-{transfer,account,ledger,api}:latest, 2026-10-12).
 2. 롤아웃: `22-transfer-service.yaml:14-18` maxUnavailable 1 / maxSurge 0 → 옛 ReplicaSet 0, 새 ReplicaSet 1 같은 초(2026-10-11 17:02:30 선례), 옛 파드 Terminating 이 엔드포인트에서 즉시 빠짐.
 3. 새 파드: 원장 이미지가 transfer 의 env(DB Secret, service-config, -Xmx512m, OTEL_SERVICE_NAME core-banking-transfer)로 뜬다. 원장 앱 `core-banking/ledger-service/src/main/resources/application.yml:1-2` server.port 8083, `:28` Kafka group-id ledger-service(banking.transfers 3 파티션 중 일부를 받아 원장 기록, `LedgerService.recordTransfer` 는 transfer_ref 로 멱등), 대사와 보존 배치가 기동 직후 한 번씩 돈다(`ReconciliationBatch.java:26`, `LedgerRetentionBatch.java:41`).
-4. 프로브: `22-transfer-service.yaml:81-86` startupProbe GET :8082/actuator/health, failureThreshold 30, period 5 → 8082 를 아무도 열지 않아 'connection refused' 30회, 약 150초 뒤 kubelet 'Killing ... failed startup probe, will be restarted', 재시작 대기(BackOff 10초부터 두 배, 최대 5분).
+4. 프로브: `22-transfer-service.yaml:81-86` startupProbe GET :8082/actuator/health, failureThreshold 60, period 5 → 8082 를 아무도 열지 않아 'connection refused' 60회, 약 300초 뒤 kubelet 이 컨테이너를 죽이고 다시 띄운다. 한 번 실행이 재시작 대기보다 길어 그 뒤로도 약 300초마다 되풀이된다(Killing 과 BackOff 이벤트는 남지 않을 수 있다).
 5. 엔드포인트 없음: Ready 파드가 없어 Service testbed-transfer(ClusterIP, NodePort 30282)가 비고 kube-proxy 가 연결을 거절.
 6. 호출자: account `TransferClient.java:28-58`(Connection refused, 재시도 3, 서킷 열림, 502) → api `AccountClient` 502. api `TransferClient.java:32-58`(거래 내역, 502). commerce `BankingTransferClient.java:45-60`(RestClientException → 502) → commerce-order 'Checkout payment failed ... core-banking transfer call failed' → checkout 502.
 
@@ -103,7 +103,7 @@ banking 팀이 원장 재처리 워커를 더하려고 transfer-service 매니�
 
 ## 8. 감별
 
-- must_support: 롤아웃 이벤트 직후 실패 시작 / ReplicaSet·파드 스펙과 Pulled 의 이미지가 core-banking-ledger:latest / transfer 이름의 원장 앱 기동 로그(LedgerServiceApplication, Tomcat 8083) / 8082 기동 확인 연결 거절 반복과 Killing, BackOff / account, api Connection refused, commerce checkout 502 / 이체 5xx ≥ 0.5, 잔액 조회 정상.
+- must_support: 롤아웃 이벤트 직후 실패 시작 / ReplicaSet·파드 스펙과 Pulled 의 이미지가 core-banking-ledger:latest / transfer 이름의 원장 앱 기동 로그(LedgerServiceApplication, Tomcat 8083) / 8082 기동 확인 연결 거절 반복과 약 300초마다의 재시작(Pulled count 증가, containerd CreateContainer attempt:N, 원장 앱 기동 로그 반복) / account, api Connection refused, commerce checkout 502 / 이체 5xx ≥ 0.5, 잔액 조회 정상.
 - must_rule_out: F17-H(노드에 없는 태그, 컨테이너 없음), F52-R(노드 이미지 정리, syslog ctr images rm), F65-R(transfer 앱의 ORA-12514), F17-R(readiness 경로 404), 원장 장애(testbed-ledger 정상), Oracle·account·api 장애(잔액 조회 200), 부하 증가.
 - contrast_with: F17-H, F52-R, F65-R, F51-R, F17-R. F17-H, F52-R, F65-R 와는 카탈로그 관계 H(같은 증상, 다른 원인). 가르는 결정 근거는 "다른 서비스의 이미지"와 "transfer 이름으로 나오는 원장 앱 로그"다.
 
@@ -111,10 +111,10 @@ banking 팀이 원장 재처리 워커를 더하려고 transfer-service 매니�
 
 설계 강도 하나로 고정한 평가 모드(`approved-fixed-f77-r`). 강도라 할 값은 없다: 이미지 참조가 바뀌면 옛 파드가 내려가고, 그 뒤 transfer 로 가는 호출은 요청량과 무관하게 전부 거절된다.
 
-- 시간: set image → 옛 파드 Terminating(엔드포인트에서 즉시 빠짐) → 새 파드 원장 앱 기동(약 30~40초 뒤 Tomcat 8083), 8082 기동 확인 실패 30회 → 약 150초에 첫 재시작, 그 뒤 BackOff 10, 20, 40, 80, 160초가 더해져 15분 동안 재시작 5회 안팎. 고장은 set image 직후 시작한다. settle 60s, min_hold 15m 이라 판정(성공 3틱)은 약 16분 뒤. cleanup 은 이미지를 되돌리고 옛 ReplicaSet 파드가 Ready 가 될 때까지 기다린다(JVM 기동 약 31~45초, 상한 180초).
+- 시간: set image → 옛 파드 Terminating(엔드포인트에서 즉시 빠짐) → 새 파드 원장 앱 기동(수십 초에서 2분 가까이 뒤 Tomcat 8083), 8082 기동 확인 실패 60회 → 약 300초에 첫 재시작, 한 번 실행이 재시작 대기보다 길어 그 뒤로도 약 300초마다 재시작해 15분 동안 재시작 3회 안팎. 녹화 case-f77-r-v3-6040e57b 실측: 원장 앱 기동 100~108초, 재시작 19:40:34, 19:45:34, 19:50:34. 고장은 set image 직후 시작한다. settle 60s, min_hold 15m 이라 판정(성공 3틱)은 약 16분 뒤. cleanup 은 이미지를 되돌리고 옛 ReplicaSet 파드가 Ready 가 될 때까지 기다린다(JVM 기동은 수십 초에서 2분 남짓, 녹화 case-f77-r-v3-6040e57b 에서 transfer JVM 기동 133.9초, 상한 180초).
 - 피해 계산: F17-H 와 같다. 동반 부하 5rps 의 이체 40%(2건/초)가 모두 nginx → api → account → transfer 이고 transfer 엔드포인트가 없어 502(계좌 검증 400 약 4% 도 api 서킷이 열리면 502). 성공 문턱 0.5 를 크게 넘는다. commerce 기준선 checkout 도 정산 단계에서 모두 실패한다.
 - 서킷브레이커: account, api 서킷이 열리면 바로 502, commerce-payment 의 banking 호출은 서킷 없이 즉시 거절. 피해를 숨기지 않는다.
-- 부작용: 원장 앱이 살아 있는 약 150초마다 ledger-service 소비자 그룹에 들어왔다 나가 리밸런스가 일어나고, 대사(원장 전수 합)와 보존 정리가 재시작마다 한 번 더 돈다(평시 10분, 1분 주기와 같은 질의). 원장 기록은 transfer_ref 멱등이라 중복이 남지 않는다. 고장 동안 새 이체가 거의 없어 원장 지연도 작다.
+- 부작용: 원장 앱이 살아 있는 약 300초마다 ledger-service 소비자 그룹에 들어왔다 나가 리밸런스가 일어나고, 대사(원장 전수 합)와 보존 정리가 재시작마다 한 번 더 돈다(평시 10분, 1분 주기와 같은 질의). 원장 기록은 transfer_ref 멱등이라 중복이 남지 않는다. 고장 동안 새 이체가 거의 없어 원장 지연도 작다.
 
 | 항목 | 값 |
 |---|---|

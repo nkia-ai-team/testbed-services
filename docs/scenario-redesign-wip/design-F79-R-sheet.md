@@ -159,7 +159,7 @@ food payment-service 의 새 릴리스 1.4.0 은 PG 공급자를 코드 변경 �
 - 계기: KCM 에 testbed-payment ScalingReplicaSet 과 새 파드 Pulled 'food-delivery-payment:1.4.0' 이 남는지. (03:01:47, 03:01:48)
 - 새 파드 기동과 첫 피해 시각: 첫 'Bad authority' 가 롤아웃 뒤 언제인지. §1 의 "약 1분" 보다 새 파드 기동 시간만큼 늦을 수 있고, 되돌림 동안에도 결함 파드가 답해 피해가 이어진다. (startup probe 실패 구간 2분 15초, 첫 'Bad authority' t1 + 2분 33초, 되돌림 2분 35초, 결함 파드 단독 응답 15분 16초)
 - 근본 로그: order 의 ERROR 'Failed to process payment … PG mock unavailable: Bad authority', 서킷이 열린 뒤 'CircuitBreaker 'pg' is OPEN', 'Order fan-out payment failed … 502' 가 들어오는지. 같은 동안 payment 의 'Processed payment' 와 'PG /pay failed' 는 0줄이어야 한다. (126줄, 256줄, 893줄, 보존 창 안 이전 기록 0건, payment 두 문구 0줄)
-- 스팬: payment 서버 스팬 POST /api/payments 가 502 이고 payment 에서 PG 로 가는 클라이언트 스팬이 사라지는지. 평시 PG 클라이언트 스팬 양은 실행 전에 다시 잰다(정답지 must_support 의 "시간당 약 75건" 과 첫 실행 평시 실측이 다르다). (표본 21건 모두 502, p50 10ms → 319ms, PG 클라이언트 스팬 0, 평시 시간당 약 190~290건)
+- 스팬: payment 서버 스팬 POST /api/payments 가 502 이고 payment 에서 PG 로 가는 클라이언트 스팬이 사라지는지. 평시 PG 클라이언트 스팬이 꾸준히 있는지 실행 전에 다시 본다(정답지 근거 칸은 양을 적지 않는다. 처음 적었던 "시간당 약 75건" 은 첫 실행 평시 실측과 달라 뺐다). (표본 21건 모두 502, p50 10ms → 319ms, PG 클라이언트 스팬 0, 평시 시간당 약 190~290건)
 - DB: 결제 행이 남지 않고(롤백) MySQL 질의 모양이 그대로인지. 결제 트랜잭션 되돌림으로 rollback_count 가 오를 수 있다. (rollback_count level_shift 이벤트 03:04:23)
 - 판정: 기준선 주문 생성 5xx 비율 0.8 이상과 2xx 비율 0.2 미만이 3틱 이어지는지. (5xx 0.89~1.0, 성공 연속 21)
 - 배제: 러너 must_rule_out 은 min_hold 뒤에만 판정하므로, min_hold 와 성공이 같은 틱이면 payment, order, MySQL NotReady 배제가 사실상 돌지 않는다. 그때는 녹화 데이터로 따로 확인한다. (첫 실행이 그랬고 119 근거로 여섯 항목 신호 없음을 확인)

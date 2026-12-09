@@ -77,7 +77,7 @@ banking transfer-service 는 이체를 실제로 실행하는 서비스다. 부�
 
 ## 4. 인과 사슬 (코드와 인프라 위치)
 
-1. 롤아웃: `core-banking/k8s/22-transfer-service.yaml:17-18`(maxUnavailable 1, maxSurge 0) 이라 옛 파드가 먼저 내려가고 약 1분 모든 이체 실패, 새 파드(2.4.0) Ready.
+1. 롤아웃: `core-banking/k8s/22-transfer-service.yaml:17-18`(maxUnavailable 1, maxSurge 0) 이라 옛 파드가 먼저 내려가고 새 파드(2.4.0)가 Ready 가 될 때까지 모든 이체 실패(설계 때 약 1분으로 봤으나 녹화 실측 약 3분, 새 파드 Spring 기동 2분 남짓).
 2. 결함: `scripts/scenarios/fault-images/f68-r/transfer-service.patch:17-24`(TransferService.execute 위 Javadoc 과 `@RateLimiter(name = "transferVelocity")`), `:34-41`(application.yml transferVelocity: 초당 2건, 대기 0). resilience4j 의 RateLimiterRegistry 는 이름마다 인스턴스 하나를 두므로 계좌와 무관하게 모든 호출이 한 몫을 나눠 쓴다. 제한기 측면(aspect)이 `@Transactional` 보다 바깥이라 거절은 트랜잭션, Hikari, Oracle 에 닿기 전에 끝난다(로컬 스택 추적에서 TransactionInterceptor 가 거절 지점 위에 없음).
 3. 거절의 모양: `core-banking/transfer-service/src/main/java/com/corebanking/transfer/config/GlobalExceptionHandler.java:10-21` 은 ServiceException 만 다뤄 RequestNotPermitted 는 처리되지 않고 Tomcat 이 SEVERE `Servlet.service() for servlet [dispatcherServlet] in context with path [] threw exception [Request processing failed: io.github.resilience4j.ratelimiter.RequestNotPermitted: RateLimiter 'transferVelocity' does not permit further calls] with root cause` 를 남기며 500(Whitelabel 페이지).
 4. banking 손님 경로: `core-banking/account-service/src/main/java/com/corebanking/account/client/TransferClient.java:28-58` 이 5xx 를 `Transfer service call failed for order null: 500 : "<html>...Whitelabel..."` 로 남기고 502, 재시도 3회(200ms 지수), transferClient 서킷(10건 창 50%, 5초 열림) → `core-banking/api-service/src/main/java/com/corebanking/api/client/AccountClient.java:28-58` 이 재시도와 서킷 끝에 502.
@@ -153,7 +153,7 @@ banking transfer-service 는 이체를 실제로 실행하는 서비스다. 부�
 - must_rule_out: achieved_rps < 2.5, transfer 재시작 ≥ 2, Oracle NotReady (2틱).
 - abort: banking 진입점(nginx) entry_status 0 (2틱). 거절은 nginx, api, account 를 살려 둔 채 502 로 답하므로 이 고장으로는 0 이 되지 않는다.
 - recovery: target_health 200, transfer Ready, available 1, 기준선 banking 이체 5xx < 0.05 (2틱, 10분).
-- 롤아웃 공백: maxSurge 0 이라 약 1분 연결 거부(F17-H 꼴)지만 min_hold 12m 뒤 판정이라 공백만으로 판정되지 않는다.
+- 롤아웃 공백: maxSurge 0 이라 연결 거부(F17-H 꼴)가 녹화 실측 약 3분(case-f68-r-v3-3f6561ef 3분 4초, 앞 실행 F68-R-run-8b3f61c5 3분 19초) 이어지고 되돌릴 때도 약 2분 반 공백이 생기지만 min_hold 12m 뒤 판정이라 공백만으로 판정되지 않는다.
 - 데이터 부작용: 거절된 이체는 트랜잭션 전에 끝나 transfers 행이 없고, commerce 결제는 되돌려진다. 고칠 데이터 없음. 거절된 commerce checkout 의 재고는 order 가 돌려준다.
 - **2026-10-22 운영 보강 1회차: 동반 부하에서 거래 내역 단계를 뺐다**(profiles.json `scenario_parameters.F68-R.script_path` → `/opt/loadgen/core-banking/transfer-balance-surge.js`, target_rps 10 → 7, 정답지 description, injection_summary, mechanism(영, 한), controller 노트, 실행 행렬). 근거 `~/dev/testbed-ops/verifications/2026-10-22-1632-F68-R-run-8b3f61c5.md` §3-1, §6: 주입(15:25:12 testbed-transfer 2.4.0 롤아웃), 피해(동반 이체 5xx 0.82~0.94), 원인 근거(RequestNotPermitted 352줄, 30일 0, 일곱 계좌와 정산 계좌에 고른 거절, Hikari, ORA, 재시작 0)는 섰으나, transfer-heavy-surge.js 10rps 의 거래 내역 단계(15%, 초당 약 1.5건)가 건수 질의 byb2y2hv7p4ag 를 분당 22~41회에서 117~140회로 늘려 Oracle CPU 0.29 → 최고 1.92/2, db_time 5.16, active_session 11, `resmgr:cpu quantum` 대기가 나 must_rule_out ①(F42-R 아님: Oracle CPU, 활성 세션, Top SQL 평시)과 must_support ⑤ 에 걸렸다(겹친 실행 없음). F37-H(f3f71c4), F47-R·F63-R(1ad6679) 과 같은 방법이다. 7rps 는 이체 55% 로 초당 약 3.9건이라 설계 계산의 손님 이체 초당 4건과 같은 수준이고(합친 수요와 제한기 통과 2건/초 계산, success 0.6, 서킷 사슬은 그대로), F37-H-run-a6cd30bd 는 같은 교체 뒤 Oracle CPU 0.25~0.42 였다. 주입, success, must_rule_out(achieved_rps < 2.5 는 7rps 의 약 36%), must_support 는 그대로다.
 

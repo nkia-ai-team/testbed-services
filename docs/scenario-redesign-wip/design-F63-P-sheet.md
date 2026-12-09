@@ -16,7 +16,7 @@ summary: food dispatch-service 를 결함 있는 새 릴리스(food-delivery-dis
 
 food dispatch-service 의 새 릴리스 1.9.0 은 손님이 부르는 두 배달 조회, 배달 목록(GET /api/deliveries)과 배달 상세(GET /api/deliveries/{id})에 처리 마감 시간 2초를 더한다. 저녁 피크에 손님들이 배달 상태를 되풀이해 확인할 때 DB 가 느리면 조회가 dispatch 의 요청 스레드를 붙잡아 같은 서버의 배차 요청까지 밀리지 않게 하려는 것이다. 마감 처리는 요청마다 `Executors.newFixedThreadPool(1)` 로 풀을 만들어 조회를 맡기고 `Future.get(2초)` 로 기다리는데, 풀을 닫지 않는다. 고정 크기 풀의 작업 스레드는 다음 작업을 기다리며 멈춰 있는 비데몬 스레드이고 자기 풀을 붙잡고 있어서 스레드도 풀도 회수되지 않는다. 조회 하나마다 멈춘 스레드가 하나씩 남는다. order 가 부르는 배달원 용량 확인과 배차 요청은 그대로다.
 
-스레드마다 접근한 스택 페이지와 커널 스택(16KiB)이 컨테이너 메모리로 잡혀 쌓인다. 동반 부하(배달 조회만, 초당 10건)와 기준선 배달 추적으로 스레드가 초당 약 10개 늘어, dispatch 컨테이너 메모리가 기동 직후 약 350MiB 에서 한도 1GiB 까지 오른다. 힙은 그대로다. 한도에 닿으면 커널의 memory cgroup OOM 이 java 를 죽이고 kubelet 이 같은 파드에서 다시 띄운다(109 실측 기동에서 Ready 까지 41~45초). 멈춤, 재시작, 기동 동안 order 의 배달원 용량 확인이 시간 초과와 연결 거부 끝에 실패하고 서킷이 열려, 모든 새 음식 주문이 주문 행을 저장하기 전에 503 'Dispatch service unavailable' 로 거절된다. 배달 추적도 실패한다. 새 컨테이너도 같은 릴리스라 되풀이한다. order, restaurant, payment, MySQL 은 멀쩡하다.
+스레드마다 접근한 스택 페이지와 커널 스택(16KiB)이 컨테이너 메모리로 잡혀 쌓인다. 동반 부하(배달 조회만, 초당 10건)와 기준선 배달 추적으로 스레드가 초당 약 10개 늘어, dispatch 컨테이너 메모리가 기동 직후 약 350MiB 에서 한도 1GiB 까지 오른다. 힙은 그대로다. 한도에 닿으면 커널의 memory cgroup OOM 이 java 를 죽이고 kubelet 이 같은 파드에서 다시 띄운다(109 롤아웃 실측 기동에서 Ready 까지 41~45초, 녹화 case-f63-p-v3-ddf34faa 의 릴리스 파드는 약 2분 40초). 멈춤, 재시작, 기동 동안 order 의 배달원 용량 확인이 시간 초과와 연결 거부 끝에 실패하고 서킷이 열려, 모든 새 음식 주문이 주문 행을 저장하기 전에 503 'Dispatch service unavailable' 로 거절된다. 배달 추적도 실패한다. 새 컨테이너도 같은 릴리스라 되풀이한다. order, restaurant, payment, MySQL 은 멀쩡하다.
 
 비유: 배차 사무실(dispatch)에 새 규칙이 왔다. "배달 상태를 묻는 손님마다 전담 직원 한 명을 새로 불러 조회를 맡기고 결과만 받는다." 그런데 일이 끝난 전담 직원을 돌려보내지 않는다. 사무실(컨테이너 메모리)이 손님 수만큼 차서 몇 분 뒤 사무실이 문을 닫고(OOM) 다시 연다. 사무실이 닫힌 동안 주문 창구(order)는 배달원이 남았는지 물을 곳이 없어 주문을 받지 못한다. 고칠 곳은 사무실 크기가 아니라 새 규칙(dispatch 릴리스)이다.
 
@@ -67,7 +67,7 @@ food dispatch-service 의 새 릴리스 1.9.0 은 손님이 부르는 두 배달
 ## 4. 인과 사슬 (코드와 인프라 위치)
 
 1. 롤아웃: `scripts/scenarios/profiles/k8s_image_executor.py` RELEASE_SCRIPT `run` — 109 docker 의 food-delivery-dispatch:1.9.0 을 tb-w3 containerd 에 올리고 `kubectl set image deploy testbed-dispatch dispatch-service=food-delivery-dispatch:1.9.0`(F33-H, F43-P, F55-R 과 같은 스크립트, 계약 `CONTRACTS["F63-P"]` 만 더함).
-2. 배포: `food-delivery/k8s/22-dispatch-deploy.yaml:27-28`(image, imagePullPolicy Never), `:49-50`(JAVA_TOOL_OPTIONS 는 OTel 에이전트뿐), `:67-86`(startup, readiness, liveness 모두 /actuator/health), `:87-93`(requests 512Mi, limits cpu 500m memory 1Gi). 전략은 기본값(maxSurge 25%, 109 kubectl 2026-10-11). 운영 파드 컨테이너 pids.max 14229, tb-w3 aarch64, threads-max 94,860.
+2. 배포: `food-delivery/k8s/22-dispatch-deploy.yaml:27-28`(image, imagePullPolicy Never), `:49-50`(JAVA_TOOL_OPTIONS 는 OTel 에이전트뿐), `:67-86`(startup, readiness, liveness 모두 /actuator/health), `:87-93`(requests 512Mi, limits cpu 500m memory 1Gi). 전략은 기본값(maxSurge 25%, 109 kubectl 2026-10-11). 운영 파드 컨테이너 pids.max 14229, tb-w3 aarch64(109 당시 측정, 10-19 워커 이전 뒤 tb-w3 는 x86_64), threads-max 94,860.
 3. 결함: `scripts/scenarios/fault-images/f63-p/dispatch-service.patch:66-84`(DispatchController.withinDeadline — 요청마다 `Executors.newFixedThreadPool(1)`, `submit`, `Future.get(2000ms)`, 시간 초과면 cancel 과 504, 하류 예외는 그대로 다시 던짐(상세 404 유지), 풀은 닫지 않음), `:50-57`(배달 목록, 상세가 withinDeadline 을 씀). 매니페스트 버전은 `food-delivery/dispatch-service/src/main/java/com/fooddelivery/dispatch/controller/DispatchController.java:31-45`(요청 스레드에서 바로 DispatchService 호출). 용량 확인(`:62-64` getCapacity)과 배차 요청은 그대로다.
 4. 누수: 고정 크기 풀의 작업 스레드는 비데몬(pool-N-thread-1)이고 작업 뒤 큐에서 기다리며 멈춘다(WAITING). 조회 트랜잭션은 작업 안에서 끝나 연결은 돌려준다(Hikari, MySQL 은 그대로). 테스트 `test_k8s_image_release_mode_rolls_food_dispatch_thread_leak_release` 가 이 꼴과 감싸지 않는 두 경로를 고정한다.
 5. 피해 쪽: order 의 주문 생성은 restaurant 확인 뒤 `DispatchClient.checkCapacity()`(`food-delivery/order-service/src/main/java/com/fooddelivery/order/client/DispatchClient.java:31-50`, 읽기 5초, 재시도 3회, 서킷: 10건 창 50%, 5초 열림)로 용량을 묻고, 실패하면 `OrderService.java:94-112` 에서 503(서킷 fallback 'Dispatch service unavailable') 으로 끝낸다. 주문 행 저장은 `:128` 로 그 뒤라 실패한 주문은 주문 행도 배차도 남기지 않는다(배차 한도를 채우지 않음). 실패마다 order 는 ERROR 'Failed to check dispatch capacity: ...' 를 남긴다(서킷이 열린 뒤에는 로그 없이 fallback).
@@ -89,7 +89,7 @@ origin/main food-delivery 에 패치를 얹어 `./mvnw -o -pl dispatch-service -
 | 10분 25초 | - | - | OOMKilled(종료 137, docker State.OOMKilled true) |
 
 - 스레드 증가는 초당 약 10개(요청 수와 같음), 메모리는 데워진 뒤 스레드당 약 100~110KiB, 초반 JIT 구간 포함 평균 약 125KiB(커널 스택 16KiB 포함, memory.stat kernel_stack 이 스레드 5,781개에 94.8MB). 부하 시작부터 한도 도달까지 약 9분, OOM 종료까지 10분 25초. 그 전 약 9분 30초 동안 실패 0건(5,745건 전부 200/404). 힙은 누수 경로 밖이다.
-- 한도에서 바로 죽지 않고 약 1분 버틴 것은 로컬 컨테이너가 회수할 페이지를 가진 동안이다(F63-R 로컬 실측도 30초~2분). 운영(aarch64, 내보내기 켬, 기동 직후 메모리가 로컬과 다를 수 있음)의 주기와 멈춤 길이는 첫 실행에서 기록한다.
+- 한도에서 바로 죽지 않고 약 1분 버틴 것은 로컬 컨테이너가 회수할 페이지를 가진 동안이다(F63-R 로컬 실측도 30초~2분). 운영(x86_64, 내보내기 켬, 기동 직후 메모리가 로컬과 다를 수 있음)의 주기와 멈춤 길이는 첫 실행에서 기록한다.
 
 ## 5. 원인 규정 (원칙 5, 6)
 
@@ -122,7 +122,7 @@ origin/main food-delivery 에 패치를 얹어 `./mvnw -o -pl dispatch-service -
 
 ## 8. 감별
 
-- must_support: dispatch 롤아웃과 1.9.0 태그, dispatch 비데몬 대기 스레드의 조회 비례 상승(평시 최대 10 → 수천)과 재시작마다 초기화, 힙과 데몬 스레드는 그대로, tb-w3 커널의 dispatch cgroup OOM 보고, KCM 재시작과 Unhealthy, order 용량 확인 실패와 주문 503 이 멈춤과 재시작 구간에 몰림, MySQL·order·restaurant·payment 정상, 한도와 JVM 옵션 불변.
+- must_support: dispatch 롤아웃과 1.9.0 태그, dispatch 비데몬 대기 스레드의 조회 비례 상승(평시 최대 10 → 수천)과 재시작마다 초기화, 힙과 데몬 스레드는 그대로, tb-w3 커널의 dispatch cgroup OOM 보고, KCM 같은 파드 재시작(Pulled, Created. Started 와 그 앞 Unhealthy 는 남지 않을 수 있음), order 용량 확인 실패와 주문 503 이 멈춤과 재시작 구간에 몰림, MySQL·order·restaurant·payment 정상, 한도와 JVM 옵션 불변.
 - must_rule_out: dispatch 연결 누수(F43-P), 호출자별 요청 한도(F55-R), MySQL 포화(F33-H, F33-R, F42-P), 잠금 대기열과 데이터로 찬 용량(F60-H, F51-P, F32-R), 한도나 힙 설정 축소(F05-R, F09-H), 노드 메모리 압박(F05-P), 배달 조회 부하 급증 자체(F07-H).
 - contrast_with: F63-R, F43-P, F55-R, F33-H, F41-R, F05-R.
 - F43-P 와는 '같은 dispatch 릴리스 뒤 재시작 고리와 주문 503' 겉 증상이 같다. 가르는 근거: 차오르는 자원(Hikari 사용 연결 10 고정 대 비데몬 스레드와 컨테이너 메모리), 죽는 방식(liveness 5회 실패 대 커널 memcg OOM), dispatch 로그('Connection is not available' 대 없음).
@@ -161,6 +161,6 @@ origin/main food-delivery 에 패치를 얹어 `./mvnw -o -pl dispatch-service -
 
 - 배포 단계에서 `bash scripts/scenarios/fault-images/build.sh f63-p` 로 109 docker 에 food-delivery-dispatch:1.9.0 이 있어야 preflight 가 통과한다(배포 스크립트가 없으면 만든다). 새 부하 스크립트 delivery-status-surge.js 가 tb-runner /opt/loadgen/food-delivery 에 올라갔는지.
 - KCM 이 새 파드의 'Pulled ... food-delivery-dispatch:1.9.0' 을 잡는지, dispatch 비데몬 waiting 스레드가 분당 수백씩 직선으로 오르는지, 힙이 그대로인지.
-- 한도 도달 시각과 죽는 방식(커널 OOM 인지 liveness 인지), tb-w3 syslog 에 dispatch cgroup 의 OOM 보고와 Killed process (java) 가 남는지, KCM 이 같은 파드의 재시작과 Unhealthy 를 남기는지, 운영(aarch64)의 스레드당 메모리와 실제 주기.
+- 한도 도달 시각과 죽는 방식(커널 OOM 인지 liveness 인지), tb-w3 syslog 에 dispatch cgroup 의 OOM 보고와 Killed process (java) 가 남는지, KCM 이 같은 파드의 재시작과 Unhealthy 를 남기는지, 운영(x86_64)의 스레드당 메모리와 실제 주기.
 - 기준선 주문 5xx 비율이 구간마다 0.5 를 넘는지, order 가 Ready 를 지키고 entry_status 가 0 이 되지 않는지, 배정 중 배차가 한도 아래인지, 인시던트가 생기는지(원칙 7).
 - cleanup 뒤 tb-w3 containerd 에 1.9.0 의 이름 참조와 ID 참조가 모두 남지 않았는지.

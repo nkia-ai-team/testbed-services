@@ -134,12 +134,12 @@ postgres:16-alpine 컨테이너(`--cpus 0.5`, shared_buffers 160MB, maintenance_
 | 전파: 평시 order 로그 | 같은 표 | 14~30일 commerce-order 템플릿별 | 'Cleared cart after checkout' INFO(14일 사용자별 약 1만 4천~1만 7천), 'Recorded outbox event for order ... PAID' 29만, 다른 실행 때의 'Checkout payment failed ...'(결제 서킷) 뿐 |
 | 전파: 게이트웨이 checkout 실패 | 같은 표 | 30일 `service_name='commerce-gateway'` 템플릿별 | 'Downstream unavailable for POST /api/orders/checkout: ... CallNotPermittedException ... order' 8,700, '... I/O error on POST' 380, 마지막 2026-10-06(다른 실행). 평시 0 |
 | 전파: order 재시작 | CH `lucida.kcm_events_local`(reason, object_name) | 30일 `object_name LIKE 'testbed-order%'` reason 별 | Unhealthy 1,042(마지막 2026-10-09), ScalingReplicaSet 100, Killing 58(마지막 2026-10-08) — 다른 실행 때. 장애 때 롤아웃 없이 Unhealthy, Killing 이 생겨야 한다 |
-| 감별: DB 는 한가 | CH `lucida.dpm_topsql_local`(sql_hash, body 의 calls, avgExecTime) | 1일 `body LIKE '%order_items%'` | 품목 INSERT(sql_hash 705941650521247677) 2,564호출, 평균 0.165ms. 장애 때 이 호출이 멎고 DB CPU 는 평시여야 한다(F20-R, F33-P 류 전수 스캔과 가르는 근거) |
+| 감별: DB 는 한가 | CH `lucida.dpm_topsql_local`(sql_hash, body 의 calls, avgExecTime) | 1일 `body LIKE '%order_items%'` | 품목 INSERT(sql_hash 705941650521247677) 2,564호출, 평균 0.165ms. 장애 때 DB CPU 는 내보내기 몫만큼 오를 뿐 포화되지 않아야 한다(F20-R, F33-P 류 전수 스캔과 가르는 근거). 품목 INSERT 는 평시에도 Top SQL 에 잡히지 않는 때가 있어 그 멎음은 근거로 쓰지 않는다 |
 | 참고: DB 설정 | 109 PostgreSQL 읽기 전용 조회 | `pg_settings`, `pg_stat_activity` 수, `pg_stat_user_tables` | lock_timeout 0, statement_timeout 0, max_connections 100, 세션 63, order_items 642만 행(2026-10-11) |
 
 ## 8. 감별
 
-- must_support: DPM 세션의 order_items 잠금 대기 사슬(첫 스냅숏: order 세션 blocked → 같은 blockingPid 의 대기 세션(ALTER) → 오래 도는 ClientWrite 활성 세션. 첫 재시작 뒤: 그 checkout 세션들은 blocking(blockingPid ALTER)으로 바뀌고, 기동 세션이 relNames orders 에서 그 뒤에 섬), commerce-order Hikari 'Connection is not available'(30일 0줄), 게이트웨이 checkout WARN, KCM testbed-order Unhealthy, Killing(롤아웃 없음), checkout 5xx ≥ 0.5 와 2xx < 0.3, 상품 둘러보기 정상, PostgreSQL Ready 와 DB CPU 평시, payment 오류 없음, 내보내기 세션이 사라지는 분에 함께 회복.
+- must_support: DPM 세션의 order_items 잠금 대기 사슬(첫 스냅숏: order 세션 blocked → 같은 blockingPid 의 대기 세션(ALTER) → 오래 도는 ClientWrite 활성 세션. 첫 재시작 뒤: 그 checkout 세션들은 blocking(blockingPid ALTER)으로 바뀌고, 기동 세션이 relNames orders 에서 그 뒤에 섬), commerce-order Hikari 'Connection is not available'(30일 0줄), 게이트웨이 checkout WARN, KCM testbed-order Unhealthy, Killing(롤아웃 없음), checkout 5xx ≥ 0.5 와 2xx < 0.3, 상품 둘러보기 정상, PostgreSQL Ready 와 DB CPU 는 내보내기 몫만큼만 오름(포화 없음), payment 오류 없음, 내보내기 세션이 사라지는 분에 함께 회복.
 - must_rule_out: 결제 로그 표 다시 쓰기(F67-R), order 스레드 풀이나 진입 폭주(F03-H, F07-H), order 배포나 프로브 오설정, 통계 질의 전수 스캔(F20-R), PostgreSQL 다운(F25-H).
 - contrast_with: F67-R, F66-R, F66-P, F03-H, F25-H.
 - 관계: F67-R 과 겉 증상(checkout 5xx, commerce PostgreSQL 표 잠금 대기로 풀 고갈과 재시작)이 같고 원인이 다르다(H). 판별력은 DPM 세션 사슬의 표 이름(order_items 대 payment_logs), 사슬 맨 앞 세션의 모양(ClientWrite 로 오래 도는 COPY 와 그 뒤에서 기다리는 DDL 대 잠금을 쥔 채 일하는 VACUUM FULL), 마르는 풀(order 대 payment), payment 호출의 유무에 있다.

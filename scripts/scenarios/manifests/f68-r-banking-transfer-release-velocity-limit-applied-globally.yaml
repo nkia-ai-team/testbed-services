@@ -119,7 +119,7 @@
               "resource": "testbed-transfer"
             },
             "freshness": "30s",
-            "_note": "transfer 파드. 롤아웃(maxSurge 0)이 옛 파드를 먼저 내려 새 파드 기동 약 1분 동안 false, 그 뒤 새 버전이 떠서 true 로 남는다(속도 제한은 넘친 요청을 트랜잭션 전에 거절할 뿐 풀, 프로브, Oracle 을 건드리지 않는다). 회복 조건에만 쓴다"
+            "_note": "transfer 파드. 롤아웃(maxSurge 0)이 옛 파드를 먼저 내려 새 파드가 Ready 가 될 때까지(녹화 실측 약 3분) false, 그 뒤 새 버전이 떠서 true 로 남는다(속도 제한은 넘친 요청을 트랜잭션 전에 거절할 뿐 풀, 프로브, Oracle 을 건드리지 않는다). 회복 조건에만 쓴다"
           },
           {
             "id": "transfer_available_replicas",
@@ -190,7 +190,7 @@
             }
           ],
           "consecutive_ticks": 3,
-          "_note": "min_hold 12m: 롤아웃(옛 파드 먼저 내림, 새 파드 기동 약 1분)과 동반 부하 ramp 2m 뒤에 판정해 롤아웃 순간의 짧은 엔드포인트 공백(F17-H 꼴)만으로 판정되지 않게 한다. timeout 20m. commerce checkout 실패는 판정에 넣지 않는다: banking 서킷이 열린 동안 transfer 로 오는 호출이 한도 아래로 줄어 commerce 정산이 한도를 거의 혼자 쓰므로 정산 실패는 약 0.19(로컬 30초 창 0~0.44)로 낮고 흔들린다. commerce 쪽 증거는 녹화된 로그로 RCA 쪽에서 본다(정답지 must_support)"
+          "_note": "min_hold 12m: 롤아웃(옛 파드 먼저 내림, 새 파드 기동 녹화 실측 약 3분)과 동반 부하 ramp 2m 뒤에 판정해 롤아웃 순간의 짧은 엔드포인트 공백(F17-H 꼴)만으로 판정되지 않게 한다. timeout 20m. commerce checkout 실패는 판정에 넣지 않는다: banking 서킷이 열린 동안 transfer 로 오는 호출이 한도 아래로 줄어 commerce 정산이 한도를 거의 혼자 쓰므로 정산 실패는 약 0.19(로컬 30초 창 0~0.44)로 낮고 흔들린다. commerce 쪽 증거는 녹화된 로그로 RCA 쪽에서 본다(정답지 must_support)"
         },
         "must_rule_out": {
           "any": [
@@ -217,7 +217,7 @@
             }
           ],
           "consecutive_ticks": 2,
-          "_note": "transfer 파드 준비 상태는 롤아웃 공백(약 1분) 동안 false 라 배제 조건으로 두지 않는다(F40-H, F42-R 과 같음). 거절이 모든 출금 계좌에 고르게 퍼지는지(계좌별 한도가 아니라 하나의 한도라는 감별)는 녹화된 로그로 RCA 쪽에서 본다(정답지 must_support)"
+          "_note": "transfer 파드 준비 상태는 롤아웃 공백(녹화 실측 약 3분) 동안 false 라 배제 조건으로 두지 않는다(F40-H, F42-R 과 같음). 거절이 모든 출금 계좌에 고르게 퍼지는지(계좌별 한도가 아니라 하나의 한도라는 감별)는 녹화된 로그로 RCA 쪽에서 본다(정답지 must_support)"
         },
         "abort": {
           "any": [

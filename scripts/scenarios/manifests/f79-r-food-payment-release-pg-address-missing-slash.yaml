@@ -174,7 +174,7 @@
             }
           ],
           "consecutive_ticks": 3,
-          "_note": "min_hold 15m. 동반 부하를 두지 않는다: 이 고장에서 주문은 가게, 메뉴, 용량 확인과 배차를 지난 뒤 결제 단계에서 되돌려지므로 배차 행(ASSIGNED)이 평소처럼 남는다(F49-P 와 같은 단계). 기준선만 쓰면 실패한 주문의 배차는 평소 성공한 주문이 남기던 만큼과 같아 ASSIGNED 수준이 그대로다. 주문 생성 동반 부하(order-surge.js 2rps, 초당 약 1.2~1.4건)를 더하면 그만큼 ASSIGNED 가 ETA 15~35분 동안 쌓여 남은 칸(F49-P 시트 2026-10-10 실조회 currentAssigned 1475, 한도 2000)이 몇 분 만에 차고, 실패 지점이 용량 확인 503 'No courier available' 로 옮겨 간다(F53-P, F48-P, F49-P 와 같은 이유, 시트 §9). 새 payment 파드가 Ready 가 되어 옛 파드를 대신하는 순간(약 1분)부터 결제 단계에 닿은 주문은 payment 가 결제 주소 'http://testbed-external-pg-mock:9090pay' 로 요청을 만들지 못해(InvalidUrlException 'Bad authority', PG 수신 0) 502 'PG mock unavailable: Bad authority' 를 돌려주고, payment 의 pg 서킷과 order 의 payment 서킷이 열림과 반열림을 되풀이하며 모든 주문이 502 로 롤백된다(로컬 실측 결제 8건 모두 502, 첫 2건 'Bad authority', 뒤 6건 pg 서킷 열림)"
+          "_note": "min_hold 15m. 동반 부하를 두지 않는다: 이 고장에서 주문은 가게, 메뉴, 용량 확인과 배차를 지난 뒤 결제 단계에서 되돌려지므로 배차 행(ASSIGNED)이 평소처럼 남는다(F49-P 와 같은 단계). 기준선만 쓰면 실패한 주문의 배차는 평소 성공한 주문이 남기던 만큼과 같아 ASSIGNED 수준이 그대로다. 주문 생성 동반 부하(order-surge.js 2rps, 초당 약 1.2~1.4건)를 더하면 그만큼 ASSIGNED 가 ETA 15~35분 동안 쌓여 남은 칸(F49-P 시트 2026-10-10 실조회 currentAssigned 1475, 한도 2000)이 몇 분 만에 차고, 실패 지점이 용량 확인 503 'No courier available' 로 옮겨 간다(F53-P, F48-P, F49-P 와 같은 이유, 시트 §9). 새 payment 파드가 Ready 가 되어 옛 파드를 대신하는 순간(롤아웃 뒤 새 파드 기동 시간만큼 걸린다, 첫 녹화 약 2분 30초)부터 결제 단계에 닿은 주문은 payment 가 결제 주소 'http://testbed-external-pg-mock:9090pay' 로 요청을 만들지 못해(InvalidUrlException 'Bad authority', PG 수신 0) 502 'PG mock unavailable: Bad authority' 를 돌려주고, payment 의 pg 서킷과 order 의 payment 서킷이 열림과 반열림을 되풀이하며 모든 주문이 502 로 롤백된다(로컬 실측 결제 8건 모두 502, 첫 2건 'Bad authority', 뒤 6건 pg 서킷 열림)"
         },
         "must_rule_out": {
           "any": [

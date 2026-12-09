@@ -14,7 +14,7 @@ summary: banking api-service 를 결함 있는 새 릴리스(core-banking-api:1.
 
 ## 1. 요약
 
-banking api-service 의 새 릴리스 1.4.0 은 이체를 넘기기 전에 출금, 입금 계좌가 ACTIVE 인지 확인한다. 활성 계좌 id 집합을 두고, account-service 의 목록 API(`GET /api/accounts?status=ACTIVE&page=N&size=20`)를 짧은 페이지가 나올 때까지 읽어 만든다. 활성 계좌가 976개라 한 번에 49번 요청이다. 응답을 늦추지 않으려고 이체를 받을 때마다 `CompletableFuture.runAsync` 로 그 집합을 뒤에서 다시 읽는데, 새로 고침에 수명도 겹침 방지도 없다. 그래서 이체 1건이 account 로 목록 요청 49건을 더 보낸다(실패하면 기존 재시도 3회가 붙는다). 동반 부하로 이체가 초당 약 8건이면 account 는 초당 약 390건의 목록 요청을 받고, CPU 한도 500m 에 붙어 모든 요청이 줄을 선다. 게이트웨이를 거쳐 account 로 오는 잔액 조회가 밀리초에서 초 단위로 늦어지고, 일부는 Hikari 대기 3초 끝에 500, readiness 가 늦어 잠깐씩 엔드포인트에서 빠지며, api 의 account 서킷이 열린 동안 이체가 502 로 몰려 실패한다. account 는 코드, 설정, 자원이 그대로이고 Oracle 은 여유가 있다.
+banking api-service 의 새 릴리스 1.4.0 은 이체를 넘기기 전에 출금, 입금 계좌가 ACTIVE 인지 확인한다. 활성 계좌 id 집합을 두고, account-service 의 목록 API(`GET /api/accounts?status=ACTIVE&page=N&size=20`)를 짧은 페이지가 나올 때까지 읽어 만든다. 활성 계좌가 976개라 한 번에 49번 요청이다. 응답을 늦추지 않으려고 이체를 받을 때마다 `CompletableFuture.runAsync` 로 그 집합을 뒤에서 다시 읽는데, 새로 고침에 수명도 겹침 방지도 없다. 그래서 이체 1건이 account 로 목록 요청 49건을 더 보낸다(실패하면 기존 재시도 3회가 붙는다). 동반 부하로 이체가 초당 약 6건이면 account 는 초당 약 300건의 목록 요청을 받고, CPU 한도 500m 에 붙어 모든 요청이 줄을 선다. 게이트웨이를 거쳐 account 로 오는 잔액 조회가 밀리초에서 초 단위로 늦어지고, 일부는 Hikari 대기 3초 끝에 500, readiness 가 가끔 시간 초과로 실패하며(엔드포인트에서 빠질 만큼 이어지지 않을 수 있다), api 의 account 서킷이 열린 동안 이체가 502 로 몰려 실패한다. account 는 코드, 설정, 자원이 그대로이고 Oracle 은 여유가 있다.
 
 비유: 창구 직원(account)은 그대로인데, 옆 부서(api)에 새로 온 직원이 손님 한 명을 받을 때마다 "혹시 바뀌었을까 봐" 고객 명부 49쪽을 처음부터 끝까지 다시 복사해 달라고 창구에 줄을 세운다. 창구는 명부 복사에 묻혀 진짜 손님(잔액 조회)을 몇 초씩 기다리게 한다. 창구 직원을 바꿔도 소용없고, 고칠 곳은 새로 온 직원(api 릴리스)이다.
 
@@ -126,7 +126,7 @@ origin/main core-banking 에 패치를 얹어 `./mvnw -o -pl api-service,account
 
 ## 8. 감별
 
-- must_support: api 롤아웃과 1.4.0 태그, api 로그 'Loaded active account directory' 가 이체마다(평시 0), DPM 의 account 목록 문장 실행 수 폭증, account CPU 한도와 p95 초 단위, api daemon 스레드 수백, account Hikari 오류와 Unhealthy, api 'Account list call failed', 'Active account directory refresh failed', 서킷 열림. account 롤아웃, 설정 변경 없음, Oracle 여유, transfer 와 commerce 정산 정상.
+- must_support: api 롤아웃과 1.4.0 태그, api 로그 'Loaded active account directory' 가 이체마다(평시 0), DPM 의 account 목록 문장 실행 수 폭증, account CPU 한도와 p95 초 단위, api daemon 스레드가 평시의 몇 배, account Hikari 오류와 Unhealthy, api 'Account list call failed', 'Active account directory refresh failed', 서킷 열림. account 롤아웃, 설정 변경 없음, Oracle 여유, transfer 와 commerce 정산 정상.
 - must_rule_out: account 자체 결함(F41-R), DB 문제(F42-R, F01-P, F35-R), 하류 주소 오설정(F39-R), 단순 트래픽 급증(F07-H: 게이트웨이에서 account 로 오는 요청은 그대로), api 이름 해석 실패(F37-R).
 - contrast_with: F41-R, F42-R, F07-H, F39-R, F37-R.
 - 러너 success(account p95)는 F41-R 녹화에서도 오를 수 있다. 녹화 검증이 롤아웃 대상(F47-R 은 api, F41-R 은 account)과 api 로그 'Loaded active account directory', DPM 목록 문장 실행 수로 가른다.
@@ -165,8 +165,8 @@ origin/main core-banking 에 패치를 얹어 `./mvnw -o -pl api-service,account
 
 - 배포 단계에서 `bash scripts/scenarios/fault-images/build.sh f47-r` 로 109 docker 에 core-banking-api:1.4.0 이 있어야 preflight 가 통과한다(빌드 전후 기본 이미지 ID 비교는 스크립트가 한다).
 - KCM 이 새 파드의 'Pulled ... core-banking-api:1.4.0' 을 잡는지, kcm_resources_history 가 새 ReplicaSet 을 잡는지.
-- api 로그 'Loaded active account directory: pages=49 accounts=976' 이 이체 수만큼 남는지, DPM Top SQL 에 82k5d7uauh4xd, 36z5znswd9sxt 가 상위로 오르는지, account jvm.cpu.recent_utilization 이 0.5 에 붙는지, api daemon 스레드가 수백으로 오르는지.
+- api 로그 'Loaded active account directory: pages=49 accounts=976' 이 이체 수만큼 남는지, DPM Top SQL 에 82k5d7uauh4xd, 36z5znswd9sxt 가 상위로 오르는지, account CPU 가 한도 500m 에 붙는지(KCM CPU 사용량. jvm.cpu.recent_utilization 은 CPU 하나를 1 로 재므로 1 가까이로 보인다), api daemon 스레드가 평시의 몇 배로 오르는지.
 - account p95 가 500ms 를 넘겨 success 가 서는지, account readiness 가 실제로 빠지는지(빠지면 nginx 502 와 api 서킷 열림이 로컬보다 많다), 인시던트가 생기는지(원칙 7).
 - entry_status 가 0 이 되지 않는지(기준선 이체가 60초를 넘지 않는지), api 메모리가 한도 아래인지.
 - 녹화 검증: F41-R 과 러너 success 가 겹칠 수 있으므로 롤아웃 대상이 api 이고 api 로그 'Loaded active account directory' 와 DPM 목록 문장 폭증이 있어야 F47-R 녹화로 인정.
-- cleanup 뒤 tb-w2 containerd 에 1.4.0 의 이름 참조와 ID 참조가 모두 남지 않았는지(recovery 가 확인).
+- cleanup 뒤 tb-w2 containerd 에 1.4.0 의 이름 참조와 ID 참조가 모두 남지 않았는지(cleanup 이 지우고 부재를 확인한다. recovery 조건에는 이 확인이 없다).
