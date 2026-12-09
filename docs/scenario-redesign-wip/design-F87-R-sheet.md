@@ -157,6 +157,8 @@ FROM lucida.host_connections WHERE timestamp > now() - INTERVAL 1 HOUR
 
 정답지 `scenario-metadata.json` F87-R 에 적었다. must_rule_out 다섯: DB 멈춤 아님, WAS 설정 배포 아님, 계정 자체 잠금이나 비밀번호 아님(같은 계정이 wassvr01 에서 붙고 문구가 'no pg_hba.conf entry'), 망 경로 아님(wassvr02 시도가 PostgreSQL 까지 닿아 FATAL 이 남음), DB 자원이나 느린 질의 아님.
 
+**근거 칸 정정(2026-12-09, 사용자 결정, 스킬 `references/files-and-checks.md` 의 "정답지 근거 항목 쓰기")**: 정답지의 근거 칸(must_support, must_rule_out, distinguishing_evidence, user_impact, 원인의 관측 도달 경로)에서 숫자, 상태코드 글자, 정확한 순서와 시각을 녹화마다 확인할 수 있는 방향과 문턱으로 바꿨다. 상태코드는 5xx 로, '직전', '같은 초', '같은 분', '같은 때' 는 빼거나 '장애 시작 무렵', '장애 동안' 으로, 주입이 덜어 내거나 더하는 자원의 '평시와 같다' 는 '포화되지 않는다, 바닥나지 않는다, 오르지 않는다(내려갈 수 있다)' 로, 부하기 원천(초당 실패 건수, 실패 비율)은 119 에 없어 근거에서 뺐다. db01, dbsvr01, WAS CPU 절대값은 평시 부하를 올리는 작업이 진행 중이라 근거에 쓰지 않는다. 뺀 설계 수치는 이 시트의 다른 절과 정답지 story_ko.design_notes 마지막 항목에 기록으로 남는다. 이 시나리오에서 뺀 것: 실패 몫 '약 절반', 실패 요청 초당 약 14건, 평시 연결 5, 503 과 500. 119 에 줄을 보낸 실측이 없는 감시(아래 §9-4 6번)의 '오류 없음' 근거(wassvr01 앱 로그와 Tomcat 접근 로그)는 뺐다. 2차 평가 반영: /pgdata 는 평시 3시간에 53번 올라 '가득 참 근처로 가지 않는다' 로, wassvr01 이 답하는 것은 연결 표본의 wassvr01 출발 5432 연결로 적었다. 3차 정정: apache2 는 주 프로세스(root) pid 만 근거로 쓰고(자식 pid 는 날마다의 graceful reload 로 바뀐다), ICMP 는 '내려간 채로 있지 않다(평시처럼 한 표본씩 0 이 날 수 있다)' 로 적었다. 같은 감시의 '녹화 앞 구간에는 이 꼴이 없다' 는 '생긴다' 와 묶어 '전달이 확인되면' 조건으로만 정답지에 남겼다(2차 평가 반영).
+
 ### 8-3. 미끼와 "운영자 변경 줄 = 정답" 지름길
 
 러너 미끼(U7)는 웹 서버 설정 재적용과 WAS WAR 재배포라 WAS, 웹 쪽 운영자 줄과 재시작이 섞일 수 있다. 정답은 그 줄이 아니라 dbsvr01 의 pg_hba 변경이고, 가르는 근거는 실패가 wassvr02 에만 있고 그 오류 문구가 DB 의 인증 거부이며 거부 FATAL 이 dbsvr01 운영자 restart 줄 뒤에만 나온다는 것이다. 정답지에 이름이 나온 대상(websvr01, wassvr01, wassvr02)은 같은 도메인 VM 미끼에서 빠진다(decoy-deployments.json relation_weights.on_path 0, path_scope mentioned, 러너 decoys.py). 또 dbsvr01 auth.log 감시에는 평시에도 운영자 sudo 줄(점검, 로그 읽기, 그 가운데 awk 로 로그를 읽는 줄도 있다)이 있어 "DB 서버 운영자 줄이 있다" 나 "awk 줄이 있다" 만으로는 정답이 서지 않는다: awk 줄의 값(옛 pg_hba 줄과 새 줄)과 그 뒤의 cp, restart 를 읽어야 한다.
@@ -192,6 +194,7 @@ FROM lucida.host_connections WHERE timestamp > now() - INTERVAL 1 HOUR
 3. 조회 비정상 비율이 약 0.5 인가(byrequests 나눔).
 4. 연결 표본의 dbsvr01 쪽 192.168.131.22 출발 5432 연결이 0 으로 남는가.
 5. FATAL 줄 양(wassvr02 요청 초당 약 7~15 × 한두 줄): 로그 감시가 받아 내는가.
+6. 119 전달 확인: dbsvr01 PostgreSQL 로그 감시(`0fb375aa-e758-4101-a680-6cfb43b719a1`)와 wassvr02 Tomcat 접근 로그 감시(`0c4c7c2b-506a-4c1a-9368-23dc40e18120`)는 11-30 뒤 119 에 0줄이다(2026-12-09 재조회, `lucida_logs_local` 의 `event_source='log_monitor'` 를 서버 대상 번호와 파일 경로로 셈). 정답지 must_support 2, 3, 5번과 must_rule_out 4번이 이 둘이 줄을 '남긴다' 를 근거로 쓰므로 **첫 실행에서 전달을 확인한다**. 안 오면 그 근거를 사람이 다시 본다(원인 추적 길은 auth.log 감시의 운영자 줄, 프로세스 표본, 연결 표본, wassvr02 앱 로그 ERROR 로도 이어진다). wassvr01 앱 로그(`d2063720-6a36-4452-b3d5-64a2d2167207`)와 wassvr01 Tomcat 접근 로그(`86fc8dcd-5b23-4ece-8c0c-8bfcada414e0`) 감시도 0줄이라 '오류 없음' 근거에서 뺐다. 같은 감시의 '녹화 앞 구간에는 이 꼴이 없다' 는 '생긴다' 와 묶어 '전달이 확인되면' 조건으로만 정답지에 남겼다(2차 평가 반영).
 
 ## 10. 설계 원칙 §5 점검표
 

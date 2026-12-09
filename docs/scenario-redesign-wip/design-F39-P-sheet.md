@@ -155,6 +155,8 @@ FROM lucida.host_connections WHERE timestamp > now() - INTERVAL 1 HOUR
 
 정답지 `scenario-metadata.json` F39-P 에 적었다. must_rule_out 다섯: WAS 장애나 배포 아님, DB 장애 아님, 라우터나 망 경로 아님, 부하 몰림이나 Apache 처리 한도 아님, 날마다의 무해한 설정 다시 읽기 아님.
 
+**근거 칸 정정(2026-12-09, 사용자 결정, 스킬 `references/files-and-checks.md` 의 "정답지 근거 항목 쓰기")**: 정답지의 근거 칸(must_support, must_rule_out, distinguishing_evidence, user_impact, 원인의 관측 도달 경로)에서 숫자, 상태코드 글자, 정확한 순서와 시각을 녹화마다 확인할 수 있는 방향과 문턱으로 바꿨다. 상태코드는 5xx 로, '직전', '같은 초', '같은 분', '같은 때' 는 빼거나 '장애 시작 무렵', '장애 동안' 으로, 주입이 덜어 내거나 더하는 자원의 '평시와 같다' 는 '포화되지 않는다, 바닥나지 않는다, 오르지 않는다(내려갈 수 있다)' 로, 부하기 원천(초당 실패 건수, 실패 비율)은 119 에 없어 근거에서 뺐다. db01, dbsvr01, WAS CPU 절대값은 평시 부하를 올리는 작업이 진행 중이라 근거에 쓰지 않는다. 뺀 설계 수치는 이 시트의 다른 절과 정답지 story_ko.design_notes 마지막 항목에 기록으로 남는다. 이 시나리오에서 뺀 것: AH00957, AH00959, AH00940 코드 단정(지금은 '연결 시도 실패, 대상 끄기, disabled connection 같은 꼴'), 대상 끔 30초, 연결 3초, 실패 요청 초당 약 28건, 503, ICMP 상태 1, trap 없음(라우터 평시 잡음과 겹침). 두 WAS catalina.out 감시는 11-30 뒤 119 에 0줄이라(12-09 재조회) '오류 없음' 근거에서 뺐다. 2차 정정(1차 평가 반영): 원인 본문의 '30초씩', '503' 도 'retry 시간', '5xx' 로 맞췄다. 3차 정정(2차 평가 반영): ICMP 는 '내려간 채로 있지 않다(평시처럼 한 표본씩 0 이 날 수 있다)' 로 적었다.
+
 ### 8-3. 미끼와 "운영자 변경 줄 = 정답" 지름길
 
 러너 미끼(U7)는 웹 서버 설정 재적용(같은 ProxyPass 줄의 timeout 만 바꿈)과 WAS WAR 재배포다. 정답지에 이름이 나온 대상(web01, was01, was02, rt-core01)은 같은 도메인 VM 미끼에서 빠진다(러너 decoys.py, decoy-deployments.json relation_weights.on_path 0). 그래서 이 녹화에는 web01 미끼가 없고, 다른 녹화에는 web01 의 같은 꼴 운영자 줄(cp, awk, cp, restart apache2)이 무해하게 들어간다. 데이터 세트 전체에서 "web01 의 Apache 설정 변경 줄 = 범인" 은 지름길이 되지 못하고, awk 값(바뀐 것이 timeout 인가 대상 주소인가)과 그 뒤의 오류 주소를 읽어야 한다.
