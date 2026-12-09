@@ -2036,6 +2036,18 @@
       "load_mode": "fixed",
       "injection_location": "civil-petition-sms websvr01",
       "prerequisite": ""
+    },
+    {
+      "id": "F95-R",
+      "slug": "f95-r-petition-router-was-link-admin-down",
+      "profiles": [
+        "router.config"
+      ],
+      "readiness": "ready",
+      "stage": "candidate",
+      "load_mode": "fixed",
+      "injection_location": "civil-petition rt-core01",
+      "prerequisite": ""
     }
   ]
 }

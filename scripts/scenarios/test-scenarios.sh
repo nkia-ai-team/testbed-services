@@ -108,7 +108,8 @@ total="$(jq '.scenarios | length' "$catalog")"
 # 2026-12-09: 159 → 160. F92-R(후보) 추가.
 # 2026-12-09: 160 → 161. F55-P(후보) 추가.
 # 2026-12-09: 161 → 162. F94-R(후보) 추가.
-[[ "$total" -eq 162 ]]
+# 2026-12-09: 162 → 163. F95-R(후보) 추가.
+[[ "$total" -eq 163 ]]
 # Internal consistency: ids, slugs and manifests track the catalog exactly, so
 # these are derived rather than pinned — a pinned copy is what went stale here
 # (the suite asserted 64 long after the catalog moved to 60, and failed silently
@@ -267,7 +268,8 @@ total="$(jq '.scenarios | length' "$catalog")"
 # 2026-12-09: ready 134→135. F92-R(SMS 전용 민원 포털(civil-petition-sms) DB 서버 dbsvr01 에서 통계 자료 내보내기가 민원 표를 읽는 동안 운영자가 같은 표에 열을 더하는 마이그레이션을 lock_timeout 없이 띄워 ALTER 가 내보내기 뒤에서 기다리고 민원 표의 모든 포털 문장이 그 뒤에 줄을 서 두 풀이 차고 포털 5xx(Honeycomb 2024-08-06 재구성, F66-R 의 VM 판, vmdb.lock 새 모드 migration-queue 와 첫 계약)) 후보 추가.
 # 2026-12-09: ready 135→136. F55-P(민원 포털(civil-petition)에서 운영자가 두 WAS 의 Tomcat 전역 web.xml 에 클라이언트 주소 기준 요청 한도 필터(RateLimitFilter)를 차례로 켜 웹 서버 주소 하나로 세어진 포털 요청 대부분이 503(PostHog 2025-10-24 재구성, F55-R 의 VM 설정 배포 판, vm.service 새 동작 rollout-add 와 첫 계약)) 후보 추가.
 # 2026-12-09: ready 136→137. F94-R(SMS 전용 민원 포털(civil-petition-sms) 웹 서버 websvr01 에서 운영자가 Apache 균형기 줄에 failonstatus=404 forcerecovery=Off 를 넣어 앱의 정상 404 마다 WAS 가 30초씩 빠지고 둘 다 빠진 동안 웹 서버가 포털 요청에 바로 503(Spreedly 2022-03-28 재구성, F64-R 의 VM 웹 서버 판, vm.service 기존 동작 config 에 websvr01 계약)) 후보 추가.
-[[ "$(jq '[.scenarios[] | select(.readiness=="ready")] | length' "$catalog")" -eq 137 ]]
+# 2026-12-09: ready 137→138. F95-R(민원 포털(civil-petition) 라우터 rt-core01 에서 운영자가 점검 작업 중 WAS 쪽 인터페이스 ens20 을 관리상 내려(sudo ip link set dev ens20 down) WAS 망 경로가 사라지고 web01 Apache 균형기가 두 WAS 에 닿지 못해 포털 요청 대부분이 5xx, 두 WAS 는 관제에서도 사라짐(Meta 2021-10-04 재구성, router.config 에 선택 키 links 와 첫 계약).) 후보 추가.
+[[ "$(jq '[.scenarios[] | select(.readiness=="ready")] | length' "$catalog")" -eq 138 ]]
 [[ "$(jq '[.scenarios[] | select(.readiness=="parked")] | length' "$catalog")" -eq 20 ]]
 [[ "$(jq '[.scenarios[] | select(.readiness=="cut")] | length' "$catalog")" -eq 4 ]]
 [[ "$(jq '[.scenarios[] | select(.readiness=="blocked")] | length' "$catalog")" -eq 0 ]]
@@ -400,7 +402,8 @@ total="$(jq '.scenarios | length' "$catalog")"
 # 2026-12-09: 153 → 154. F92-R 이 설계 강도 1단 고정 evaluation(approved-fixed-f92-r)으로 들어왔다.
 # 2026-12-09: 154 → 155. F55-P 가 설계 강도 1단 고정 evaluation(approved-fixed-f55-p)으로 들어왔다.
 # 2026-12-09: 155 → 156. F94-R 이 설계 강도 1단 고정 evaluation(approved-fixed-f94-r)으로 들어왔다.
-[[ "$(jq '[.scenarios[] | select(.load_mode=="fixed")] | length' "$catalog")" -eq 156 ]]
+# 2026-12-09: 156 → 157. F95-R 이 설계 강도 1단 고정 evaluation(approved-fixed-f95-r)으로 들어왔다.
+[[ "$(jq '[.scenarios[] | select(.load_mode=="fixed")] | length' "$catalog")" -eq 157 ]]
 [[ "$(jq '[.scenarios[] | select(.load_mode=="no-load")] | length' "$catalog")" -eq 0 ]]
 # 2026-07-29: 알려진 profile 목록을 손으로 적어두던 것을 레지스트리에서 유도하도록
 # 바꿨다. 손으로 적힌 목록은 profile을 신설할 때마다 조용히 낡고, 그 결과가 0f40dd7의

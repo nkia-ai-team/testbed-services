@@ -4542,6 +4542,8 @@ else:
             "F55-P",
             # 2026-12-09: SMS 전용 민원 포털(civil-petition-sms) 웹 서버 websvr01 에서 운영자가 Apache 균형기 줄에 failonstatus=404 forcerecovery=Off 를 넣어 앱의 정상 404 마다 WAS 가 30초씩 빠지고 둘 다 빠진 동안 웹 서버가 포털 요청에 바로 503(Spreedly 2022-03-28 재구성, F64-R 의 VM 웹 서버 판, vm.service 기존 동작 config 에 websvr01 계약). 새 후보, 설계 강도 1단 고정 evaluation.
             "F94-R",
+            # 2026-12-09: 민원 포털(civil-petition) 라우터 rt-core01 에서 운영자가 점검 작업 중 WAS 쪽 인터페이스 ens20 을 관리상 내려(sudo ip link set dev ens20 down) WAS 망 경로가 사라지고 web01 Apache 균형기가 두 WAS 에 닿지 못해 포털 요청 대부분이 5xx, 두 WAS 는 관제에서도 사라짐(Meta 2021-10-04 재구성, router.config 에 선택 키 links 와 첫 계약). 새 후보, 설계 강도 1단 고정 evaluation.
+            "F95-R",
         }
         catalog = json.loads((ROOT / "catalog.json").read_text())
         actual = {row["id"] for row in catalog["scenarios"] if compiler.compile_plan(row["slug"])["live_allowed"]}
@@ -8337,7 +8339,7 @@ truncate -s $(( off + bytes )) "$f"
         self.assertEqual(registry["vmhost.stress"]["scenario_parameters"]["F85-R"], disk)
         self.assertEqual(registry["router.config"]["scenario_parameters"]["F85-R"], decoy)
         self.assertEqual(registry["vmhost.stress"]["parameter_contract"]["allowed_scenarios"], ["F80-P", "F85-R"])
-        self.assertEqual(registry["router.config"]["parameter_contract"]["allowed_scenarios"], ["F72-P", "F85-R"])
+        self.assertEqual(registry["router.config"]["parameter_contract"]["allowed_scenarios"], ["F72-P", "F85-R", "F95-R"])
         self.assertEqual(stress.check_parameters(disk), ["diskfull", "/pgdata/backup/main.bak-20260907.tar", "/pgdata",
                                                          "2", "1500", "postgresql@16-main", "180"])
         self.assertEqual(config.check_parameters(decoy), ["conntrack", "-", "-", "net.netfilter.nf_conntrack_max=131072"])
@@ -8394,6 +8396,111 @@ truncate -s $(( off + bytes )) "$f"
         self.assertEqual(len(self._operator_lines()), lines)
         self.assertEqual(len([l for l in vm_sandbox.logged(self.tmp, "ssh-log") if l.startswith("login ")]), logins)
         self.assertEqual(node_guard_fakes.unit_record(env, "cfg-conntrack"), [])
+
+    # ---------------------------------------------------------------- F95-R (router.config links, WAS side downlink)
+
+    def test_f95r_operator_takes_the_was_downlink_down_and_it_comes_back_every_way(self) -> None:
+        """F95-R: the operator takes the router's WAS side downlink ens20 administratively down (one sudo ip link line)
+        and the kernel drops the WAS network's connected route with it. Every way back brings the link up: the
+        operator's cleanup, the root take-back when the operator cannot log in, the guard's undo when cleanup never
+        comes, and a cleanup that finds the link already up again (after a reboot) types nothing. A link that is down
+        before the run (someone else's) refuses preflight and run with nothing armed or typed. Earlier contracts keep
+        their four words."""
+        config = load("router_config_executor")
+        registry = json.loads((ROOT / "registry" / "profiles.json").read_text())["profiles"]
+        contract = dict(config.CONTRACTS["F95-R"])
+        self.assertEqual(registry["router.config"]["scenario_parameters"]["F95-R"], contract)
+        self.assertIn("F95-R", registry["router.config"]["parameter_contract"]["allowed_scenarios"])
+        self.assertEqual(config.check_parameters(contract), ["port-check", "-", "-", "-", "ens20=down"])
+        self.assertEqual(len(config.check_parameters(config.CONTRACTS["F72-P"])), 4)
+        self.assertEqual(len(config.check_parameters(config.CONTRACTS["F85-R"])), 4)
+        argv, stdin = config.build_invocation(vm_sandbox.plan("router.config", "F95-R", contract), "run")
+        self.assertEqual(argv[-6:], ["operator", "port-check", "-", "-", "-", "ens20=down"])
+        for word in (b"F95", b"f95"):
+            self.assertNotIn(word, stdin)
+        # Only a downlink, only down, exactly one; the upstream and management NICs never pass.
+        for bad in ([{"ifname": "ens18", "state": "down"}], [{"ifname": "ens22", "state": "down"}],
+                    [{"ifname": "eth0", "state": "down"}], [{"ifname": "ens20", "state": "up"}], [],
+                    [{"ifname": "ens20", "state": "down"}, {"ifname": "ens21", "state": "down"}],
+                    [{"ifname": "ens20"}], "ens20=down"):
+            self.refused("router.config", dict(contract, links=bad))
+        self.refused("router.config", dict(contract, host="192.168.127.21", node="web01"))
+        env = self._hv_ok(self.env)
+        shell = vm_sandbox.NetnsShell(self.tmp, env, "ip link add ens20 type dummy; ip addr add 192.168.125.1/24 dev ens20; "
+                                                    "ip link set ens20 up")
+        call = lambda action: vm_sandbox.runner_call(config, "router.config", contract, action, env, shell=shell)  # noqa: E731
+        def is_up() -> bool:
+            out = shell.run("ip -o link show dev ens20\n")[1]
+            return "UP" in out.split("<", 1)[1].split(">", 1)[0].split(",")
+        has_route = lambda: "192.168.125.0/24" in shell.run("ip route\n")[1]  # noqa: E731
+        try:
+            vm_sandbox.master(self.tmp, "192.168.127.2")
+            self.assertTrue(is_up() and has_route())
+            self.assertEqual(call("preflight")[0], 0)
+            rc, _, err = call("run")
+            self.assertEqual(rc, 0, err)
+            self.assertFalse(is_up())
+            self.assertFalse(has_route())
+            self.assertEqual(self._operator_lines(), [
+                "sysop : TTY=pts/0 ; PWD={home} ; USER=root ; COMMAND=ip link set dev ens20 down"])
+            self.assertEqual(vm_sandbox.logged(self.tmp, "hv-log"), ["probe 192.168.123.254"])
+            self.assertFalse((self.tmp / "home" / "port-check.nft").exists())
+            # Idempotent: preflight and a second run refuse while the link is down.
+            self.assertEqual(call("preflight")[0], 1)
+            self.assertEqual(call("run")[0], 1)
+            self.assertEqual(call("recovery")[0], 1)
+            # Cleanup is the operator's: one line brings the link up, the kernel puts the route back.
+            rc, _, err = call("cleanup")
+            self.assertEqual(rc, 0, err)
+            self.assertEqual(self._operator_lines()[1:], [
+                "sysop : TTY=pts/0 ; PWD={home} ; USER=root ; COMMAND=ip link set dev ens20 up"])
+            self.assertTrue(is_up() and has_route())
+            self.assertEqual(call("recovery")[0], 0)
+            # A second cleanup (and one after a reboot brought the link up) types nothing and succeeds.
+            lines = len(self._operator_lines())
+            self.assertEqual(call("cleanup")[0], 0)
+            self.assertEqual(len(self._operator_lines()), lines)
+            # The operator cannot log in: the run fails and the executor brings the link back as root.
+            (self.tmp / "operator-down").touch()
+            rc, _, err = call("run")
+            self.assertEqual(rc, 1)
+            self.assertIn("the operator session failed", err)
+            self.assertTrue(is_up())
+            self.assertEqual(call("recovery")[0], 0)
+            (self.tmp / "operator-down").unlink()
+            # Cleanup without the operator: root takes the link back up.
+            self.assertEqual(call("run")[0], 0)
+            (self.tmp / "operator-down").touch()
+            rc, _, err = call("cleanup")
+            self.assertEqual(rc, 0, err)
+            self.assertIn("the executor takes the change back", err)
+            self.assertTrue(is_up() and has_route())
+            self.assertEqual(call("recovery")[0], 0)
+            (self.tmp / "operator-down").unlink()
+            # Self-recovery: the guard's undo (root, no operator) brings the link up when cleanup never comes.
+            for timer in node_guard_fakes.timers(self.env):
+                (Path(self.env["FAKE_SYSTEMD"]) / timer).unlink()
+            self.assertEqual(call("run")[0], 0)
+            undo = Path(self.env["OPSJOB_STATE_ROOT"]) / "cfg-port-check.undo"
+            self.assertIn("ip link set dev ens20 up", undo.read_text())
+            self.assertNotIn("sysop", undo.read_text())
+            rc, _, err = shell.run(f"bash {shlex.quote(str(undo))}\n")
+            self.assertEqual(rc, 0, err)
+            self.assertTrue(is_up() and has_route())
+            self.assertEqual(call("recovery")[0], 0)
+            self.assertEqual(call("cleanup")[0], 0)
+            # Someone else's down link (a stale state): preflight and run refuse before arming or typing anything.
+            lines = len(self._operator_lines())
+            logins = len([l for l in vm_sandbox.logged(self.tmp, "ssh-log") if l.startswith("login ")])
+            shell.run("ip link set ens20 down\n")
+            for action in ("preflight", "run"):
+                rc, _, err = call(action)
+                self.assertEqual(rc, 1, action)
+            self.assertEqual(len(self._operator_lines()), lines)
+            self.assertEqual(len([l for l in vm_sandbox.logged(self.tmp, "ssh-log") if l.startswith("login ")]), logins)
+            shell.run("ip link set ens20 up\n")
+        finally:
+            shell.close()
 
     def test_the_operator_path_is_a_real_login_and_its_lines_reach_119(self) -> None:
         """Q35 conditions ③ ④: the operator path leaves key authentication, a pty, a session that opens and closes

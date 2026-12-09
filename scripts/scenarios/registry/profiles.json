@@ -5901,7 +5901,8 @@
       "parameter_contract": {
         "allowed_scenarios": [
           "F72-P",
-          "F85-R"
+          "F85-R",
+          "F95-R"
         ]
       },
       "scenario_parameters": {
@@ -5932,6 +5933,21 @@
             "net.netfilter.nf_conntrack_max": 131072
           },
           "log_prefix": ""
+        },
+        "F95-R": {
+          "host": "192.168.127.2",
+          "node": "rt-core01",
+          "table": "port-check",
+          "rules": [],
+          "routes": [],
+          "sysctls": {},
+          "log_prefix": "",
+          "links": [
+            {
+              "ifname": "ens20",
+              "state": "down"
+            }
+          ]
         }
       },
       "scenario_levels": {}

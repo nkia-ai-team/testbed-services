@@ -1,0 +1,259 @@
+{
+  "schema_version": "1.0",
+  "id": "F95-R",
+  "slug": "f95-r-petition-router-was-link-admin-down",
+  "readiness": "ready",
+  "stage": "candidate",
+  "authoritative_sources": {
+    "catalog": "scripts/scenarios/catalog.json",
+    "execution_matrix": "docs/spec-scenario-execution-matrix.md"
+  },
+  "injection": {
+    "location": "civil-petition rt-core01",
+    "matrix_location_transport": "V/ssh router.config(civil-petition rt-core01, links 계약 ens20=down, 실행기 opsjob 이 상시 관리 연결로 가드(ip link set dev ens20 up)를 건 뒤 운영자 sysop 이 192.168.127.5 에서 ssh 로그인해 sudo ip link set dev ens20 down, 적용 직후 66 터널 핑과 링크 상태 확인)",
+    "transport": "ssh",
+    "profile_refs": [
+      "injector-profiles/router.config"
+    ]
+  },
+  "execution": {
+    "preflight_ids": [
+      "catalog-integrity",
+      "canonical-kubeconfig",
+      "global-dirty-lease",
+      "baseline-clean-window",
+      "target-health",
+      "profile-prerequisites",
+      "transport-ssh-access",
+      "network-oob-recovery"
+    ],
+    "controller": {
+      "dispatcher_mode": "trusted",
+      "live_enabled": true,
+      "binding": {
+        "primary_ref": "router.config",
+        "companion_refs": [],
+        "approved_profile_id": "router.config"
+      },
+      "runtime": {
+        "mode": "evaluation",
+        "tick_interval": "15s",
+        "settle_after_change": "30s",
+        "max_injection_duration": "20m",
+        "preflight": [
+          "coordinator-clean",
+          "clean-window",
+          "baseline-traffic",
+          "target-health",
+          "vm-entry-health"
+        ],
+        "baseline": {
+          "clean_window": "30m",
+          "required": [
+            {
+              "check": "coordinator-clean"
+            },
+            {
+              "check": "clean-window"
+            },
+            {
+              "check": "baseline-traffic"
+            },
+            {
+              "check": "target-health"
+            },
+            {
+              "check": "vm-entry-health"
+            }
+          ]
+        },
+        "profile": {
+          "kind": "fixed",
+          "levels": [
+            {
+              "id": "approved-fixed-f95-r",
+              "parameters": {
+                "host": "192.168.127.2",
+                "node": "rt-core01",
+                "table": "port-check",
+                "rules": [],
+                "routes": [],
+                "sysctls": {},
+                "log_prefix": "",
+                "links": [
+                  {
+                    "ifname": "ens20",
+                    "state": "down"
+                  }
+                ]
+              },
+              "min_hold": "10m",
+              "settle": "60s",
+              "timeout": "15m"
+            }
+          ]
+        },
+        "observations": [
+          {
+            "id": "entry_status",
+            "adapter": "http_probe",
+            "query_id": "http.entry_health",
+            "parameters": {
+              "domain": "civil-petition"
+            },
+            "_note": "민원 포털 상주 부하기(loadgen VM)의 마지막 민원 신청 상태. 라우터 ens20 이 내려가면 web01 Apache 균형기가 두 WAS 에 연결하지 못해(연결 상한 3초 안 시간 초과) 구성원을 retry 30초 동안 오류 상태로 두고 그 사이 요청에 바로 503 을 준다. 다시 시도하는 요청은 구성원 둘을 차례로 시도해 약 6초 안에 503 이다. 쓸 구성원이 없는 토막마다 처음 온 요청 하나와 끊기는 순간 web01 이 WAS 와 열어 둔 연결(WAS 쪽 표본으로 새 평시 WAS 마다 평균 약 4~7, 최대 8~11)에 실린 요청만 10초를 넘는다(다시 시도 창 요청은 구성원 둘을 차례로 시도해 약 6초까지). 신청이 그것이어도 다음 신청(초당 약 0.4~2.4)이 503 으로 덮는다. 로그인이 풀려 신청이 끊길 때 마지막이 0 으로 남는 중단은 모의 2판에서 0/50, 평가자 재모의 두 번 합쳐 약 0.3%(18/6000, 칸별 최대 1% 안팎, 한 시드에서 1.5%)다(설계 시트 §9-2). 0(응답 없음)이 이어지는 것은 웹 서버나 라우터 상향이 죽었을 때뿐이다",
+            "freshness": "15s"
+          },
+          {
+            "id": "target_health",
+            "adapter": "http_probe",
+            "query_id": "http.target_health",
+            "freshness": "15s",
+            "_note": "전역 회복 조건(다른 테스트베드 진입). 이 시나리오는 건드리지 않는다"
+          },
+          {
+            "id": "lookup_nonok_rate",
+            "adapter": "loadgen_summary",
+            "query_id": "loadgen.read_step_status_rate",
+            "parameters": {
+              "domain": "civil-petition"
+            },
+            "_note": "상주 부하의 접수번호 조회(단계 lookup, 여정 baseline 30%, browse 45%, 웹 → WAS → DB 기본 키 조회) 비정상 비율. 조회는 쿠키 단지 없이 부르는 공개 경로라 장애 중 로그인 상태가 풀려도 사라지지 않는다. 30초 창에 새 평시 저점에도 약 180건. 평시 약 0.01(없는 번호 조회 1% 고정이 404). 장애 중에는 /petition/ 이 모두 web01 의 5xx 라 1.0",
+            "freshness": "30s"
+          },
+          {
+            "id": "achieved_rps",
+            "adapter": "loadgen_summary",
+            "query_id": "loadgen.achieved_rps",
+            "parameters": {
+              "domain": "civil-petition"
+            },
+            "freshness": "30s"
+          }
+        ],
+        "success": {
+          "all": [
+            {
+              "id": "lookups-failing",
+              "observation": "lookup_nonok_rate",
+              "op": "gte",
+              "value": 0.5,
+              "_note": "접수번호 조회가 web01 Apache 의 503(두 구성원 오류 상태)으로 실패"
+            }
+          ],
+          "consecutive_ticks": 3,
+          "_note": "ip link 줄 다음 요청부터 실패한다(첫 연결 시도 3초 안 실패, 그 뒤 구성원마다 30초씩 오류 상태). 신청 단계는 성공 조건에 쓰지 않는다: 장애 중 재로그인 여정이 실패해 로그인 상태가 풀린 가상 사용자는 신청 요청을 보내지 않아 몇 분 뒤 30초 창에 신청이 0건이 되고 그 비율이 실리지 않는다(F72-P 1회차 평가 차단 1). min_hold 10m 은 피해와 원인, 결과 흔적(라우터 운영자 sudo 줄, NMS ens20 상태와 옥텟 60초 폴링 여러 점, 두 WAS ICMP 0 과 SMS 표본 끊김, web01 Apache 오류 로그의 두 WAS 주소 줄, 접근 로그 5xx)이 쌓일 길이다"
+        },
+        "must_rule_out": {
+          "any": [
+            {
+              "id": "load-not-delivered",
+              "observation": "achieved_rps",
+              "op": "lt",
+              "value": 2.0,
+              "_note": "상주 부하 저점(KST 4시) 목표 5rps 의 40%. 부하가 실제로 끊겼을 때만 발화한다(빠른 503 은 도착률을 바꾸지 않는다)"
+            }
+          ],
+          "consecutive_ticks": 2
+        },
+        "abort": {
+          "any": [
+            {
+              "id": "entry-unreachable",
+              "observation": "entry_status",
+              "op": "eq",
+              "value": 0
+            }
+          ],
+          "consecutive_ticks": 2
+        },
+        "recovery": {
+          "all": [
+            {
+              "id": "target-recovered",
+              "observation": "target_health",
+              "op": "eq",
+              "value": 200
+            },
+            {
+              "id": "entry-recovered",
+              "observation": "entry_status",
+              "op": "eq",
+              "value": 200
+            },
+            {
+              "id": "lookups-recovered",
+              "observation": "lookup_nonok_rate",
+              "op": "lt",
+              "value": 0.1,
+              "_note": "평시 창별 비정상 비율은 없는 번호 1% 때문에 저점 5rps 30초 창에서 최대 약 0.055(모의)라 0.05 가 아니라 0.1 로 둔다. 장애 중 값은 1.0"
+            }
+          ],
+          "consecutive_ticks": 2,
+          "timeout": "10m",
+          "_note": "cleanup 은 운영자가 다시 로그인해 sudo ip link set dev ens20 up 을 치고, 운영자 세션이 실패했으면 실행기가 root 로 올린 뒤 가드를 푼다. 링크가 올라오면 커널이 WAS 망 연결 경로를 되살리고, Apache 는 구성원 retry 30초가 지난 다음 요청부터 두 WAS 를 다시 쓴다. WAS 와 DB 는 내내 돌고 있었고 풀 연결도 그대로라 그 뒤 바로 정상이다. entry_status 200 은 로그인이 풀렸던 가상 사용자가 다시 로그인한 뒤의 첫 신청이다"
+        },
+        "cleanup": {
+          "required": true,
+          "order": "reverse",
+          "timeout": "5m"
+        },
+        "capture": {
+          "enabled": true,
+          "pre_window": "10m",
+          "post_window": "20m",
+          "model_snapshot": "/var/lib/lucida/ai-models/stream-anomaly/global/v1/model.json",
+          "create_golden_anomaly": false
+        }
+      }
+    }
+  },
+  "actions": {
+    "plan": {
+      "mode": "dry-run",
+      "mutation": false,
+      "adapter_refs": [
+        "router.config"
+      ]
+    },
+    "run": {
+      "mode": "dry-run",
+      "mutation": false,
+      "requires_preflight": true,
+      "adapter_refs": [
+        "router.config"
+      ]
+    },
+    "cleanup": {
+      "mode": "dry-run",
+      "mutation": false,
+      "required": true,
+      "order": "reverse",
+      "recovery_gate": true,
+      "adapter_refs": [
+        "router.config"
+      ]
+    }
+  },
+  "prerequisite_gate": {
+    "state": "satisfied",
+    "required": false,
+    "description": "none",
+    "live_allowed": true
+  },
+  "capture_policy": {
+    "policy_ref": "focused-window-v1",
+    "time_basis": "UTC",
+    "t1": "earliest-actual-effect-start",
+    "t2": "latest-load-end-or-fault-release",
+    "query_window": "[t1-10m,t2+20m]",
+    "export_not_before": "t2+20m",
+    "model_snapshot": "/var/lib/lucida/ai-models/stream-anomaly/global/v1/model.json@t2+20m",
+    "create_golden_anomaly": false,
+    "allowed_case_labels": [
+      "calibration",
+      "evaluation",
+      "failed"
+    ]
+  }
+}

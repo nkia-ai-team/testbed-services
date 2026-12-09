@@ -62,8 +62,26 @@ CONTRACTS: dict[str, dict[str, Any]] = {
         "sysctls": {"net.netfilter.nf_conntrack_max": 131072},
         "log_prefix": "",
     },
+    # F95-R (Meta 2021-10-04 rebuilt on the router): during a maintenance session the operator takes the WAS side
+    # downlink ens20 (192.168.125.1, the default gateway of was01 and was02) administratively down. The kernel drops the
+    # connected route for the WAS network with it, so the web server's balancer cannot reach either WAS: each member's
+    # connect fails and is put in error for its retry time, and portal requests get an immediate 5xx from the web server.
+    # No rule, route or sysctl: the table name only names the guard job. Why that interface is data the run does not
+    # hold (the original's command was meant to assess capacity).
+    "F95-R": {
+        "host": "192.168.127.2",
+        "node": "rt-core01",
+        "table": "port-check",
+        "rules": [],
+        "routes": [],
+        "sysctls": {},
+        "log_prefix": "",
+        "links": [{"ifname": "ens20", "state": "down"}],
+    },
 }
 KEYS = {"host", "node", "table", "rules", "routes", "sysctls", "log_prefix"}
+OPTIONAL_KEYS = {"links"}
+LINK_STATES = ("down",)
 SYSCTLS = {
     "net.netfilter.nf_conntrack_max": (1024, 1_048_576),
     "net.netfilter.nf_conntrack_tcp_timeout_established": (30, 432_000),
@@ -102,8 +120,32 @@ def check_sysctls(values: Any) -> str:
     return ",".join(tokens) or "-"
 
 
+# Links (added 2026-12-09 for F95-R, optional key): the operator takes one of the router's downlinks administratively
+# down with `sudo ip link set dev <if> down` (Meta 2021-10-04 rebuilt on the router: a maintenance command takes the
+# links that carry production traffic out of service). Only the web, WAS and DB side NICs may be named (§3-5 rule 2:
+# never the upstream or management NIC), only "down", at most one. The link's admin flag is the state: a downlink that
+# is already down refuses preflight and run (nothing armed, nothing typed); the guard's undo, cleanup and the root
+# take-back bring it up with `ip link set dev <if> up`, and the kernel puts the NIC's connected route back with it. A
+# contract without the key keeps the earlier arguments and behaviour exactly.
+def check_links(links: Any) -> str:
+    """One router downlink taken administratively down (F95-R). The upstream and management NICs never pass."""
+    if not isinstance(links, list) or not 1 <= len(links) <= 1:
+        raise ExecutorError("links must be a list of exactly one link")
+    tokens = []
+    for link in links:
+        if not isinstance(link, dict) or set(link) != {"ifname", "state"}:
+            raise ExecutorError("a link names ifname and state")
+        ifname = vm.interface_allowed(vm.ROUTER, link["ifname"])
+        if link["state"] not in LINK_STATES:
+            raise ExecutorError("a link change only takes a downlink down")
+        tokens.append(f"{ifname}={link['state']}")
+    return ",".join(tokens)
+
+
 def check_parameters(p: dict[str, Any]) -> list[str]:
-    vm.exact_keys(p, KEYS, PROFILE_ID)
+    if not isinstance(p, dict):
+        raise ExecutorError(f"{PROFILE_ID} parameters must be an object")
+    vm.exact_keys({k: v for k, v in p.items() if k not in OPTIONAL_KEYS}, KEYS, PROFILE_ID)
     if vm.vm_named(p, ("router",)) != vm.ROUTER:
         raise ExecutorError("router.config runs on the router")
     table = vm.neutral_name(p["table"], "table")
@@ -115,6 +157,9 @@ def check_parameters(p: dict[str, Any]) -> list[str]:
         text = vm.nft_table(table, "router", vm.ROUTER_MGMT_IF, tokens, prefix, vm.T_TESTBED)
     routes = check_routes(p["routes"])
     sysctls = check_sysctls(p["sysctls"])
+    if "links" in p:
+        links = check_links(p["links"])
+        return [table, text, routes, sysctls, links]
     if text == "-" and routes == "-" and sysctls == "-":
         raise ExecutorError("a router change needs rules, routes or sysctls")
     return [table, text, routes, sysctls]
@@ -139,6 +184,73 @@ check() {
   while read -r t; do
     if [[ -n "$t" && "$(sysctl -n "${t%%=*}")" == "${t#*=}" ]]; then echo "${t%%=*} is already ${t#*=}" >&2; exit 1; fi
   done < <(items "$sysctls")
+}
+# Links: the seventh word names downlinks to take administratively down (ifname=down,...), "-" or absent for
+# the earlier contracts, which then run exactly the shared body. The admin flag (UP in the flags, not LOWER_UP) is
+# the state; the guard's undo, cleanup and the root take-back bring the link up again.
+links="${7:--}"
+link_parts() { lif="${1%%=*}"; lwant="${1#*=}"; }
+link_admin_up() { ip -o link show dev "$1" | grep -q '[<,]UP[,>]'; }
+eval "shared_$(declare -f state)"
+state() {
+  local t
+  while read -r t; do
+    [[ -n "$t" ]] || continue
+    link_parts "$t"
+    if [[ "$lwant" == down ]] && ! link_admin_up "$lif"; then echo ours; return 0; fi
+  done < <(items "$links")
+  shared_state
+}
+eval "shared_link_$(declare -f check)"
+check() {
+  local t
+  shared_link_check
+  while read -r t; do
+    [[ -n "$t" ]] || continue
+    link_parts "$t"
+    ip -o link show dev "$lif" >/dev/null
+    if ! link_admin_up "$lif"; then echo "$lif is already down" >&2; exit 1; fi
+  done < <(items "$links")
+}
+eval "shared_$(declare -f undo_body)"
+undo_body() {
+  local t
+  shared_undo_body
+  while read -r t; do
+    [[ -n "$t" ]] || continue
+    link_parts "$t"
+    printf 'ip link set dev %q up\n' "$lif"
+  done < <(items "$links")
+}
+eval "shared_$(declare -f remove)"
+remove() {
+  local t
+  shared_remove
+  while read -r t; do
+    [[ -n "$t" ]] || continue
+    link_parts "$t"
+    if ! link_admin_up "$lif"; then ip link set dev "$lif" up; fi
+  done < <(items "$links")
+}
+eval "shared_$(declare -f op_apply_script)"
+op_apply_script() {
+  local t
+  shared_op_apply_script
+  while read -r t; do
+    [[ -n "$t" ]] || continue
+    link_parts "$t"
+    op_line sudo ip link set dev "$lif" "$lwant"
+  done < <(items "$links")
+}
+eval "shared_$(declare -f op_remove_script)"
+op_remove_script() {
+  local t
+  shared_op_remove_script
+  while read -r t; do
+    [[ -n "$t" ]] || continue
+    link_parts "$t"
+    if ! link_admin_up "$lif"; then op_line sudo ip link set dev "$lif" up; fi
+  done < <(items "$links")
 }
 '''
 

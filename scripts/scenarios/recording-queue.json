@@ -194,6 +194,15 @@
       "requested_at": "2026-12-09",
       "attempts": 0,
       "status": "waiting"
+    },
+    {
+      "scenario_id": "F95-R",
+      "reason": "new",
+      "note": "새 시나리오 첫 검증. 녹화 시각: 장애 구간(주입 ~ cleanup, 약 14분)이 KST 01:00 ~ 05:00 밖에 들게 한다(01:10 was02 통계 배치, 02:20 ~ 05:00 야간 보관 배치, 03:30 백업. 고립된 was02 에서 배치가 돌면 DB 에 닿지 못해 오류가 섞인다). 피해가 비율(조회 거의 모두 5xx)이라 그 밖의 시각은 어디든 된다. 필수 중단 위험은 모의 2판(f95/sim/sim2.py, WAS 쪽 연결 표본의 매달림 수와 6초 다시 시도 창)에서 0/50, 평가자 재모의 두 번(로그인 풀림, k6 재시작 포함) 합쳐 약 0.3%(18/6000, 칸별 최대 1% 안팎, 한 시드에서 1.5%)다. 설계 조사는 119 조회만 했고 VM 에 접속하지 않았다. 첫 실행 확인: (1) rt-core01 syslog 에 운영자 sysop 의 ssh 로그인과 sudo 'ip link set dev ens20 down', cleanup 의 'ip link set dev ens20 up' 줄이 오는지(COMMAND 경로가 /usr/sbin/ip 인지), systemd-networkd 의 'ens20: Link DOWN', 'Lost carrier' 줄이 오는지, (2) NMS 의 ens20 if_oper_status 가 down(2) 으로 폴링되는지와 nms.interfaces.up 이 5 에서 4 로, ens20 옥텟이 멈추는지, 라우터 폴링과 ens19, ens21 이 그대로인지, (3) networkd 가 내린 링크를 스스로 올리지 않는지(실행기 상태 확인이 성공 3틱 동안 ours 인지), (4) was01, was02 의 ICMP 0, SMS 표본 끊김과 회복 뒤 SMS 에이전트가 밀린 표본을 다시 보내는지(보내면 그 시각 칸), (5) web01 Apache 오류 로그 감시(66b554a1)에 두 WAS 주소의 연결 실패 줄(이유 문구가 (70007) The timeout specified has expired 인지, (110) 시간 초과인지, (113) 경로 없음인지. 같은 ens20 을 66 에서 끊은 T4 시험 r21-vlrt 는 proxy_http:error 6,728줄), 구성원 오류 상태(AH00959 같은 꼴), 모든 구성원 오류 상태(AH01170 같은 꼴) 줄이 오는지와 분당 전달 상한(약 1,450줄) 때문에 밀리는지, 끊기는 순간 열린 연결에 실린 요청의 약 300초 뒤 502 와 (70007), AH01102 줄, (6) 접근 로그 감시(d510390b)의 5xx 양과 지연(12-08 F80-H 때 분당 약 1,450줄로 묶였고 장애가 끝나자 남은 줄을 보내지 않았다), 다시 시도 창 요청의 지속 시간(설계 약 6초, r21-vlrt 부하기 p95 6초), 조회 비정상 비율의 오르내림과 성공 판정 시각, entry_status 0 틱(기대 0), (7) web01 apache2 주 pid 그대로, 회복 뒤 두 WAS java pid 그대로, db01 보고와 PostgreSQL 로그 감시 FATAL 없음, (8) cleanup 뒤 retry 30초 안에 조회 비정상 0.1 아래로 돌아오는지, (9) trap 표(snmp_traps_local)가 12-10 조회에서 0행이었으니 linkDown trap 이 오는지 함께 본다(정답 근거에는 쓰지 않았다)",
+      "requested_by": "testbed-scenario-create",
+      "requested_at": "2026-12-09",
+      "attempts": 0,
+      "status": "waiting"
     }
   ]
 }

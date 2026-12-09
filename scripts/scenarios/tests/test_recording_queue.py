@@ -295,7 +295,8 @@ class StageTests(unittest.TestCase):
         # 2026-12-09: 17 → 18. F92-R(SMS 전용 민원 포털 DB 서버에서 내보내기가 민원 표를 읽는 동안 운영자의 열 추가 마이그레이션이 그 뒤에서 기다려 민원 표 문장이 모두 줄을 서고 포털 5xx) 후보 추가.
         # 2026-12-09: 18 → 19. F55-P(민원 포털에서 운영자가 두 WAS 에 클라이언트 주소 기준 요청 한도 필터를 켜 웹 서버 주소 하나로 세어진 포털 요청 대부분이 503) 후보 추가.
         # 2026-12-09: 19 → 20. F94-R(SMS 전용 민원 포털 웹 서버에서 운영자가 Apache 균형기에 정상 404 에도 켜지는 차단 조건을 넣어 두 WAS 가 번갈아 빠지고 그동안 포털 요청이 503) 후보 추가.
-        self.assertEqual(stages.count("candidate"), 20)
+        # 2026-12-09: 20 → 21. F95-R(민원 포털 라우터에서 운영자가 WAS 쪽 인터페이스 ens20 을 내려 웹 서버가 두 WAS 에 닿지 못하고 포털 요청 대부분이 5xx) 후보 추가.
+        self.assertEqual(stages.count("candidate"), 21)
 
 
 class RecordingQueueTests(unittest.TestCase):
