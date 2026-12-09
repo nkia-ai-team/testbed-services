@@ -16,6 +16,7 @@ summary: 민원 포털(civil-petition) DB 서버 db01(8GB, 스왑 없음)에서 
 - id `F83-R`, slug `f83-r-petition-db-job-memory-thrash-hypervisor-reset`, 도메인 `civil-petition`(SMS + NMS 테스트베드)
 - 사용자와 정한 카드: C11 "SMS + NMS db01 이 메모리 바닥으로 먹통, 하이퍼바이저로 되살림"(C8 대체, 지시 `~/dev/testbed-ops/v4/scenario-design/brief-C11-db-freeze.md`)
 - 상태: 후보(ready + `stage: candidate`), 설계 강도 하나로 고정한 evaluation 모드, 녹화 대기 큐에 추가(note: 새 테스트베드 첫 시나리오, 흔적 표 실측과 119 보강 뒤 녹화)
+- **2026-12-10 녹화 보류(hold)**: 웹 서버의 WAS 응답 읽기 상한이 30초가 아니라 Ubuntu 기본 300초이고, 먹통 순간 붙잡히는 풀 연결 수 K 가 평시 5 가 아니라 20 을 넘을 수 있어(위 끝 maxActive 40) 지금 창에서 필수 중단이 50/50 까지 오른다. 살릴 창이 없어 재설계가 필요하다(§9-8)
 - 2026-12-09 새 평시(상주 부하 15~90 rps, db01 CPU 약 20~30%) 정정: §9-7. 강도와 문턱은 그대로, 녹화 시각을 장애 구간 KST 07:30~10:00 로 좁혔다(웹 서버 작업자 상한, 23시 창은 평가 권고로 뺌), 근거 칸에서 페이지 폴트와 작업 크기 숫자를 뺐다
 - 주입 수단: 기존 실행기 `vmhost.job` 에 새 모드 `memload`(이름 붙은 유닛으로 도는 python3 작업, 파일 캐시를 한 띠에 묶음)와 첫 계약, 66 도우미 `t4-hv-exec` 에 새 동작 `vm-check`, `vm-state`, `vm-hold`, `vm-reset`, `vm-release`(QMP system_reset). 동반 부하 없음(상주 부하가 피해를 낸다)
 
@@ -69,7 +70,7 @@ db01 에서 일회성 데이터 작업(이름 붙은 유닛 `petition-export`, r
 4. 커널: 스왑이 없으면 익명 쪽(작업, 공유 버퍼)은 회수 대상이 아니다. 파일 쪽 32~64 MiB 는 모든 프로세스의 코드와 라이브러리, journald 와 rsyslog 가 쓰는 로그, PostgreSQL 의 공유 버퍼 밖 데이터(민원 표만 heap 1.6GB, 색인 포함 1.9GB, `templates/db/pg-table-stats` 머리 주석)와 WAL 쓰기가 다투는 자리다. 내쫓은 쪽을 다시 읽으면 그것도 회수 진전이라 커널의 메모리 할당 길은 OOM 을 부르지 않는다(§9-6 모의: 파일 쪽 22 MiB 에서도 150초 동안 OOM 없음, 다 써야 1초 안에 OOM).
 5. 서버 먹통: 디스크 다시 읽기가 IO 대기열을 채워(평시 db01 디스크 읽기 시간 최대 17ms, sdb 읽기 최대 594/s) 프로세스마다 코드 한 쪽을 실행할 때마다 디스크를 기다린다. SMS 에이전트(lucida-agent)가 보고를 못 보내 60초 표본이 끊기고, sshd 가 배너를 못 보내며, postmaster 가 새 연결을 받아 인증하는 데 수 초 넘게 걸린다. 커널의 TCP 처리와 ICMP 응답은 사용자 공간을 거치지 않아 이어질 수 있다(원본 'still responding to at least some mysqld tcp connections').
 6. 앱 쪽: JDBC 주소 db01 업무 주소 192.168.126.11:5432(`civil-petition/deploy/render.py:450`). 풀 `civil-petition/deploy/templates/was/petition-context.xml:9-15`(minIdle 5, maxActive 40, maxWait 3초, testOnBorrow, validationQueryTimeout 3초, PgJDBC connectTimeout 3초와 loginTimeout 3초, socketTimeout 없음). PgJDBC 42.3.3(§9-2)에서 새 연결은 3초에 'Connection attempt timed out.' 이나 'Connect timed out', 풀이 차면 maxWait 3초 뒤 'Unable to fetch a connection in 3 seconds'. 읽기 경로 `ApiExceptionHandler.java:23-26`(DataAccessException → ERROR 'database access failed' 와 503), 신청과 담당자 처리 `PetitionRepository.java:29, 79`(@Transactional, 500), 3초 넘는 요청 `SlowRequestFilter.java:17-29`(WARN 'slow request ... took_ms=').
-7. 웹: web01 Apache 균형기가 WAS 가 3초 남짓에 돌려준 503, 500 을 그대로 돌려준다(ProxyPass timeout 30, `templates/web/petition-site.conf:16`). 응답 상태로 WAS 를 빼지 않는다(F72-P 시트 §4 와 같은 설정).
+7. 웹: web01 Apache 균형기가 WAS 가 3초 남짓에 돌려준 503, 500 을 그대로 돌려준다(`templates/web/petition-site.conf:16`). 그 줄의 timeout=30 은 균형기 ProxyPass 에 붙은 "남는 구성원 기다림 상한" 이고, 구성원 줄(`civil-petition/deploy/render.py:463-464`)과 저장소에 응답 읽기 상한(Timeout, ProxyTimeout)이 없어 WAS 응답 읽기 상한은 Ubuntu 기본 Timeout 300초다(2026-12-10 프록시 300초 점검). 그래서 붙잡힌 풀 연결을 쓴 요청은 부하기가 10초에 떠나도 웹 작업자(mpm_event 기본 MaxRequestWorkers 150)를 약 300초 쥐고 502 로 끝난다(§9-8). 응답 상태로 WAS 를 빼지 않는다(F72-P 시트 §4 와 같은 설정).
 8. 회복(사람): 66 하이퍼바이저에서 VM 205 리셋(QMP system_reset, Proxmox 의 Reset 과 같음, qm 을 거치지 않아 Proxmox 작업 줄 없음). db01 이 부팅하고 postgresql@16-main 이 저절로 뜬다(`civil-petition/deploy/steps/db.sh:32` restart_enabled). 갑작스런 종료라 PostgreSQL 은 'database system was interrupted ... automatic recovery in progress' 로 WAL 을 재생한다(LOG 수준이라 로그 감시에는 안 간다). 복구 동안 연결 시도는 'FATAL: the database system is starting up'(감시 fatal 패턴에 맞음, 에이전트가 그때 이미 tail 중이면 119 에 닿음, §9-5).
 
 ### 4-2. 먹통을 정말 만들 수 있는가 (카드 지시 2)
@@ -192,7 +193,7 @@ Maven Central `postgresql-42.3.3-sources.jar` 를 읽었다(WAS 의 `libpostgres
 | 새 연결 | `org/postgresql/Driver.java` 249~266: loginTimeout 이 있으면 `ConnectThread` 를 띄우고 `ct.getResult(timeout)`. 342~375: 기한이 지나면 `abandoned = true` 후 `PSQLException("Connection attempt timed out.")` | 커널이 SYN-ACK 를 돌려줘 TCP 는 맺어져도 PostgreSQL 이 시작 패킷에 답하지 못하면 **요청 스레드는 3초에 풀려난다**. 503(신청과 처리는 500) |
 | 연결 맺기 | `core/v3/ConnectionFactoryImpl.java` 99~115: `new PGStream(socketFactory, hostSpec, connectTimeout)`, socketTimeout 은 0 보다 클 때만 건다 | 듣기 대기열(PostgreSQL 16 은 MaxConnections x 2)이 차 커널이 SYN 을 버리면 connectTimeout 3초에 'Connect timed out'. 둘 다 3초라 어느 문구든 날 수 있다(공통 일반 규칙 ②) |
 | 버려진 연결 시도 | 같은 파일: socketTimeout 이 없어 백그라운드 스레드의 시작 응답 읽기에 상한이 없다. `Driver.java` 316~327: 나중에 성공하면 닫는다 | 먹통 동안은 백그라운드 스레드와 소켓이 남는다. 리셋 뒤에는 db01 이 그 연결을 모르므로 끝내 답이 오지 않는다(tcpKeepAlive 기본 false, 같은 파일 121~123). 그래서 cleanup 이 두 WAS 의 db01:5432 연결을 끊는다(§9-4) |
-| 열린 풀 연결 | 질의 읽기에 상한이 없다(socketTimeout 없음). validationQueryTimeout 은 `PgStatement.setQueryTimeout` 의 타이머가 **따로 맺는 연결로** 취소 요청을 보낼 뿐(`core/QueryExecutorBase.java` 181~183, cancelSignalTimeout) 원래 소켓의 읽기를 끊지 않는다 | 먹통 순간 WAS 마다 쉬던 풀 연결(평시 minIdle 5)을 빌린 요청은 붙잡혀 부하기 10초 시간 초과(상태 0)가 된다. 리셋 뒤에도 풀리지 않아 cleanup 이 끊는다 |
+| 열린 풀 연결 | 질의 읽기에 상한이 없다(socketTimeout 없음). validationQueryTimeout 은 `PgStatement.setQueryTimeout` 의 타이머가 **따로 맺는 연결로** 취소 요청을 보낼 뿐(`core/QueryExecutorBase.java` 181~183, cancelSignalTimeout) 원래 소켓의 읽기를 끊지 않는다 | 먹통 순간 그 WAS 풀에 열려 있던 연결(쉬던 것과 진행 중이던 것)을 쓴 요청은 붙잡혀 부하기 10초 시간 초과(상태 0)가 되고 웹 작업자를 약 300초 쥔다(그때 502). 리셋 뒤에도 풀리지 않아 cleanup 이 끊는다. 붙잡히는 수 K 는 평시 minIdle 5 가 아래 끝이고 위 끝은 maxActive 40 이다(§9-8) |
 | 풀 빌리기 | Tomcat JDBC: 쉬는 연결이 없고 크기가 40 아래면 새 연결(위 3초), 40 이면 maxWait 3초 | 붙잡힌 5개를 뺀 35 자리를 3초짜리 연결 시도가 채우면(WAS 당 초당 약 14 요청 x 3초 = 약 42) 나머지는 'Unable to fetch a connection in 3 seconds' 로 3초 뒤 503 |
 
 러너 필수 중단(entry_status 0, 2틱 연속): §9-3 모의.
@@ -279,11 +280,11 @@ Maven Central `postgresql-42.3.3-sources.jar` 를 읽었다(WAS 의 `libpostgres
 | 페이지 폴트 | 중앙 62, 최대 4,840/s | 중앙 약 200/s, 5분 평균 최대 약 1.6만/s, 1분값 최대 약 3만/s | 구절 검색의 병렬 작업자와 새 백엔드가 공유 버퍼를 처음 만질 때 튄다. 먹통 직전 폴트가 이 최댓값을 넘는다는 보장이 없어 **근거 칸에서 뺐다**(must_support, distinguishing_evidence 영, 한) |
 | 가용 페이지 | 1,334,378~1,389,392(약 5.1~5.3 GiB) | 1,515,300~1,527,709(약 5.8 GiB) | db01 PostgreSQL 이 12-08 다시 떠 공유 버퍼를 아직 다 만지지 않았다(가장 큰 RSS 1,033 MiB, 옛 약 2.1 GB). 다 차면 옛 값으로 돌아간다. 작업은 파일 캐시 띠를 지키며 가용만큼 늘므로 쥐는 양(지금이면 약 5.8 GiB)과 사용률이 녹화마다 다르다. 그래서 근거 칸의 "약 5.5 GiB", "약 70%" 를 "수 GiB", "pre_window 대비 크게" 로 바꿨다. 강도(띠 32~48 MiB, 24 MiB/s)는 그대로. 공유 버퍼가 덜 찬 동안 postgres 가 새 쪽을 만지면 익명 메모리가 늘고 작업이 그만큼 돌려준다(§9-6 경쟁 프로세스 모의 꼴, OOM 쪽으로 가지 않음) |
 | postgres 프로세스 | 약 16개 | 표본당 16~20, 1.7시간 pid 45개 | 근거 칸은 이미 "늘 있던 postmaster pid 를 포함해 모든 pid 가 바뀐다" 라 맞다 |
-| 5432 연결(WAS 주소별) | 5 | 약 5.1 | 같다(먹통 순간 붙잡히는 K = 5 그대로) |
+| 5432 연결(WAS 주소별) | 5 | 약 5.1 | 평시 연결 수는 같다. 다만 이것은 먹통 순간 붙잡히는 K 의 아래 끝일 뿐이다(먹통 순간 진행 중이던 질의와 넘어가는 구간에 늘어난 풀 연결이 더해진다, 2026-12-10 §9-8) |
 | 상주 부하 | 5~30 rps | baseline 5~30 + browse 10~60 = 15~90 rps | 아래 |
 
 - **웹 서버 작업자 상한이 새로 걸린다.** 먹통 중 DB 를 쓰는 요청은 약 3.0~3.3초에 끝난다. web01 Apache 는 저장소 템플릿에 MPM 설정이 없어 Ubuntu 기본(event, MaxRequestWorkers 150)으로 보고, 그러면 초당 약 150 / 3.15 ≈ 47 요청만 끝낸다. 옛 평시(최대 30 rps)는 닿지 않았지만 새 평시는 합계가 약 45 rps 를 넘는 시각(KST 10~22시)에 닿는다. 그러면 요청이 접수 줄에서 기다려 사용자 응답이 약 5~6.3초로 늘고, 부하기 browse 는 가상 사용자 150 에 닿아 반복을 버리며(13분에 약 3,600~23,500), 피크에는 baseline 도 약 4,200 반복을 버린다. WAS 마다 들어오는 요청은 초당 약 24 이하로 묶여 풀 판단(§9-2)은 같은 꼴(풀이 차고 3초 뒤 실패)이다. 끝나는 요청이 묶이니 실패 줄은 약 12분에 약 6.5만~20만 줄이다.
-- 중단 모의(옛 모의에 browse 시나리오, 시나리오별 가상 사용자 상한, 웹 작업자 150, 붙잡힌 요청이 웹 작업자를 프록시 시간 제한 30초까지 쥠을 더함, 100회씩). 2틱 연속 0 이 난 횟수:
+- 중단 모의(옛 모의에 browse 시나리오, 시나리오별 가상 사용자 상한, 웹 작업자 150, 붙잡힌 요청이 웹 작업자를 프록시 시간 제한 30초까지 쥠을 더함, 100회씩). 2틱 연속 0 이 난 횟수(2026-12-10 정정: 이 모의는 웹이 붙잡힌 요청을 30초에 놓고 K 가 평시 연결 수라고 계산했다. 실제 웹 응답 읽기 상한은 300초이고 K 는 5~10 보다 클 수 있어 아래 표와 결정은 §9-8 로 대체한다):
 
 | TR(초) | K | 5+10(4시) | 11+23(8시, 0시) | 14+29(9시, 23시) | 18+35(10시, 22시) | 21+42(11시, 21시) | 26+53(13시, 19시) | 30+60(16시) |
 |---|---|---|---|---|---|---|---|---|
@@ -301,6 +302,44 @@ Maven Central `postgresql-42.3.3-sources.jar` 를 읽었다(WAS 의 `libpostgres
 - 강도(file_floor_mib 32, file_ceiling_mib 48, ramp_mib_s 24, runtime_seconds 1500), 실행기 preflight(파일 캐시 > 1,072 MiB 등, 지금 cached 약 7.0GB 로 통과), 러너 문턱은 바꾸지 않는다.
 - 첫 실행에서 더 볼 것: 먹통 중 web01 의 접수 줄(Apache 작업자가 차는지, 오류 로그 'server reached MaxRequestWorkers'), 신청 응답 최대 시간과 entry_status 0 틱, 부하기 반복 버림, 작업이 쥔 양(가용이 공유 버퍼 채움 정도에 따라 다름), 먹통 직전 페이지 폴트가 평시 튐과 어떻게 다른지(근거로 다시 쓸 수 있는지).
 
+### 9-8. 웹 응답 읽기 300초와 K 다시 잡기 (2026-12-10, 녹화 보류)
+
+**결론: 프록시 300초 기준으로 살릴 창이 없다. 큐의 F83-R 을 hold 로 두고 재설계가 필요하다.** 원인, 정답 위치, 기전, 강도는 바꾸지 않았다.
+
+전제 정정. web01 의 `petition-site.conf:16` timeout=30 은 균형기 ProxyPass 의 남는 구성원 기다림 상한이고, WAS 응답 읽기 상한은 Ubuntu 기본 Timeout 300초다(§4-1 7번, 지휘 세션 docker 시험: 읽기 시간 초과는 502 이고 오류 로그 '(70007) ... AH01102', 'AH00898' 이 요청을 받은 지 약 300초 뒤 쓰이며, 클라이언트가 떠나도 웹 작업자는 끝까지 쥐인다). §9-7 모의는 붙잡힌 요청이 웹 작업자를 30초에 놓는다고 계산했다. 300초면 붙잡힌 요청 하나가 웹 작업자 150 가운데 하나를 약 300초 쥐고, 두 WAS 합 2K 개가 쥐이면 남은 150 - 2K 로 3초짜리 실패를 초당 약 (150 - 2K) / 3.15 건만 받는다.
+
+**K 는 먹통 순간 그 WAS 풀에 열려 있는 연결 수다.** 근거:
+
+- 앱 코드(`civil-petition/deploy/templates/was/petition-context.xml`): maxActive 40, maxIdle 20, minIdle 5, maxWait 3초, socketTimeout 없음, removeAbandoned 없음, 축출은 30초마다 60초 넘게 쉰 것만. validationQueryTimeout 은 따로 맺는 연결로 취소만 보낸다(§9-2). 그래서 먹통 순간 진행 중이던 질의는 리셋까지 대답을 받지 못하고, 그때 쉬던 연결도 다음 요청이 빌리면 검증 질의나 본 질의가 붙잡힌다. 곧 그 순간 열린 연결이 모두 붙잡힌다. 시트의 K 5 는 이 가운데 평시에 열려 있는 수뿐이다.
+- 새 평시 119 실측(12-09 14:40 ~ 12-10 03:06 KST, `host_connections` db01 `73343434-...`, local_port 5432, ESTABLISHED, 30초 표본 1,494개씩): was01 중앙 5, 99% 7, 최대 9, was02 중앙 5, 99% 7, 최대 8. 시각별 최대 15~19시 8~9, 0~2시 5. 이것이 K 의 아래 끝이다(07:30~10:00 은 새 평시 표본이 아직 없다).
+- 넘어가는 구간에 풀이 는다. 먹통은 하한 근처로 묶인 파일 캐시에서 다시 읽기가 늘며 점점 깊어진다(§9-6). 질의 지연 L 이 커지면 진행 중 질의 수는 (WAS 마다 DB 요청 도착률) x L 로 늘고, 풀은 새 연결 맺기가 PgJDBC 3초 상한 안에 되는 동안 그만큼(40 까지) 연결을 더 연다. 그래서 K 는 "새 연결 맺기가 3초를 넘기 시작하는 순간의 L" 에 달려 있다. 이 창의 WAS 마다 DB 요청 도착률 약 11~22/s 에서 K 가 20 을 넘으려면 L 이 약 0.9~1.8초를 넘을 때까지 새 연결이 3초 안에 맺어지면 된다. 맺기(포크, 인증, 카탈로그 초기화)와 열린 연결의 질의가 먹통에서 각각 얼마나 느려지는지는 잰 적이 없어 막을 근거가 없다.
+
+K 모의(`/home/sjbang/tmp/claude-1008/s/481730496879/scratchpad/fix03/f83r/k_at_freeze.py`, 결과 `k_at_freeze.txt`, 400회씩): 시트 §9-3 의 넘어가는 구간 모형(대답 비율 1→0, 대답 지연 U(0.5, 1 + 11f))을 풀 규칙(maxActive 40, maxIdle 20, 축출)에 얹어, 먹통 순간 열린 연결(진행 중 + 쉬던 것)을 셌다. C 는 시트 글자 그대로(대답 못 받은 요청은 3초에 실패하고 풀 자리를 쥐지 않음), A 는 앱 코드로 읽은 판(열린 연결의 질의는 3초에 실패할 수 없어 지연만큼 쥐고, 새 연결 맺기만 확률 f 로 3초에 실패). 평시 풀 5 와 9 는 결과가 같았다.
+
+| 모형, TR | 6시 값 7+14 | 7시 값 9+18 | 8시 값 11+23 | 9시 값 14+29 |
+|---|---|---|---|---|
+| C, 30초 | 중앙 23, K>20 92% | 중앙 27, 100% | 중앙 29, 100% | 중앙 31, 100% |
+| C, 120초 | 중앙 21, 70% | 중앙 22, 85% | 중앙 23, 95% | 중앙 24, 99% |
+| C, 300초 | 중앙 17, 7% | 중앙 19, 21% | 중앙 20, 38% | 중앙 21, 54% |
+| A, 30~300초 | 중앙 37~40, 100% | 중앙 39~40, 100% | 중앙 40, 100% | 중앙 40, 100% |
+| 풀이 늘지 않을 때(맺기가 먹통 시작부터 3초를 넘음) | 5~9 | 5~9 | 5~9 | 5~9 |
+
+곧 K 의 분포는 아래 끝 5~9(평시 풀)에서 위 끝 40(maxActive)까지이고, 시트 자신의 넘어가는 구간 가정으로는 이 창의 부하에서 대개 20 을 넘는다. **K 가 20 을 넘을 수 있다.**
+
+300초 중단 모의(`fix03/f83r/f83r_sim_proxy.py` 에 PROXY_TO=300, 구동 `drive300.py`, 결과 `p300_tr120.txt`, `p300_tr30_300.txt`, 50회씩, 웹 작업자 150, 두 k6 시나리오 각 가상 사용자 150, 붙잡힌 요청은 웹 작업자를 300초 쥠). 지금 창(장애 구간 07:30~10:00)의 부하는 k6 1시간 반복 위상 약 xx:37 때문에 07:30~07:37 6시 값(합계 21), 07:37~08:37 7시 값(27), 08:37~09:37 8시 값(34), 09:37~10:37 9시 값(43)이다. 먹통은 주입 약 4분 뒤라 07:34~09:44 사이에 온다. F83-R 의 확인은 preflight 와 주입 직전(arm) 두 번 모두 부하 크기를 거르지 않으므로(실행기는 파일 캐시, 유닛, 스왑, lru_gen, 66 도우미를 보고, 러너 baseline-traffic 은 부하기 유닛이 켜져 있는지만 본다) 창 안 어느 부하에서든 주입될 수 있다. 2틱 연속 0(필수 중단) 횟수, TR 120초:
+
+| K | 6시 값 7+14 | 7시 값 9+18 | 8시 값 11+23 | 9시 값 14+29 |
+|---|---|---|---|---|
+| 5 | 0/50 | 0/50 | 0/50 | 0/50 |
+| 9 | 0/50 | 0/50 | 0/50 | 0/50 |
+| 20 | 0/50 | 0/50 | 0/50 | 0/50 |
+| 30 | 0/50 | 0/50 | 0/50 | **50/50** |
+| 40 | 2/50 | **50/50** | **50/50** | **50/50** |
+
+TR 30초, 300초 결과는 `p300_tr30_300.txt` 에 있고 같은 꼴이다(TR 30초와 300초 모두 K 9, 20 은 네 부하 0/50, K 30 은 9시 값 50/50 이고 그 아래 0/50. K 40 은 TR 120초에서 이미 7시 값부터 50/50 이라 다시 돌리지 않았다).
+
+판정: K 20 이하면 지금 창이 그대로 되지만(위 표 0/50), K 는 20 을 넘을 수 있고 K 30 이면 9시 값, K 40 이면 7시 값부터 필수 중단이 50/50 이다. 웹 작업자 150 이 붙잡힌 요청 2K 개를 300초 쥐는 한도라 강도(file_floor_mib, ramp)로는 K 를 정할 수 없다(붙잡힘은 리셋까지 이어지고 min_hold 14분이 300초보다 길다). K 40 에서 견디는 부하는 합계 약 21 rps(6시 값) 이하뿐인데, 그 시각에 장애 구간을 두면 평시 앞 구간(약 2시간)이 밤 보관 배치(02:20~05:00), 백업(03:30)과 겹쳐 must_support 의 "pre_window 최댓값을 넘는다" 가 흐려진다. 예외는 07:00~07:17 무렵 주입하는 약 15분 칸 하나다(앞 구간이 05:00 뒤에서 시작하고 6시 값이 돈다, K 40 모의 2/50, 평가 다른 시드 0/30). 이 칸은 그날 k6 반복 위상(약 xx:37, 부하기 재시작마다 바뀜)에 매여 있고, K 40 이면 붙잡힌 요청 80 이 웹 작업자를 쥐어 6시 값에서 남는 여유가 약 5~10 개뿐이므로(같은 꼴인 F92-R 의 평가 모의: 웹 작업자 140 이면 50/50) 살릴 창으로 치지 않았다. 그래서 **큐 status 를 hold 로 바꾸고 hold_reason 에 "프록시 300초 기준 살릴 창 없음, 재설계 필요" 를 적었다.** 재설계 때 볼 것: 먹통 순간 WAS 별 5432 ESTABLISHED 수와 java 스레드 수(K 의 실측), web01 바쁜 작업자 수와 502, AH01102 줄(프록시 300초 값의 첫 실측), 웹 작업자 한도를 피하는 기전이나 녹화 조건.
+
 ## 10. 설계 원칙 §5 점검표
 
 - [x] 원본 실제 사례(Wikimedia 2014-06-19, 링크)와 요소별 대응표가 있고 기전이 같다. 계기 꼴, OOM 표시, 재시작 꼴의 차이를 적었다(§2) (원칙 1)
@@ -313,7 +352,7 @@ Maven Central `postgresql-42.3.3-sources.jar` 를 읽었다(WAS 의 `libpostgres
 - [x] 정답지 세 칸이 원칙 6대로 채워졌다(§5)
 - [x] 감지, 피해 판정, RCA 증거가 각각 적혀 있다(§6) (원칙 7)
 - [x] 주입 도구가 데이터에 시나리오 id 를 남기지 않는다: 유닛 이름 petition-export, 설명 'Yearly petition statistics export', 프로세스 이름 python3, 사용자 root. 실행기 계정 줄은 rsyslog 첫 규칙이 거르고, 66 은 QMP 에 바로 써 작업 줄이 없다. 명령줄은 표본에 없다. compile-plan 으로 만든 실행기 입력에 F83 이 없음을 확인 (원칙 8)
-- [x] 부하 상한과 타임아웃 사슬(PgJDBC 3초, 풀 3초, 부하기 10초, 웹 30초)을 넣은 피해 계산과 중단 모의가 있다(§9) (원칙 9)
+- [x] 부하 상한과 타임아웃 사슬(PgJDBC 3초, 풀 3초, 부하기 10초, 웹 응답 읽기 300초)을 넣은 피해 계산과 중단 모의가 있다(§9, 2026-12-10 300초와 K 다시 잡기는 §9-8: 살릴 창이 없어 녹화 보류) (원칙 9)
 
 ## 11. 119 보강 후보 (고치지 않는다, 지휘 세션 몫)
 
