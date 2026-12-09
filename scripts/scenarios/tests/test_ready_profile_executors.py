@@ -4536,6 +4536,8 @@ else:
             "F90-R",
             # 2026-12-08: 민원 포털(civil-petition) DB 서버 db01 에서 운영자의 SQL 세션이 인스턴스 설정 default_transaction_read_only 를 on 으로 써 넣고 다시 읽혀(sudo -u postgres psql, ALTER SYSTEM SET 과 SELECT pg_reload_conf()) 모든 세션이 읽기 전용이 되어 민원 신청과 담당자 처리만 몇 ms 안에 503(Vapi 2025-01-21 재구성, F38-R 의 PostgreSQL 판, vmdb.lock 새 모드 read-only-default 와 첫 계약). 새 후보, 설계 강도 1단 고정 evaluation.
             "F38-P",
+            # 2026-12-09: SMS 전용 민원 포털(civil-petition-sms) DB 서버 dbsvr01 에서 통계 자료 내보내기 작업이 민원 표를 읽는(ACCESS SHARE) 사이 운영자가 같은 표에 열을 더하는 마이그레이션을 lock_timeout 없이 돌려 ALTER 가 내보내기 뒤에서 기다리고 민원 표의 모든 문장이 그 뒤에 줄을 서 두 풀이 차고 포털 5xx(Honeycomb 2024-08-06 재구성, F66-R 의 VM 판, vmdb.lock 새 모드 migration-queue 와 첫 계약). 새 후보, 설계 강도 1단 고정 evaluation.
+            "F92-R",
         }
         catalog = json.loads((ROOT / "catalog.json").read_text())
         actual = {row["id"] for row in catalog["scenarios"] if compiler.compile_plan(row["slug"])["live_allowed"]}
@@ -9807,6 +9809,261 @@ class SmsVmExecutorTests(unittest.TestCase):
         self.assertIn(b"op_session", stdin)
         self.assertIn(b"pg_attribute", stdin)
         self.assertNotIn(b"F90", stdin)
+
+    def test_s_migration_queue_goes_the_operator_way_and_drains_again(self) -> None:
+        """vmdb.lock mode migration-queue (F92-R): preflight refuses while the portal scans the table too little, while a
+        long transaction is open, or when the column is there already; run arms the guard, starts the export job (one
+        read-only snapshot copy, no LOCK statement) and waits for its read lock on the table, then the operator logs in and
+        starts the ALTER ... ADD COLUMN as a named transient unit (the auth.log COMMAND line is the cause trace), which
+        waits behind the export. Cleanup has the operator cancel the waiting ALTER; root stops both units, ends the export's
+        session and removes its file; without the operator root does all of it, and the guard does it when cleanup never
+        comes."""
+        lock = self.module("vmdb.lock")
+        params = json.loads(json.dumps(lock.CONTRACTS["F92-R"]))
+        out = self.tmp / "backup"
+        out.mkdir()
+        env = {**self.env, "PG_EXPORT_DIR": str(out), "QUEUE_PROBE_SECONDS": "1", "FAKE_EXPORT_SECONDS": "60"}
+        call = lambda action: vm_sandbox.runner_call(lock, "vmdb.lock", params, action, env)  # noqa: E731
+        logins = lambda: [l for l in vm_sandbox.logged(self.tmp, "ssh-log") if l.startswith("login ")]  # noqa: E731
+        column = lambda: (self.tmp / "mig-column").read_text().strip() if (self.tmp / "mig-column").exists() else "0"  # noqa: E731
+        alter = "ALTER TABLE petition ADD COLUMN reply_channel varchar(20)"
+
+        def waiting(present: bool = True) -> None:
+            for _ in range(100):
+                if (self.tmp / "mig-waiting").exists() == present:
+                    return
+                time.sleep(0.05)
+            self.fail(f"the migration is {'not ' if present else ''}waiting")
+
+        vm_sandbox.master(self.tmp, "192.168.133.31")
+        # A quiet hour: the portal barely touches the table. Refused before anything changes.
+        env["FAKE_SCAN_STEP"] = "2"
+        rc, _, err = call("preflight")
+        self.assertEqual(rc, 1)
+        self.assertIn("the portal reads petition too little now; try at a busier hour", err)
+        env["FAKE_SCAN_STEP"] = "40"
+        # A long transaction (the night's archive move): the migration would queue behind that one. Refused.
+        env["FAKE_LONG_XACTS"] = "1"
+        rc, _, err = call("preflight")
+        self.assertEqual(rc, 1)
+        self.assertIn("1 sessions hold a transaction open longer than 30 s; the migration would queue behind them", err)
+        del env["FAKE_LONG_XACTS"]
+        # The column is there already: not as installed. Refused.
+        (self.tmp / "mig-column").write_text("1\n")
+        rc, _, err = call("preflight")
+        self.assertEqual(rc, 1)
+        self.assertIn("the change is ours", err)
+        (self.tmp / "mig-column").unlink()
+        rc, _, err = call("preflight")
+        self.assertEqual(rc, 0, err)
+        self.assertRegex(err, r"petition has no reply_channel, scans of petition 40 in \d+ ms, \d+/min \(needs 300/min\)")
+        self.assertFalse(logins())
+        self.assertFalse([l for l in vm_sandbox.logged(self.tmp, "unit-log") if l.startswith("start ")])
+        rc, _, err = call("run")
+        self.assertEqual(rc, 0, err)
+        starts = [l for l in vm_sandbox.logged(self.tmp, "unit-log") if l.startswith("start ")]
+        self.assertTrue(starts[0].startswith("start records-stats-export|Petition records export for the statistics office|"
+                                             "RuntimeMaxSec=1500|/usr/bin/env PGAPPNAME=records-stats "), starts[0])
+        self.assertIn("records-stats|BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; COPY petition TO STDOUT; COPY "
+                      "petition_answer TO STDOUT; COPY petition_history TO STDOUT; COPY petition_archive TO STDOUT; COPY "
+                      "petition_history_archive TO STDOUT; COMMIT;", vm_sandbox.logged(self.tmp, "psql-log"))
+        # The operator's line comes after the export holds its read lock: a new login with a pty, the migration as a unit.
+        self.assertTrue(logins()[0].startswith("login sysop@192.168.133.31 bind=192.168.122.21 tty=yes "), logins()[0])
+        self.assertEqual(vm_sandbox.logged(self.tmp, "sudo-syslog")[-1],
+                         f"sysop : TTY=pts/0 ; PWD={self.tmp / 'home'} ; USER=root ; COMMAND=systemd-run "
+                         f"--unit=petition-schema-update --uid=postgres psql -X -d petition -c {alter}")
+        self.assertEqual(starts[-1], f"start petition-schema-update||--uid=postgres|psql -X -d petition -c {alter}")
+        waiting()
+        self.assertEqual(column(), "0")
+        self.assertTrue((out / "records-stats-export.tsv.xz").exists())
+        # The guard is armed before the export starts; it cancels the ALTER first and never names the operator.
+        undo = (Path(self.env["OPSJOB_STATE_ROOT"]) / "mig-petition-reply_channel.undo").read_text()
+        self.assertLess(undo.index("pg_cancel_backend"), undo.index("records-stats-export.service"))
+        self.assertIn("DROP\\ COLUMN\\ reply_channel", undo)
+        self.assertNotIn("sysop", undo)
+        self.assertEqual(call("recovery")[0], 1)
+        rc, _, err = call("preflight")  # the change is there: refused
+        self.assertEqual(rc, 1)
+        self.assertIn("the change is ours", err)
+        self.assertEqual(call("run")[0], 1)  # idempotent: the export and the migration are there, the run refuses
+        self.assertEqual(len(logins()), 1)
+        rc, _, err = call("cleanup")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(vm_sandbox.logged(self.tmp, "sudo-syslog")[-1],
+                         f"sysop : TTY=pts/0 ; PWD={self.tmp / 'home'} ; USER=postgres ; COMMAND=psql -X -d petition -c "
+                         f"SELECT pg_cancel_backend(pid) FROM pg_stat_activity WHERE query = '{alter}'")
+        waiting(False)
+        self.assertEqual(column(), "0")  # cancelled before the export went: the ALTER never got through
+        self.assertFalse((out / "records-stats-export.tsv.xz").exists())
+        self.assertTrue(any("pg_terminate_backend" in l and "application_name = 'records-stats'" in l
+                            for l in vm_sandbox.logged(self.tmp, "psql-log")))
+        self.assertEqual(call("recovery")[0], 0)
+        self.assertEqual(call("cleanup")[0], 0)  # nothing left: no operator login
+        self.assertEqual(len(logins()), 2)
+        # Cleanup without the operator: root cancels the ALTER and takes the rest back.
+        self.assertEqual(call("run")[0], 0)
+        waiting()
+        (self.tmp / "operator-down").touch()
+        rc, _, err = call("cleanup")
+        self.assertEqual(rc, 0, err)
+        self.assertIn("the executor takes the change back", err)
+        waiting(False)
+        self.assertEqual(column(), "0")
+        self.assertEqual(call("recovery")[0], 0)
+        (self.tmp / "operator-down").unlink()
+        # Self-recovery: cleanup never comes, the guard (root) cancels the ALTER, stops both units, removes the file.
+        self.assertEqual(call("run")[0], 0)
+        waiting()
+        self.assertEqual(node_guard_fakes.fire(self.env, "mig-petition-reply_channel", extra_env=env).returncode, 0)
+        waiting(False)
+        self.assertEqual(column(), "0")
+        self.assertFalse((out / "records-stats-export.tsv.xz").exists())
+        self.assertEqual(call("recovery")[0], 0)
+        self.assertEqual(call("cleanup")[0], 0)
+
+    def test_s_migration_queue_is_taken_back_from_the_units_sessions_file_and_catalog(self) -> None:
+        """vmdb.lock mode migration-queue (F92-R), the cases the plain run and cleanup do not show: (1) the export ends
+        before cleanup, so the ALTER gets through and the column stays: no operator cancel, root drops the column (with a
+        lock_timeout); (2) a reboot of dbsvr01 ends both units and sessions and wipes the guard's files, yet the export's
+        file is left: cleanup removes it and the run recovers; (3) guard files left over from an earlier run with nothing
+        changed do not stop preflight from measuring, and the next run arms anew; (4) an activity view psql cannot read
+        keeps the guard armed: cleanup fails and recovery waits; (5) an export that never takes its read lock: the run
+        takes everything back and fails before the operator logs in."""
+        lock = self.module("vmdb.lock")
+        params = json.loads(json.dumps(lock.CONTRACTS["F92-R"]))
+        out = self.tmp / "backup"
+        out.mkdir()
+        env = {**self.env, "PG_EXPORT_DIR": str(out), "QUEUE_PROBE_SECONDS": "1", "FAKE_SCAN_STEP": "40",
+               "FAKE_EXPORT_SECONDS": "60"}
+        call = lambda action: vm_sandbox.runner_call(lock, "vmdb.lock", params, action, env)  # noqa: E731
+        logins = lambda: [l for l in vm_sandbox.logged(self.tmp, "ssh-log") if l.startswith("login ")]  # noqa: E731
+        column = lambda: (self.tmp / "mig-column").read_text().strip() if (self.tmp / "mig-column").exists() else "0"  # noqa: E731
+        state = Path(self.env["OPSJOB_STATE_ROOT"])
+        job = "mig-petition-reply_channel"
+        vm_sandbox.master(self.tmp, "192.168.133.31")
+
+        def until(check, what: str) -> None:
+            for _ in range(200):
+                if check():
+                    return
+                time.sleep(0.05)
+            self.fail(what)
+
+        # (1) The export ends first: the ALTER takes its lock and adds the column. Cleanup drops it as root.
+        env["FAKE_EXPORT_SECONDS"] = "1"
+        self.assertEqual(call("run")[0], 0)
+        until(lambda: column() == "1", "the ALTER did not get through after the export")
+        self.assertEqual(call("recovery")[0], 1)
+        before = len(logins())
+        rc, _, err = call("cleanup")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(len(logins()), before)  # nothing waits: no operator cancel
+        self.assertEqual(column(), "0")
+        self.assertIn("|SET lock_timeout = '10s'; ALTER TABLE petition DROP COLUMN reply_channel",
+                      vm_sandbox.logged(self.tmp, "psql-log"))
+        self.assertFalse((out / "records-stats-export.tsv.xz").exists())
+        self.assertEqual(call("recovery")[0], 0)
+        env["FAKE_EXPORT_SECONDS"] = "60"
+        # (2) A reboot: the units and their sessions end, the guard's files go, the export's file stays.
+        self.assertEqual(call("run")[0], 0)
+        until(lambda: (self.tmp / "mig-waiting").exists(), "the migration is not waiting")
+        for pidfile in (self.tmp / "units").glob("*.pid"):
+            try:
+                os.killpg(int(pidfile.read_text()), signal.SIGKILL)
+            except (ProcessLookupError, ValueError):
+                pass
+            pidfile.unlink()
+        (self.tmp / "backends").write_text("0\n")
+        (self.tmp / "mig-waiting").unlink(missing_ok=True)
+        for name in (f"{job}.undo", f"{job}.unit"):
+            (state / name).unlink(missing_ok=True)
+        self.assertTrue((out / "records-stats-export.tsv.xz").exists())
+        self.assertEqual(call("recovery")[0], 1)
+        rc, _, err = call("cleanup")
+        self.assertEqual(rc, 0, err)
+        self.assertFalse((out / "records-stats-export.tsv.xz").exists())
+        self.assertEqual(column(), "0")
+        self.assertEqual(call("recovery")[0], 0)
+        # (3) Guard files left over with nothing changed: preflight still measures and refuses a quiet hour.
+        (state / f"{job}.undo").write_text("#!/bin/bash\nexit 0\n")
+        env["FAKE_SCAN_STEP"] = "0"
+        rc, _, err = call("preflight")
+        self.assertEqual(rc, 1)
+        self.assertIn("try at a busier hour", err)
+        env["FAKE_SCAN_STEP"] = "40"
+        rc, _, err = call("preflight")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(call("run")[0], 0)
+        self.assertIn("pg_cancel_backend", (state / f"{job}.undo").read_text())
+        until(lambda: (self.tmp / "mig-waiting").exists(), "the migration is not waiting")
+        # (4) The activity view cannot be read: cleanup keeps the guard armed and recovery waits; once readable it drains.
+        env["FAKE_ACTIVITY_UNREADABLE"] = "1"
+        self.assertNotEqual(call("cleanup")[0], 0)
+        self.assertTrue((state / f"{job}.undo").exists())
+        self.assertEqual(call("recovery")[0], 1)
+        del env["FAKE_ACTIVITY_UNREADABLE"]
+        rc, _, err = call("cleanup")
+        self.assertEqual(rc, 0, err)
+        self.assertFalse((self.tmp / "mig-waiting").exists())
+        self.assertEqual(column(), "0")
+        self.assertFalse((state / f"{job}.undo").exists())
+        self.assertEqual(call("recovery")[0], 0)
+        # (5) The export never takes its read lock (it ends at once and holds nothing): taken back, no operator login.
+        env.update({"FAKE_EXPORT_SECONDS": "0", "QUEUE_LOCK_WAIT_SECONDS": "1"})
+        (self.tmp / "backends").write_text("0\n")
+        before = len(logins())
+        real = (self.tmp / "vm-bin" / "psql").read_text()
+        (self.tmp / "vm-bin" / "psql").write_text(real.replace('echo 1 >"$VM_SANDBOX/backends"; printf', 'printf', 1))
+        rc, _, err = call("run")
+        self.assertEqual(rc, 1)
+        self.assertIn("the export did not take its read lock on petition within 1s; taking it back", err)
+        self.assertEqual(len(logins()), before)
+        self.assertFalse((out / "records-stats-export.tsv.xz").exists())
+        self.assertFalse((state / f"{job}.undo").exists())
+        self.assertEqual(call("recovery")[0], 0)
+
+    def test_s_migration_queue_parameters(self) -> None:
+        lock = self.module("vmdb.lock")
+        contract = lock.CONTRACTS["F92-R"]
+        args = lock.check_parameters(contract)
+        self.assertEqual(args[:3], ["records-stats-export", "Petition records export for the statistics office", "records-stats"])
+        self.assertEqual(args[3].splitlines(), ["BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;", "COPY petition TO STDOUT;",
+                                                "COPY petition_answer TO STDOUT;", "COPY petition_history TO STDOUT;",
+                                                "COPY petition_archive TO STDOUT;", "COPY petition_history_archive TO STDOUT;",
+                                                "COMMIT;"])
+        self.assertNotIn("LOCK", args[3])
+        self.assertEqual(args[4:], ["petition petition_answer petition_history petition_archive petition_history_archive",
+                                    "/pgdata/backup", "petition", "reply_channel", "varchar(20)", "petition-schema-update",
+                                    "300", "15", "2048", "1500", "30", "20"])
+        # The other modes keep their parameters and arguments.
+        self.assertEqual(lock.check_parameters(lock.CONTRACTS["F90-R"]),
+                         ["petition", "category", "petition_type", "petition_receipt_no_key", "60", "15", "30"])
+        self.assertEqual(lock.check_parameters(lock.CONTRACTS["F88-R"]), ["petition_history", "history_id", "100000", "60", "15", "95"])
+        self.assertEqual(lock.check_parameters(lock.CONTRACTS["F81-R"]), ["petition", "petition_receipt_no_key", "120", "6"])
+        self.assertEqual(lock.check_parameters(lock.CONTRACTS["F86-R"])[4:],
+                         ["petition petition_history petition_answer petition_archive petition_history_archive",
+                          "/pgdata/backup", "petition_history", "300", "15", "2048", "1200"])
+        queue = lambda **c: {**contract, **c}  # noqa: E731
+        self.refused_because("vmdb.lock", queue(mode="migration-wait"), "mode must be one of")
+        self.refused_because("vmdb.lock", queue(table="petition_history"), "table must be one of")
+        self.refused_because("vmdb.lock", queue(tables="petition_answer petition"), "copies the migration's table first")
+        self.refused_because("vmdb.lock", queue(tables="petition pg_class"), "tables must be distinct names")
+        self.refused_because("vmdb.lock", queue(tables="petition petition"), "tables must be distinct names")
+        self.refused_because("vmdb.lock", queue(add_column="Reply_Channel"), "add_column must be a lowercase PostgreSQL identifier")
+        self.refused_because("vmdb.lock", queue(add_column="reply_channel; DROP"), "add_column must be a lowercase PostgreSQL identifier")
+        self.refused_because("vmdb.lock", queue(add_column="test_channel"), "add_column must not carry the word test")
+        self.refused_because("vmdb.lock", queue(add_column_type="varchar(20) DEFAULT now()"), "add_column_type must be one of")
+        self.refused_because("vmdb.lock", queue(migration_unit="records-stats-export"), "migration_unit must differ from unit")
+        self.refused_because("vmdb.lock", queue(migration_unit="tb-schema"), "migration_unit must not carry the word tb")
+        self.refused_because("vmdb.lock", queue(out_dir="/var/tmp"), "out_dir must be one of")
+        self.refused_because("vmdb.lock", queue(min_reads_per_min=10), "min_reads_per_min must be an integer between 60")
+        self.refused_because("vmdb.lock", queue(runtime_seconds=60), "runtime_seconds must be an integer between 300")
+        self.refused_because("vmdb.lock", queue(host="192.168.133.21", node="wassvr01"), "not a db VM")
+        self.refused_because("vmdb.lock", {**queue(), "lock_mode": "SHARE"}, "parameters must be exactly")
+        _, stdin = self.invocation("vmdb.lock", contract)
+        self.assertIn(b"op_session", stdin)
+        self.assertIn(b"systemd-run", stdin)
+        self.assertNotIn(b"F92", stdin)
 
     def test_t_paths_never_read_the_s_inventory(self) -> None:
         """Review rv-st4s M: with no S inventory where the runner mounts it, T's executors, operator sessions and decoys

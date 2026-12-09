@@ -94,6 +94,22 @@ CONTRACTS: dict[str, dict[str, Any]] = {
         "probe_table": "petition_history",
         "min_writes_per_min": 60,
     },
+    "F92-R": {
+        "host": "192.168.133.31",
+        "node": "dbsvr01",
+        "mode": "migration-queue",
+        "unit": "records-stats-export",
+        "description": "Petition records export for the statistics office",
+        "app_name": "records-stats",
+        "tables": "petition petition_answer petition_history petition_archive petition_history_archive",
+        "out_dir": "/pgdata/backup",
+        "table": "petition",
+        "add_column": "reply_channel",
+        "add_column_type": "varchar(20)",
+        "migration_unit": "petition-schema-update",
+        "min_reads_per_min": 300,
+        "runtime_seconds": 1500,
+    },
 }
 KEYS = {"host", "node", "unit", "description", "app_name", "table", "lock_mode", "runtime_seconds"}
 DROP_INDEX_KEYS = {"host", "node", "mode", "table", "index", "load_pct"}
@@ -103,7 +119,10 @@ SEQUENCE_KEYS = {"host", "node", "mode", "table", "column", "rewind_rows", "min_
 ROLE_KEYS = {"host", "node", "mode", "role", "min_sessions"}
 COLUMN_KEYS = {"host", "node", "mode", "table", "column", "new_name", "probe_index", "min_reads_per_min"}
 READONLY_KEYS = {"host", "node", "mode", "setting", "probe_table", "min_writes_per_min"}
-MODES = ("drop-index", "export", "sequence-rewind", "login-disable", "column-rename", "read-only-default")
+QUEUE_KEYS = {"host", "node", "mode", "unit", "description", "app_name", "tables", "out_dir", "table", "add_column",
+              "add_column_type", "migration_unit", "min_reads_per_min", "runtime_seconds"}
+MODES = ("drop-index", "export", "sequence-rewind", "login-disable", "column-rename", "read-only-default",
+         "migration-queue")
 
 
 def check_drop_index(p: dict[str, Any]) -> list[str]:
@@ -252,6 +271,47 @@ def check_read_only_default(p: dict[str, Any]) -> list[str]:
     return [p["setting"], p["probe_table"], str(writes), str(db.READONLY_PROBE_SECONDS)]
 
 
+# Mode migration-queue (added for F92-R, the modes above stay as they were): an operator's schema migration queues behind
+# a long reader and the table's statements queue behind the migration. A records export job (a named transient unit as
+# root, psql as postgres under the contract's application_name, one REPEATABLE READ READ ONLY transaction that copies
+# the contract's tables in order through xz, no LOCK statement) holds the first table's ACCESS SHARE until it commits;
+# once it holds it, the operator logs in and starts ALTER TABLE <table> ADD COLUMN <column> <type> as a named transient
+# unit (`sudo systemd-run --unit=<migration_unit> --uid=postgres psql -X -d petition -c "<ALTER>"`), lock_timeout 0 as
+# installed (vmdb_executor_common QUEUE_BODY). Preflight refuses unless the portal scans the table at the contract's rate
+# now and no transaction has been open for long. The guard is armed before the export starts; cleanup has the operator
+# cancel the waiting ALTER, and root stops both units, ends the export's sessions, removes the file and drops the column
+# if the ALTER got through.
+#
+# F92-R (Honeycomb 2024-08-06 rebuilt on the SMS testbed, the VM counterpart of F66-R): while an export for the statistics
+# office copies the petition tables (about 15 minutes of COPY and xz on dbsvr01), the operator runs the next release's
+# migration that adds a nullable column to petition. The ALTER waits behind the export's read; every lookup, list,
+# search, submission and staff action on petition waits behind the ALTER holding its pool connection, both pools of 40
+# fill within seconds and every further request fails after the pool's 3-second wait.
+def check_migration_queue(p: dict[str, Any]) -> list[str]:
+    vm.exact_keys(p, QUEUE_KEYS, PROFILE_ID)
+    head = db.common_args(p)
+    tables = p["tables"].split(" ") if isinstance(p["tables"], str) else []
+    if not tables or len(set(tables)) != len(tables) or any(t not in db.EXPORT_TABLES for t in tables):
+        raise ExecutorError(f"tables must be distinct names from {db.EXPORT_TABLES}, space separated")
+    if p["table"] not in db.QUEUE_TABLES:
+        raise ExecutorError(f"table must be one of {db.QUEUE_TABLES}")
+    if tables[0] != p["table"]:
+        raise ExecutorError("the export copies the migration's table first (it holds that table from the start)")
+    if p["out_dir"] not in db.EXPORT_OUT_DIRS:
+        raise ExecutorError(f"out_dir must be one of {db.EXPORT_OUT_DIRS}")
+    column = db.column_name(p["add_column"], "add_column")
+    if p["add_column_type"] not in db.QUEUE_COLUMN_TYPES:
+        raise ExecutorError(f"add_column_type must be one of {db.QUEUE_COLUMN_TYPES}")
+    mig_unit = vm.neutral_name(p["migration_unit"], "migration_unit")
+    if mig_unit == head[0]:
+        raise ExecutorError("migration_unit must differ from unit")
+    reads = vm.integer(p["min_reads_per_min"], "min_reads_per_min", 60, 6000)
+    runtime = vm.integer(p["runtime_seconds"], "runtime_seconds", 300, 1800)
+    return [*head, db.queue_export_script(tables), " ".join(tables), p["out_dir"], p["table"], column,
+            p["add_column_type"], mig_unit, str(reads), str(db.QUEUE_PROBE_SECONDS), str(db.EXPORT_MIN_FREE_MIB),
+            str(runtime), str(db.LONG_XACT_SECONDS), str(db.QUEUE_LOCK_WAIT_SECONDS)]
+
+
 def check_parameters(p: dict[str, Any]) -> list[str]:
     if isinstance(p, dict) and "mode" in p:
         if p["mode"] not in MODES:
@@ -266,6 +326,8 @@ def check_parameters(p: dict[str, Any]) -> list[str]:
             return check_column_rename(p)
         if p["mode"] == "read-only-default":
             return check_read_only_default(p)
+        if p["mode"] == "migration-queue":
+            return check_migration_queue(p)
         return check_drop_index(p)
     vm.exact_keys(p, KEYS, PROFILE_ID)
     head = db.common_args(p)
@@ -301,6 +363,8 @@ def build_invocation(plan: dict[str, Any], action: str) -> tuple[list[str], byte
         return vm.vm_invocation(plan, action, p, db.COLUMN_BODY, args, vm.operator_dispatch())
     if p.get("mode") == "read-only-default":
         return vm.vm_invocation(plan, action, p, db.READONLY_BODY, args, vm.operator_dispatch())
+    if p.get("mode") == "migration-queue":
+        return vm.vm_invocation(plan, action, p, db.QUEUE_BODY, args, vm.operator_dispatch())
     return vm.vm_invocation(plan, action, p, db.NODE_BODY, args)
 
 

@@ -19,7 +19,8 @@ state as files and log every call:
   command runs in the background and the unit is active while it lives.
 - psql, conntrack, sysctl: just enough to answer the executors' queries (vmdb.lock drop-index: index-present, idx-scans;
   vmdb.lock export: the script on stdin, tup-ins; vmdb.lock login-disable: role-login, role-terminated;
-  vmdb.lock column-rename: col-state; vmdb.lock read-only-default: ro-live, ro-file).
+  vmdb.lock column-rename: col-state; vmdb.lock read-only-default: ro-live, ro-file; vmdb.lock migration-queue:
+  mig-waiting, mig-cancel, mig-column, the export's backends).
 The U8 guard keeps its own fake systemd (node_guard_fakes).
 """
 from __future__ import annotations
@@ -130,7 +131,15 @@ done
 [[ -n "$unit" && $# -gt 0 ]] || { echo "fake systemd-run: bad call" >&2; exit 1; }
 if [[ -e "$d/$unit.pid" ]] && kill -0 "$(cat "$d/$unit.pid")" 2>/dev/null; then echo "Unit $unit.service was already loaded" >&2; exit 1; fi
 printf 'start %s|%s|%s|%s\n' "$unit" "$desc" "${props[*]}" "$*" >>"$VM_SANDBOX/unit-log"
-setsid "$@" >"$d/$unit.out" 2>&1 </dev/null &
+# A unit outlives the login that started it (the operator's systemd-run in a pty session that then hangs up): the
+# command ignores the hangup the closing terminal sends before it has its own session, and like a unit systemd starts
+# it holds none of its starter's other descriptors (here the runner's operator lock would otherwise stay held).
+# One difference stays: the ignored HUP carries over the exec, so the command ignores HUP for its whole life, while a
+# real unit simply never gets the terminal's HUP and keeps the default handling. The fakes stop units with TERM, so no
+# test depends on it.
+( trap '' HUP
+  for f in /proc/$BASHPID/fd/*; do n=${f##*/}; if (( n > 2 )); then eval "exec $n>&-" 2>/dev/null || true; fi; done
+  exec setsid "$@" ) >"$d/$unit.out" 2>&1 </dev/null &
 echo $! >"$d/$unit.pid"
 '''
 
@@ -190,6 +199,26 @@ while (( $# )); do case "$1" in -c) sql="$2"; shift 2 ;; -d) shift 2 ;; *) shift
 if [[ -z "$sql" && ! -t 0 ]]; then sql=$(cat); sql="${sql//$'\n'/ }"; fi
 printf '%s|%s\n' "${PGAPPNAME:-}" "$sql" >>"$VM_SANDBOX/psql-log"
 case "$sql" in
+  # vmdb.lock mode migration-queue: the export's snapshot copy holds a session and the table's read lock (backends 1)
+  # for FAKE_EXPORT_SECONDS. The operator's ALTER ... ADD COLUMN waits (mig-waiting) while that read lock is held and
+  # ends with an error once cancelled (the cancel ends the waiting at once: mig-waiting goes, mig-cancel tells the client),
+  # or adds the column (mig-column) once the export is gone. A client killed without a cancel leaves mig-waiting, as a
+  # server backend keeps waiting on its lock after its client is gone.
+  *"REPEATABLE READ READ ONLY"*"COPY "*"TO STDOUT"*) echo 1 >"$VM_SANDBOX/backends"; printf '1\tCP00000001\n'
+    sleep "${FAKE_EXPORT_SECONDS:-60}"; echo 0 >"$VM_SANDBOX/backends" ;;
+  *"FROM pg_locks l JOIN pg_stat_activity a"*) cat "$VM_SANDBOX/backends" 2>/dev/null || echo 0 ;;
+  *"FILTER (WHERE query = 'ALTER TABLE "*) if [[ -n "${FAKE_ACTIVITY_UNREADABLE:-}" ]]; then exit 2; fi
+    if [[ -e "$VM_SANDBOX/mig-waiting" ]]; then echo 1; else echo 0; fi ;;
+  *"pg_cancel_backend(pid)"*"WHERE query = 'ALTER TABLE "*)
+    if [[ -e "$VM_SANDBOX/mig-waiting" ]]; then rm -f "$VM_SANDBOX/mig-waiting"; touch "$VM_SANDBOX/mig-cancel"; echo 1; else echo 0; fi ;;
+  *"pg_catalog.pg_attribute a WHERE a.attrelid"*) cat "$VM_SANDBOX/mig-column" 2>/dev/null || echo 0 ;;
+  "ALTER TABLE "*" ADD COLUMN "*) rm -f "$VM_SANDBOX/mig-cancel"; touch "$VM_SANDBOX/mig-waiting"
+    while [[ "$(cat "$VM_SANDBOX/backends" 2>/dev/null || echo 0)" == 1 && ! -e "$VM_SANDBOX/mig-cancel" ]]; do sleep 0.1; done
+    rm -f "$VM_SANDBOX/mig-waiting"
+    if [[ -e "$VM_SANDBOX/mig-cancel" ]]; then rm -f "$VM_SANDBOX/mig-cancel"; echo "ERROR:  canceling statement due to user request" >&2; exit 1; fi
+    echo 1 >"$VM_SANDBOX/mig-column"; echo "ALTER TABLE" ;;
+  *"ALTER TABLE "*" DROP COLUMN "*) echo 0 >"$VM_SANDBOX/mig-column"; echo "ALTER TABLE" ;;
+  *"coalesce(sum(seq_scan + idx_scan), 0)"*) n=$(cat "$VM_SANDBOX/scans" 2>/dev/null || echo 0); n=$(( n + ${FAKE_SCAN_STEP:-0} )); echo "$n" >"$VM_SANDBOX/scans"; echo "$n" ;;
   # vmdb.lock mode export: the copy holds a session (backends 1) and writes rows for FAKE_EXPORT_SECONDS; a table
   # count per name (FAKE_TABLE_COUNT, 1 = there) and a row counter of the probe table that grows by FAKE_WRITE_STEP.
   *"LOCK TABLE"*"COPY "*"TO STDOUT"*) echo 1 >"$VM_SANDBOX/backends"; printf '1\tCP00000001\n'
@@ -342,6 +371,8 @@ def install(root: Path) -> dict[str, str]:
     op_bin = root / "op-bin"
     op_bin.mkdir(exist_ok=True)
     (op_bin / "systemctl").symlink_to(bindir / "unit-ctl")
+    # vmdb.lock migration-queue: the operator starts the migration as a named transient unit.
+    (op_bin / "systemd-run").symlink_to(bindir / "unit-run")
     env.update({
         "VM_SANDBOX": str(root),
         "PATH": f"{bindir}:{os.environ['PATH']}",

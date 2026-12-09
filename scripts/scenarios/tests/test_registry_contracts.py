@@ -169,7 +169,8 @@ class RegistryContractTests(unittest.TestCase):
         # 2026-12-08: 156 → 157. F89-R(후보) 추가. vmdb.lock 에 새 모드 login-disable 과 계약(프로파일 수는 그대로).
         # 2026-12-08: 157 → 158. F90-R(후보) 추가. vmdb.lock 에 새 모드 column-rename 과 계약(프로파일 수는 그대로).
         # 2026-12-08: 158 → 159. F38-P(후보) 추가. vmdb.lock 에 새 모드 read-only-default 와 계약(프로파일 수는 그대로).
-        self.assertEqual(len(self.catalog["scenarios"]), 159)
+        # 2026-12-09: 159 → 160. F92-R(후보) 추가. vmdb.lock 에 새 모드 migration-queue 와 계약(프로파일 수는 그대로).
+        self.assertEqual(len(self.catalog["scenarios"]), 160)
         # 2026-11-19: 시나리오 수는 그대로. 프로파일 36 → 48(civil-petition VM 실행기 12개 신설, v4 T4S. 계약 0개라 시나리오가 아직 쓰지 않는다).
         self.assertEqual(len(self.profiles["profiles"]), 48)
         known = set(self.profiles["profiles"])
@@ -411,6 +412,8 @@ class RegistryContractTests(unittest.TestCase):
             "F90-R",
             # 2026-12-08: 민원 포털(civil-petition) DB 서버 db01 에서 운영자의 SQL 세션이 인스턴스 설정 default_transaction_read_only 를 on 으로 써 넣고 다시 읽혀(sudo -u postgres psql, ALTER SYSTEM SET 과 SELECT pg_reload_conf()) 모든 세션이 읽기 전용이 되어 민원 신청과 담당자 처리만 몇 ms 안에 503(Vapi 2025-01-21 재구성, F38-R 의 PostgreSQL 판, vmdb.lock 새 모드 read-only-default 와 첫 계약). 새 후보, 설계 강도 1단 고정 evaluation.
             "F38-P",
+            # 2026-12-09: SMS 전용 민원 포털(civil-petition-sms) DB 서버 dbsvr01 에서 통계 자료 내보내기가 민원 표를 읽는(ACCESS SHARE) 동안 운영자가 같은 표에 열을 더하는 마이그레이션(sudo systemd-run ... psql, ALTER TABLE petition ADD COLUMN reply_channel)을 lock_timeout 없이 띄워 ALTER 가 기다리고 민원 표 문장이 모두 그 뒤에 줄을 서 두 풀이 차고 포털 5xx(Honeycomb 2024-08-06 재구성, F66-R 의 VM 판, vmdb.lock 새 모드 migration-queue 와 첫 계약)
+            "F92-R",
         }
         for scenario in self.catalog["scenarios"]:
             plan = compile_plan_module.compile_plan(scenario["slug"])
@@ -1007,6 +1010,8 @@ class RegistryContractTests(unittest.TestCase):
             "F90-R",
             # 2026-12-08: 민원 포털(civil-petition) DB 서버 db01 에서 운영자의 SQL 세션이 인스턴스 설정 default_transaction_read_only 를 on 으로 써 넣고 다시 읽혀(sudo -u postgres psql, ALTER SYSTEM SET 과 SELECT pg_reload_conf()) 모든 세션이 읽기 전용이 되어 민원 신청과 담당자 처리만 몇 ms 안에 503(Vapi 2025-01-21 재구성, F38-R 의 PostgreSQL 판, vmdb.lock 새 모드 read-only-default 와 첫 계약). 새 후보, 설계 강도 1단 고정 evaluation.
             "F38-P",
+            # 2026-12-09: SMS 전용 민원 포털(civil-petition-sms) DB 서버 dbsvr01 에서 통계 자료 내보내기가 민원 표를 읽는(ACCESS SHARE) 동안 운영자가 같은 표에 열을 더하는 마이그레이션(sudo systemd-run ... psql, ALTER TABLE petition ADD COLUMN reply_channel)을 lock_timeout 없이 띄워 ALTER 가 기다리고 민원 표 문장이 모두 그 뒤에 줄을 서 두 풀이 차고 포털 5xx(Honeycomb 2024-08-06 재구성, F66-R 의 VM 판, vmdb.lock 새 모드 migration-queue 와 첫 계약)
+            "F92-R",
             },
         )
         self.assertEqual(
@@ -1247,6 +1252,8 @@ class RegistryContractTests(unittest.TestCase):
             "F90-R",
             # 2026-12-08: 민원 포털(civil-petition) DB 서버 db01 에서 운영자의 SQL 세션이 인스턴스 설정 default_transaction_read_only 를 on 으로 써 넣고 다시 읽혀(sudo -u postgres psql, ALTER SYSTEM SET 과 SELECT pg_reload_conf()) 모든 세션이 읽기 전용이 되어 민원 신청과 담당자 처리만 몇 ms 안에 503(Vapi 2025-01-21 재구성, F38-R 의 PostgreSQL 판, vmdb.lock 새 모드 read-only-default 와 첫 계약). 새 후보, 설계 강도 1단 고정 evaluation.
             "F38-P",
+            # 2026-12-09: SMS 전용 민원 포털(civil-petition-sms) DB 서버 dbsvr01 에서 통계 자료 내보내기가 민원 표를 읽는(ACCESS SHARE) 동안 운영자가 같은 표에 열을 더하는 마이그레이션(sudo systemd-run ... psql, ALTER TABLE petition ADD COLUMN reply_channel)을 lock_timeout 없이 띄워 ALTER 가 기다리고 민원 표 문장이 모두 그 뒤에 줄을 서 두 풀이 차고 포털 5xx(Honeycomb 2024-08-06 재구성, F66-R 의 VM 판, vmdb.lock 새 모드 migration-queue 와 첫 계약)
+            "F92-R",
             ],
         )
         for scenario in self.catalog["scenarios"]:
@@ -1480,8 +1487,9 @@ class RegistryContractTests(unittest.TestCase):
         # 2026-12-08: F89-R(후보, 고정 evaluation, 민원 포털 운영자 DB 앱 계정 로그인 불가)이 끝에 붙어 F85-R 이 끝 5개에서 빠졌다.
         # 2026-12-08: F90-R(후보, 고정 evaluation, SMS 전용 민원 포털 운영자 열 이름 선적용)이 끝에 붙어 F86-R 이 끝 5개에서 빠졌다.
         # 2026-12-08: F38-P(후보, 고정 evaluation, 민원 포털 운영자 인스턴스 읽기 전용 설정)가 끝에 붙어 F87-R 이 끝 5개에서 빠졌다.
+        # 2026-12-09: F92-R(후보, 고정 evaluation, SMS 전용 민원 포털 내보내기 뒤 운영자 마이그레이션 잠금 대기열)이 끝에 붙어 F39-P 가 끝 5개에서 빠졌다.
         self.assertEqual(self.controllers["live_scenario_ids"][-5:],
-                         ["F39-P", "F88-R", "F89-R", "F90-R", "F38-P"])
+                         ["F88-R", "F89-R", "F90-R", "F38-P", "F92-R"])
 
     def test_every_live_primary_plan_binds_controller_levels_for_runtime_apply(self) -> None:
         catalog_by_id = {item["id"]: item for item in self.catalog["scenarios"]}

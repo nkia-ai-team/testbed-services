@@ -670,3 +670,154 @@ op_remove_script() {
   fi
 }
 '''
+
+
+# vmdb.lock mode migration-queue (added for F92-R, the modes above stay as they were): an operator's schema migration
+# queues behind a long reader and every statement on the table queues behind the migration (the PostgreSQL lock queue).
+# Two parts on the database VM:
+#  - a records export job, a named transient unit started as root like the other named jobs (the contract's name and
+#    description, a data job's plain words): psql as the postgres account under the contract's application_name reads
+#    one script from stdin (BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; COPY <table> TO STDOUT, once per table;
+#    COMMIT) and its output goes through xz into <out_dir>/<unit>.tsv.xz. It takes no lock of its own: the read takes
+#    ACCESS SHARE on each table it copies and keeps it until COMMIT, so the first table stays held for as long as the
+#    whole copy and the compressor take (set by the data, no sleep). Alone it hinders nothing.
+#  - the operator's migration through the operator path (design 6-1 change cause, 6-2 Q35): the operator logs in and
+#    starts ALTER TABLE <table> ADD COLUMN <column> <type> (a nullable column without a default: a catalog change, but
+#    it needs ACCESS EXCLUSIVE for that instant) as a named transient unit so it outlives the login:
+#    `sudo systemd-run --unit=<migration unit> --uid=postgres psql -X -d petition -c "<ALTER>"`. lock_timeout is 0 as
+#    installed, so the ALTER waits behind the export's ACCESS SHARE, and every later statement on the table (reads too)
+#    waits behind the ALTER's pending ACCESS EXCLUSIVE. The sudo COMMAND= line in auth.log is the change's own trace.
+# The run starts the export after the guard is armed, waits until it holds its read lock on the migration's table, and
+# only then prints the operator's line. State reads the units, the sessions, the file and the catalog, so a reboot (the
+# units and sessions gone) leaves exactly the file or the added column for cleanup. Cleanup has the operator cancel the
+# waiting ALTER (pg_cancel_backend: the queue drains at once); root cancels what is left, stops both units, ends the
+# export's sessions, removes the file and drops the column if the ALTER got through (the export ended first), the drop
+# with a lock_timeout so it can never queue the table again.
+#
+# Preflight measures whether the queue will hurt (principle 9): how often the portal reads or writes the table now
+# (seq_scan + idx_scan of pg_stat_user_tables over a few seconds). It refuses while a transaction has been open for long
+# (the ALTER would queue behind that one instead) or the column is already there.
+QUEUE_TABLES = ("petition",)
+QUEUE_COLUMN_TYPES = ("varchar(20)", "varchar(40)", "boolean", "integer", "text")
+QUEUE_PROBE_SECONDS = 15
+QUEUE_LOCK_WAIT_SECONDS = 20
+
+
+def queue_export_script(tables: list[str]) -> str:
+    """The export job's psql script: one read-only snapshot transaction, one COPY per table, no LOCK statement."""
+    lines = ["BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;"]
+    lines += [f"COPY {table} TO STDOUT;" for table in tables]
+    lines.append("COMMIT;")
+    return "\n".join(lines)
+
+
+# set -- <act> <unit> <description> <app name> <script> <tables, space separated> <out dir> <table> <column> <type>
+#        <migration unit> <min accesses per minute> <probe seconds> <min free MiB> <runtime> <long transaction seconds>
+#        <lock wait seconds>
+QUEUE_BODY = vm.OPERATOR_FUNCTIONS + vm.UNIT_FUNCTIONS + br'''act="$1"; unit="$2"; description="$3"; app="$4"; script="$5"; tables="$6"
+out_dir="$7"; table="$8"; column="$9"; ctype="${10}"; mig_unit="${11}"; min_reads="${12}"; probe="${13}"; min_free="${14}"
+runtime="${15}"; long_s="${16}"; wait_s="${17}"
+job="mig-$table-$column"
+db="${PETITION_DB:-petition}"
+pg_setpriv="${PG_SETPRIV:-setpriv}"
+out_dir="${PG_EXPORT_DIR:-$out_dir}"
+probe="${QUEUE_PROBE_SECONDS:-$probe}"
+wait_s="${QUEUE_LOCK_WAIT_SECONDS:-$wait_s}"
+out="$out_dir/$unit.tsv.xz"
+alter="ALTER TABLE $table ADD COLUMN $column $ctype"
+cancel_sql="SELECT count(pg_cancel_backend(pid)) FROM pg_stat_activity WHERE query = '$alter' AND pid <> pg_backend_pid()"
+column_sql="SELECT count(*) FROM pg_catalog.pg_attribute a WHERE a.attrelid = '$table'::regclass AND a.attname = '$column' AND NOT a.attisdropped"
+drop_sql="SET lock_timeout = '10s'; ALTER TABLE $table DROP COLUMN $column"
+as_postgres() { "$pg_setpriv" --reuid=postgres --regid=postgres --init-groups --reset-env -- "$@"; }
+pq() { as_postgres psql -X -q -At -d "$db" -c "$1"; }
+named_active() { "$unit_ctl" is-active --quiet "$1.service" </dev/null 2>/dev/null; }
+named_stop() { if named_active "$1"; then "$unit_ctl" stop "$1.service" </dev/null; fi; }
+backends() { pq "SELECT count(*) FROM pg_stat_activity WHERE application_name = '$app' AND pid <> pg_backend_pid()"; }
+holds() { pq "SELECT count(*) FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid WHERE a.application_name = '$app' AND l.relation = '$table'::regclass AND l.mode = 'AccessShareLock' AND l.granted"; }
+migrating() { pq "SELECT count(*) FILTER (WHERE query = '$alter') FROM pg_stat_activity WHERE pid <> pg_backend_pid()"; }
+has_column() { pq "$column_sql"; }
+long_xacts() { pq "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() AND xact_start < now() - interval '$long_s seconds'"; }
+accesses() { pq "SELECT coalesce(sum(seq_scan + idx_scan), 0) FROM pg_stat_user_tables WHERE relname = '$table'"; }
+state() {
+  local c m b
+  # A catalog or activity view psql cannot read counts as the change still there: cleanup keeps the guard armed.
+  if ! c=$(has_column) || ! m=$(migrating) || ! b=$(backends); then echo ours; return 0; fi
+  if named_active "$unit" || named_active "$mig_unit" || [[ "$c" != 0 || "$m" != 0 || "$b" != 0 || -e "$out" ]]; then
+    echo ours; return 0
+  fi
+  echo default
+}
+check() {
+  local t c n a b t0 t1 per_min free
+  command -v psql >/dev/null
+  command -v xz >/dev/null || { echo "xz is not installed" >&2; exit 1; }
+  [[ "$(pq 'SELECT 1')" == 1 ]] || { echo "psql cannot reach $db" >&2; exit 1; }
+  for t in $tables; do
+    [[ "$(pq "SELECT count(*) FROM pg_class WHERE relname = '$t' AND relkind = 'r'")" == 1 ]] || { echo "no table $t" >&2; exit 1; }
+  done
+  c=$(has_column) || { echo "cannot read the columns of $table" >&2; exit 1; }
+  # Added already (or a run half there): not_default refuses next.
+  if [[ "$c" != 0 ]] || named_active "$unit" || named_active "$mig_unit" || [[ -e "$out" ]]; then return 0; fi
+  if [[ -z "$op_home" || ! -d "$op_home" ]]; then echo "no home for $operator" >&2; exit 1; fi
+  if [[ "$(backends)" != 0 ]]; then echo "a session named $app is already there" >&2; exit 1; fi
+  n=$(long_xacts)
+  if (( n > 0 )); then echo "$n sessions hold a transaction open longer than $long_s s; the migration would queue behind them" >&2; exit 1; fi
+  as_postgres test -d "$out_dir" -a -w "$out_dir" || { echo "postgres cannot write $out_dir" >&2; exit 1; }
+  free=$(df -Pm "$out_dir" | awk 'NR == 2 { print $4 }')
+  if (( free < min_free )); then echo "only ${free} MiB free under $out_dir" >&2; exit 1; fi
+  t0=$(date +%s%N); a=$(accesses)
+  sleep "$probe"
+  b=$(accesses); t1=$(date +%s%N)
+  per_min=$(( (b - a) * 60000000000 / (t1 - t0) ))
+  echo "$table has no $column, scans of $table $(( b - a )) in $(( (t1 - t0) / 1000000 )) ms, ${per_min}/min (needs ${min_reads}/min), ${free} MiB free" >&2
+  if (( per_min < min_reads )); then echo "the portal reads $table too little now; try at a busier hour" >&2; exit 1; fi
+}
+undo_body() {
+  local q
+  q="$(printf '%q --reuid=postgres --regid=postgres --init-groups --reset-env -- psql -X -q -At -d %q -c' "$pg_setpriv" "$db")"
+  printf '%s %q >/dev/null || true\n' "$q" "$cancel_sql"
+  printf 'if %q is-active --quiet %q; then %q stop %q; fi\n' "$unit_ctl" "$mig_unit.service" "$unit_ctl" "$mig_unit.service"
+  unit_undo
+  printf '%s %q >/dev/null || true\n' "$q" \
+    "SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE application_name = '$app' AND pid <> pg_backend_pid()"
+  printf 'rm -f %q\n' "$out"
+  printf 'if [[ "$(%s %q)" != 0 ]]; then %s %q; fi\n' "$q" "$column_sql" "$q" "$drop_sql"
+}
+apply() { echo "an operator change goes through the operator session" >&2; exit 2; }
+# What is left after the operator's undo (or all of it when the operator session could not run): root cancels the ALTER
+# first (the queue drains), then stops both units, ends the export's sessions, removes the file and drops the column if
+# the ALTER got through.
+remove() {
+  local _
+  pq "$cancel_sql" >/dev/null
+  for _ in $(seq 1 25); do if [[ "$(migrating)" == 0 ]]; then break; fi; sleep 0.2; done
+  named_stop "$mig_unit"
+  unit_stop
+  pq "SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE application_name = '$app' AND pid <> pg_backend_pid()" >/dev/null
+  rm -f "$out"
+  if [[ "$(has_column)" != 0 ]]; then pq "$drop_sql" >/dev/null; fi
+}
+start_export() {
+  local _
+  unit_start --property=RuntimeMaxSec="$runtime" /usr/bin/env PGAPPNAME="$app" "$pg_setpriv" --reuid=postgres --regid=postgres --init-groups -- \
+    /bin/bash -c 'set -o pipefail; printf "%s\n" "$1" | psql -X -q -v ON_ERROR_STOP=1 -d "$2" | xz -T1 >"$3"' export "$script" "$db" "$out"
+  for _ in $(seq 1 $(( wait_s * 5 ))); do if [[ "$(holds)" != 0 ]]; then return 0; fi; sleep 0.2; done
+  return 1
+}
+# The operator's commands. Before them (the guard is armed by then) root starts the export and waits until it holds its
+# read lock on the table; only the operator's line goes to stdout.
+op_apply_script() {
+  if ! start_export >&2; then
+    echo "the export did not take its read lock on $table within ${wait_s}s; taking it back" >&2
+    remove >&2
+    guard_disarm "$job" >&2
+    exit 1
+  fi
+  op_line sudo systemd-run --unit="$mig_unit" --uid=postgres psql -X -d "$db" -c "$alter"
+}
+op_remove_script() {
+  if [[ "$(migrating)" != 0 ]]; then
+    op_line sudo -u postgres psql -X -d "$db" -c "SELECT pg_cancel_backend(pid) FROM pg_stat_activity WHERE query = '$alter'"
+  fi
+}
+'''

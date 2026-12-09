@@ -134,7 +134,8 @@
     "F88-R",
     "F89-R",
     "F90-R",
-    "F38-P"
+    "F38-P",
+    "F92-R"
   ],
   "controllers": {
     "F01-R": {
@@ -30902,6 +30903,201 @@
         "consecutive_ticks": 2,
         "timeout": "10m",
         "_note": "cleanup 은 운영자가 다시 로그인해 sudo -u postgres psql -c \"ALTER SYSTEM RESET default_transaction_read_only\" 와 -c \"SELECT pg_reload_conf()\" 를 치고(PostgreSQL 은 ALTER SYSTEM 을 읽기 전용 트랜잭션에서도 받는다), 운영자 세션이 실패했으면 실행기가 root 로 같은 두 문장을 친 뒤 설정이 off 로 돌아온 것을 확인하고 가드를 푼다. 연결은 내내 그대로라 다음 트랜잭션부터 쓰기가 성공한다"
+      },
+      "cleanup": {
+        "required": true,
+        "order": "reverse",
+        "timeout": "10m"
+      },
+      "capture": {
+        "enabled": true,
+        "pre_window": "10m",
+        "post_window": "20m",
+        "model_snapshot": "/var/lib/lucida/ai-models/stream-anomaly/global/v1/model.json",
+        "create_golden_anomaly": false
+      }
+    },
+    "F92-R": {
+      "dispatcher_mode": "trusted",
+      "live_enabled": true,
+      "mode": "evaluation",
+      "tick_interval": "15s",
+      "settle_after_change": "30s",
+      "max_injection_duration": "20m",
+      "preflight": [
+        "coordinator-clean",
+        "clean-window",
+        "baseline-traffic",
+        "target-health",
+        "vm-sms-entry-health"
+      ],
+      "baseline": {
+        "clean_window": "30m",
+        "required": [
+          {
+            "check": "coordinator-clean"
+          },
+          {
+            "check": "clean-window"
+          },
+          {
+            "check": "baseline-traffic"
+          },
+          {
+            "check": "target-health"
+          },
+          {
+            "check": "vm-sms-entry-health"
+          }
+        ]
+      },
+      "profile": {
+        "kind": "fixed",
+        "primary_ref": "vmdb.lock",
+        "companion_refs": [],
+        "approved_profile_id": "vmdb.lock",
+        "levels": [
+          {
+            "id": "approved-fixed-f92-r",
+            "parameters": {
+              "host": "192.168.133.31",
+              "node": "dbsvr01",
+              "mode": "migration-queue",
+              "unit": "records-stats-export",
+              "description": "Petition records export for the statistics office",
+              "app_name": "records-stats",
+              "tables": "petition petition_answer petition_history petition_archive petition_history_archive",
+              "out_dir": "/pgdata/backup",
+              "table": "petition",
+              "add_column": "reply_channel",
+              "add_column_type": "varchar(20)",
+              "migration_unit": "petition-schema-update",
+              "min_reads_per_min": 300,
+              "runtime_seconds": 1500
+            },
+            "min_hold": "10m",
+            "settle": "60s",
+            "timeout": "15m"
+          }
+        ]
+      },
+      "observations": [
+        {
+          "id": "entry_status",
+          "adapter": "http_probe",
+          "query_id": "http.entry_health",
+          "parameters": {
+            "domain": "civil-petition-sms"
+          },
+          "_note": "SMS 전용 민원 포털 상주 부하기(loadgen VM)의 마지막 민원 신청 상태. 마이그레이션이 내보내기 뒤에서 기다리는 동안 신청(INSERT INTO petition)은 빌린 풀 연결을 쥔 채 대기열에 서서 부하기 10초 시간 초과(0)로 끝난다. WAS 마다 풀 40 이 민원 표 문장으로 차면(모의 중앙값 저점 약 6초, 바쁜 시간 1~2초) 그다음 신청은 풀 기다림 3초 뒤 503 으로 답해 값을 덮는다(설계 시트 §9-2 모의: 2틱 연속 0 은 저점 5+10 rps 에서 0.33%, 그 위 0%)",
+          "freshness": "15s"
+        },
+        {
+          "id": "target_health",
+          "adapter": "http_probe",
+          "query_id": "http.target_health",
+          "freshness": "15s",
+          "_note": "전역 회복 조건(다른 테스트베드 진입). 이 시나리오는 건드리지 않는다"
+        },
+        {
+          "id": "submit_nonok_rate",
+          "adapter": "loadgen_summary",
+          "query_id": "loadgen.write_step_status_rate",
+          "parameters": {
+            "domain": "civil-petition-sms"
+          },
+          "_note": "상주 부하의 민원 신청(사업 단계 submit, 여정 8%: INSERT INTO petition) 비정상 비율. 판정에 쓰지 않고 회복 조건과 기록에만 쓴다. 평시 약 0, 대기열 동안 거의 1.0(10초 시간 초과 또는 풀 기다림 3초 뒤 503)",
+          "freshness": "30s"
+        },
+        {
+          "id": "lookup_nonok_rate",
+          "adapter": "loadgen_summary",
+          "query_id": "loadgen.read_step_status_rate",
+          "parameters": {
+            "domain": "civil-petition-sms"
+          },
+          "_note": "상주 부하의 접수번호 조회(읽기 단계 lookup, 로그인 없음, SELECT ... FROM petition) 비정상 비율. 로그인이 필요 없어 장애 중에도 가상 사용자가 조회를 계속 보낸다. 평시 창별 값은 없는 번호 1% 의 404 때문에 저점 5rps 30초 창에서 최대 약 0.087(F87-R 모의). 대기열 동안 조회도 ALTER 뒤에 줄을 서 1.0(풀이 차기 전 몇 초는 10초 시간 초과, 그 뒤는 풀 기다림 3초 뒤 503)",
+          "freshness": "30s"
+        },
+        {
+          "id": "achieved_rps",
+          "adapter": "loadgen_summary",
+          "query_id": "loadgen.achieved_rps",
+          "parameters": {
+            "domain": "civil-petition-sms"
+          },
+          "freshness": "30s"
+        }
+      ],
+      "success": {
+        "all": [
+          {
+            "id": "lookups-failing",
+            "observation": "lookup_nonok_rate",
+            "op": "gte",
+            "value": 0.5,
+            "_note": "민원 표 문장이 ALTER 뒤에 줄을 서 접수번호 조회가 10초 시간 초과나 풀 기다림 3초 뒤 503"
+          }
+        ],
+        "consecutive_ticks": 3,
+        "_note": "내보내기가 민원 표의 읽기 잠금(ACCESS SHARE)을 쥔 뒤 운영자의 ALTER TABLE ... ADD COLUMN 이 그 뒤에서 기다리고, 민원 표를 부르는 모든 문장(조회, 목록, 검색, 신청, 담당자 함과 처리)이 ALTER 뒤에 줄을 선다. 조회는 설계 예상 1.0, 문턱 0.5 는 평시 최대 약 0.087 과 멀다. 모의 성공 도달 95% 분위 약 61초(모든 rps). min_hold 10m 은 주입부터 센다: 내보내기 다섯 표(글 약 3 GB 추정, 5% 표본 실측)를 xz 로 내는 데 dbsvr01 표본 실측으로 약 16.6분 추정이라(설계 시트 §9-3-1, 읽기 시간이 섞였으면 더 짧을 수 있음) 10분에 cleanup 이 ALTER 를 취소한다(원본은 멈춘 질의를 끝낼 권한 로그인에 실패해 DB failover 로 풀었고, 이 테스트베드는 DB 가 한 대라 운영자가 기다리는 ALTER 를 취소한다). 내보내기가 예상보다 빨리 끝나면 ALTER 가 지나가 그때 대기열이 풀린다(첫 실행 확인 항목)"
+      },
+      "must_rule_out": {
+        "any": [
+          {
+            "id": "load-not-delivered",
+            "observation": "achieved_rps",
+            "op": "lt",
+            "value": 2.0,
+            "_note": "상주 부하 저점(KST 4시) 목표 5rps 의 40%. 부하가 실제로 끊겼을 때만 발화한다(3초 실패와 10초 시간 초과는 도착률을 바꾸지 않고, 읽기 부하 피크 60 rps 에서 3초 응답이면 가상 사용자 상한 150 에 닿아 일부 반복이 빠질 수 있으나 2 rps 아래로는 가지 않는다)"
+          }
+        ],
+        "consecutive_ticks": 2
+      },
+      "abort": {
+        "any": [
+          {
+            "id": "entry-unreachable",
+            "observation": "entry_status",
+            "op": "eq",
+            "value": 0
+          }
+        ],
+        "consecutive_ticks": 2,
+        "_note": "필수 중단(compile-plan). 풀이 차기 전 신청은 대기열에서 10초 시간 초과(0)라 0 이 한 틱 나올 수 있다. 풀이 차면 신청이 3초 뒤 503 으로 답한다. 모의(설계 시트 §9-2, scratchpad f92r_abort_sim.py): 2틱 연속 0 은 저점 5+10 rps 0.33%, 10+20 rps 이상 0%. 평시의 몰림과 로그인 상태 변화는 빠져 있어 실제는 모의보다 클 수 있다. 실행기 preflight 가 민원 표 접근(seq_scan + idx_scan)이 분당 300 미만이면 거절한다"
+      },
+      "recovery": {
+        "all": [
+          {
+            "id": "target-recovered",
+            "observation": "target_health",
+            "op": "eq",
+            "value": 200
+          },
+          {
+            "id": "entry-recovered",
+            "observation": "entry_status",
+            "op": "eq",
+            "value": 200
+          },
+          {
+            "id": "submissions-recovered",
+            "observation": "submit_nonok_rate",
+            "op": "lt",
+            "value": 0.1,
+            "_note": "평시 신청 비정상은 약 0. 장애 중 값은 거의 1.0. 회복 뒤 로그인이 풀렸던 가상 사용자는 다시 로그인한 뒤 신청한다"
+          },
+          {
+            "id": "lookups-recovered",
+            "observation": "lookup_nonok_rate",
+            "op": "lt",
+            "value": 0.1,
+            "_note": "평시 창별 비정상 비율은 없는 번호 1% 때문에 저점 5rps 30초 창에서 최대 약 0.087(F87-R 모의)이라 0.1. 장애 중 값은 1.0"
+          }
+        ],
+        "consecutive_ticks": 2,
+        "timeout": "10m",
+        "_note": "cleanup 은 운영자가 다시 로그인해 기다리는 ALTER 를 취소하고(pg_cancel_backend), 실행기가 root 로 두 유닛을 멈추고 내보내기 세션을 끝내며 파일을 지운다(ALTER 가 지나가 열이 생겼으면 lock_timeout 을 건 DROP COLUMN). 취소 순간 줄 서 있던 문장(WAS 마다 약 40)이 곧바로 끝나 풀이 빈다(WAS 재시작 불필요). entry_status 200 은 그 뒤의 첫 신청이다"
       },
       "cleanup": {
         "required": true,

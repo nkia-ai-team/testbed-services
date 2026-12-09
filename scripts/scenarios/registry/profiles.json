@@ -6141,7 +6141,8 @@
           "F88-R",
           "F89-R",
           "F90-R",
-          "F38-P"
+          "F38-P",
+          "F92-R"
         ]
       },
       "scenario_parameters": {
@@ -6200,6 +6201,22 @@
           "setting": "default_transaction_read_only",
           "probe_table": "petition_history",
           "min_writes_per_min": 60
+        },
+        "F92-R": {
+          "host": "192.168.133.31",
+          "node": "dbsvr01",
+          "mode": "migration-queue",
+          "unit": "records-stats-export",
+          "description": "Petition records export for the statistics office",
+          "app_name": "records-stats",
+          "tables": "petition petition_answer petition_history petition_archive petition_history_archive",
+          "out_dir": "/pgdata/backup",
+          "table": "petition",
+          "add_column": "reply_channel",
+          "add_column_type": "varchar(20)",
+          "migration_unit": "petition-schema-update",
+          "min_reads_per_min": 300,
+          "runtime_seconds": 1500
         }
       },
       "scenario_levels": {}
