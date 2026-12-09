@@ -96,15 +96,6 @@
       "status": "waiting"
     },
     {
-      "scenario_id": "F33-R",
-      "reason": "recapture",
-      "note": "v4 재녹화(Q45 남은 셋). 11-30 큐에 넣으려다 119 재부팅으로 못 돎. Q45 나눔 train",
-      "requested_by": "user-session-20261208",
-      "requested_at": "2026-12-08",
-      "attempts": 0,
-      "status": "waiting"
-    },
-    {
       "scenario_id": "F86-R",
       "reason": "new",
       "note": "새 시나리오 첫 검증. 녹화 시각 KST 14~18시(상주 부하 목표 28~30 rps): 실행기 preflight 가 petition_history INSERT 분당 300 미만이면 거절한다(풀이 늦게 차면 필수 중단 entry_status 0 위험). KST 02~05시는 어차피 막힘. 첫 실행 확인: 작업 길이(설계 약 15분, 12분에 cleanup), WAS 마다 db01:5432 연결이 약 40 까지 오르는지, 앱 로그의 'Pool empty' 문구, 멈춘 뒤 몇백 초짜리 POST 느린 요청 줄",
