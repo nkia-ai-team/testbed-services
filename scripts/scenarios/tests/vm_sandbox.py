@@ -223,6 +223,11 @@ case "$sql" in
   # count per name (FAKE_TABLE_COUNT, 1 = there) and a row counter of the probe table that grows by FAKE_WRITE_STEP.
   *"LOCK TABLE"*"COPY "*"TO STDOUT"*) echo 1 >"$VM_SANDBOX/backends"; printf '1\tCP00000001\n'
     sleep "${FAKE_EXPORT_SECONDS:-60}"; echo 0 >"$VM_SANDBOX/backends" ;;
+  # vmdb.lock mode export-pin: the same copy, its first statement pins a row set (FOR SHARE); the row set holds
+  # FAKE_PIN_ROWS rows (default 3000). The reads through the traffic index are the idx_scan counter below.
+  *"FOR SHARE) TO STDOUT"*) echo 1 >"$VM_SANDBOX/backends"; printf '1\tCP00000001\n'
+    sleep "${FAKE_EXPORT_SECONDS:-60}"; echo 0 >"$VM_SANDBOX/backends" ;;
+  "SELECT count(*) FROM petition WHERE status IN ('RECEIVED', 'IN_PROGRESS')") echo "${FAKE_PIN_ROWS:-3000}" ;;
   *"FROM pg_class WHERE relname"*"relkind"*) echo "${FAKE_TABLE_COUNT:-1}" ;;
   # vmdb.lock mode login-disable: the application role's login attribute is the file role-login (absent = t),
   # FAKE_NO_ROLE for a role not in the cluster, FAKE_ROLE_UNREADABLE for a catalog psql cannot read; the role holds

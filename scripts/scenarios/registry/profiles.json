@@ -6182,15 +6182,15 @@
         "F86-R": {
           "host": "192.168.127.41",
           "node": "db01",
-          "mode": "export",
+          "mode": "export-pin",
           "unit": "records-audit-export",
           "description": "Petition records export for the audit office",
           "app_name": "records-export",
+          "pin": "open-petitions",
           "tables": "petition petition_history petition_answer petition_archive petition_history_archive",
-          "lock_mode": "SHARE",
           "out_dir": "/pgdata/backup",
-          "probe_table": "petition_history",
-          "min_writes_per_min": 300,
+          "min_pinned_rows": 1000,
+          "max_reads_per_min": 450,
           "runtime_seconds": 1200
         },
         "F88-R": {

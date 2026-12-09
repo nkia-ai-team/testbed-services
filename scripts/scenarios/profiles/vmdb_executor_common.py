@@ -828,3 +828,105 @@ op_remove_script() {
   fi
 }
 '''
+
+
+# vmdb.lock mode export-pin (added for F86-R's rebuild 2026-12-09, the modes above stay as they were): a records export
+# job on the database VM whose first statement pins a row set. The named transient unit (the contract's name and
+# description, started as root like the other named jobs) runs psql as the postgres account with the contract's
+# application_name; psql reads one script from stdin (BEGIN; COPY (<the row set's SELECT ... FOR SHARE>) TO STDOUT;
+# COPY <table> TO STDOUT, once per table; COMMIT) and its output goes through xz into <out_dir>/<unit>.tsv.xz. FOR SHARE
+# takes a shared row lock on every row of the set (the table itself only gets ROW SHARE): readers and inserts of new
+# rows go through, but an UPDATE, DELETE or SELECT ... FOR UPDATE of a pinned row waits until the transaction ends, so
+# the pin lasts as long as the copy and the compressor take (set by the data, not by a sleep). RuntimeMaxSec ends it.
+#
+# What reaches 119 (no DPM, design §1): the unit's start and stop lines (syslog), psql and xz run by postgres in the
+# process sample, db01's CPU (xz) and the application's side (connections, its own log lines). Row lock waits are LOG
+# level and stay in db01's local server log.
+#
+# Preflight measures whether the pin will hurt and whether the run would end in the runner's mandatory abort
+# (principle 9): the row set must hold at least the contract's rows now (the rows the staff actions pick), and the
+# portal must not read through the row set's traffic index more often than the contract's rate (the receipt lookups
+# grow with the whole resident load). Above it the requests that wait out a full pool hold every web server worker and
+# the submissions the runner watches time out at the client, so the run is refused at a busier hour.
+PIN_ROWSETS = {
+    "open-petitions": {
+        "select": "SELECT petition_id, receipt_no, dept_id, status, created_at, updated_at FROM petition "
+                  "WHERE status IN ('RECEIVED', 'IN_PROGRESS') FOR SHARE",
+        "count": "SELECT count(*) FROM petition WHERE status IN ('RECEIVED', 'IN_PROGRESS')",
+        "traffic_index": "petition_receipt_no_key",
+    },
+}
+PIN_PROBE_SECONDS = 30
+
+
+def export_pin_script(pin: str, tables: list[str]) -> str:
+    """The job's psql script: one transaction, the pinned row set first, then one COPY per table."""
+    lines = ["BEGIN;", f"COPY ({PIN_ROWSETS[pin]['select']}) TO STDOUT;"]
+    lines += [f"COPY {table} TO STDOUT;" for table in tables]
+    lines.append("COMMIT;")
+    return "\n".join(lines)
+
+
+# set -- <act> <unit> <description> <app name> <script> <tables, space separated> <out dir> <count SQL> <min pinned rows>
+#        <traffic index> <max reads per minute> <probe seconds> <min free MiB> <runtime>
+EXPORT_PIN_BODY = vm.UNIT_FUNCTIONS + br'''act="$1"; unit="$2"; description="$3"; app="$4"; script="$5"; tables="$6"; out_dir="$7"
+count_sql="$8"; min_pinned="$9"; tindex="${10}"; max_reads="${11}"; probe="${12}"; min_free="${13}"; runtime="${14}"
+job="$unit"
+db="${PETITION_DB:-petition}"
+pg_setpriv="${PG_SETPRIV:-setpriv}"
+out_dir="${PG_EXPORT_DIR:-$out_dir}"
+probe="${PIN_PROBE_SECONDS:-$probe}"
+out="$out_dir/$unit.tsv.xz"
+as_postgres() { "$pg_setpriv" --reuid=postgres --regid=postgres --init-groups --reset-env -- "$@"; }
+pq() { as_postgres psql -X -q -At -d "$db" -c "$1"; }
+backends() { pq "SELECT count(*) FROM pg_stat_activity WHERE application_name = '$app' AND pid <> pg_backend_pid()"; }
+end_backends() {
+  pq "SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE application_name = '$app' AND pid <> pg_backend_pid()" >/dev/null
+}
+state() {
+  if unit_active || [[ "$(backends)" != 0 ]] || [[ -e "$out" ]]; then echo ours; return 0; fi
+  echo default
+}
+reads() { pq "SELECT coalesce(sum(idx_scan), 0) FROM pg_stat_user_indexes WHERE indexrelname = '$tindex'"; }
+check() {
+  local t a b t0 t1 per_min free pinned
+  command -v psql >/dev/null
+  command -v xz >/dev/null || { echo "xz is not installed" >&2; exit 1; }
+  [[ "$(pq 'SELECT 1')" == 1 ]] || { echo "psql cannot reach $db" >&2; exit 1; }
+  if unit_active; then echo "$unit is already running" >&2; exit 1; fi
+  if [[ "$(backends)" != 0 ]]; then echo "a session named $app is already there" >&2; exit 1; fi
+  for t in $tables; do
+    [[ "$(pq "SELECT count(*) FROM pg_class WHERE relname = '$t' AND relkind = 'r'")" == 1 ]] || { echo "no table $t" >&2; exit 1; }
+  done
+  # The lookup rate is read off this index; without it (dropped, or invalid) the count would stay 0 and pass.
+  [[ "$(pq "SELECT count(*) FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid WHERE c.relname = '$tindex' AND i.indisvalid")" == 1 ]] \
+    || { echo "no valid index $tindex to count the lookups by" >&2; exit 1; }
+  as_postgres test -d "$out_dir" -a -w "$out_dir" || { echo "postgres cannot write $out_dir" >&2; exit 1; }
+  free=$(df -Pm "$out_dir" | awk 'NR == 2 { print $4 }')
+  if (( free < min_free )); then echo "only ${free} MiB free under $out_dir" >&2; exit 1; fi
+  pinned=$(pq "$count_sql")
+  [[ "$pinned" =~ ^[0-9]+$ ]] || { echo "cannot count the rows to pin" >&2; exit 1; }
+  if (( pinned < min_pinned )); then echo "only $pinned rows to pin (needs $min_pinned); the staff actions would mostly miss them" >&2; exit 1; fi
+  t0=$(date +%s%N); a=$(reads)
+  sleep "$probe"
+  b=$(reads); t1=$(date +%s%N)
+  per_min=$(( (b - a) * 60000000000 / (t1 - t0) ))
+  echo "rows to pin $pinned (needs $min_pinned), reads through $tindex ${per_min}/min (at most ${max_reads}/min), ${free} MiB free" >&2
+  if (( per_min > max_reads )); then echo "the portal is too busy now for a full pool to stay under the web server's workers; try at a quieter hour" >&2; exit 1; fi
+}
+undo_body() {
+  unit_undo
+  printf '%q --reuid=postgres --regid=postgres --init-groups --reset-env -- psql -X -q -At -d %q -c %q >/dev/null || true\n' \
+    "$pg_setpriv" "$db" "SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE application_name = '$app' AND pid <> pg_backend_pid()"
+  printf 'rm -f %q\n' "$out"
+}
+apply() {
+  unit_start --property=RuntimeMaxSec="$runtime" /usr/bin/env PGAPPNAME="$app" "$pg_setpriv" --reuid=postgres --regid=postgres --init-groups -- \
+    /bin/bash -c 'set -o pipefail; printf "%s\n" "$1" | psql -X -q -v ON_ERROR_STOP=1 -d "$2" | xz -T1 >"$3"' export "$script" "$db" "$out"
+  # Started when its session is there; a job that already ended has left its file (state reads it as ours).
+  local _
+  for _ in $(seq 1 50); do if [[ "$(backends)" != 0 ]]; then return 0; fi; sleep 0.2; done
+  unit_active || [[ -e "$out" ]]
+}
+remove() { unit_stop; end_backends; rm -f "$out"; }
+'''

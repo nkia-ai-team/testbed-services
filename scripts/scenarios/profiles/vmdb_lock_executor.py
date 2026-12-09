@@ -53,15 +53,15 @@ CONTRACTS: dict[str, dict[str, Any]] = {
     "F86-R": {
         "host": "192.168.127.41",
         "node": "db01",
-        "mode": "export",
+        "mode": "export-pin",
         "unit": "records-audit-export",
         "description": "Petition records export for the audit office",
         "app_name": "records-export",
+        "pin": "open-petitions",
         "tables": "petition petition_history petition_answer petition_archive petition_history_archive",
-        "lock_mode": "SHARE",
         "out_dir": "/pgdata/backup",
-        "probe_table": "petition_history",
-        "min_writes_per_min": 300,
+        "min_pinned_rows": 1000,
+        "max_reads_per_min": 450,
         "runtime_seconds": 1200,
     },
     "F88-R": {
@@ -125,8 +125,10 @@ COLUMN_KEYS = {"host", "node", "mode", "table", "column", "new_name", "probe_ind
 READONLY_KEYS = {"host", "node", "mode", "setting", "probe_table", "min_writes_per_min"}
 QUEUE_KEYS = {"host", "node", "mode", "unit", "description", "app_name", "tables", "out_dir", "table", "add_column",
               "add_column_type", "migration_unit", "min_reads_per_min", "runtime_seconds"}
+EXPORT_PIN_KEYS = {"host", "node", "mode", "unit", "description", "app_name", "pin", "tables", "out_dir",
+                   "min_pinned_rows", "max_reads_per_min", "runtime_seconds"}
 MODES = ("drop-index", "export", "sequence-rewind", "login-disable", "column-rename", "read-only-default",
-         "migration-queue")
+         "migration-queue", "export-pin")
 
 
 def check_drop_index(p: dict[str, Any]) -> list[str]:
@@ -150,10 +152,10 @@ def check_drop_index(p: dict[str, Any]) -> list[str]:
 # contract's rate now (vmdb_executor_common EXPORT_BODY). The guard is armed first (stop the unit, end the sessions of the
 # application_name, remove the file); cleanup does the same.
 #
-# F86-R (KnowBe4 2025-10-13 rebuilt on db01): an export for the audit office locks the five petition tables IN SHARE MODE
-# for one consistent copy and streams about 3.2 GB of text through xz (about 15 minutes on db01). SHARE lets readers
-# through but not writers: every submission and staff action waits behind it holding its pool connection, both pools of
-# 40 fill within about 20 seconds in the busy hours and every further request fails after the pool's 3-second wait.
+# F86-R's first design (2026-12-08, KnowBe4 2025-10-13 rebuilt on db01) used this mode: an export for the audit office
+# locked the five petition tables IN SHARE MODE, so every submission waited too and, under the heavier resident load of
+# 2026-12-09, the waiting submissions timed out at the client (the runner's mandatory abort). F86-R now uses mode
+# export-pin below; this mode keeps its behaviour and parameters and has no contract.
 def check_export(p: dict[str, Any]) -> list[str]:
     vm.exact_keys(p, EXPORT_KEYS, PROFILE_ID)
     head = db.common_args(p)
@@ -317,6 +319,43 @@ def check_migration_queue(p: dict[str, Any]) -> list[str]:
             str(runtime), str(db.LONG_XACT_SECONDS), str(db.QUEUE_LOCK_WAIT_SECONDS)]
 
 
+# Mode export-pin (added for F86-R's rebuild 2026-12-09, the modes above stay as they were): a records export job on the
+# database VM (no operator path: a named data job, started as root like the other named jobs) whose first statement pins
+# a row set with SELECT ... FOR SHARE. The named transient unit runs psql as the postgres account under the contract's
+# application_name; psql reads one script (BEGIN; COPY (<row set> FOR SHARE) TO STDOUT; COPY <table> TO STDOUT per table;
+# COMMIT) and its output goes through xz into <out_dir>/<unit>.tsv.xz, so the pinned rows stay locked as long as the copy
+# and the compressor take. Preflight refuses unless the row set holds the contract's rows now and the portal's receipt
+# lookups stay at or under the contract's rate (vmdb_executor_common EXPORT_PIN_BODY). The guard is armed first (stop the
+# unit, end the sessions of the application_name, remove the file); cleanup does the same.
+#
+# F86-R (KnowBe4 2025-10-13 rebuilt on db01): an export for the audit office first copies the open petitions with
+# SELECT ... FOR SHARE (so their state cannot change until the copies of history and answers are done), then streams the
+# five petition tables, about 3.2 GB of text, through xz (about 15 minutes on db01). The shared row locks let lookups,
+# lists, searches and new submissions through, but every staff action on an open petition (SELECT ... FOR UPDATE, then
+# UPDATE) waits behind them holding its pool connection; each pool of 40 fills with waiting staff actions within minutes
+# and every further request fails after the pool's 3-second wait. The waiting staff actions also hold their web server
+# workers until the server's own read timeout (Ubuntu's Timeout 300; the timeout=30 on the balancer ProxyPass only bounds
+# the wait for a free member), so only at the quietest resident load (receipt lookups up to about 450 a minute, the
+# values of KST 4 and 5 o'clock) do the remaining workers take the pool-wait failures and the submissions the runner
+# watches still answer within the load generator's time limit.
+def check_export_pin(p: dict[str, Any]) -> list[str]:
+    vm.exact_keys(p, EXPORT_PIN_KEYS, PROFILE_ID)
+    head = db.common_args(p)
+    if p["pin"] not in db.PIN_ROWSETS:
+        raise ExecutorError(f"pin must be one of {tuple(db.PIN_ROWSETS)}")
+    tables = p["tables"].split(" ") if isinstance(p["tables"], str) else []
+    if not tables or len(set(tables)) != len(tables) or any(t not in db.EXPORT_TABLES for t in tables):
+        raise ExecutorError(f"tables must be distinct names from {db.EXPORT_TABLES}, space separated")
+    if p["out_dir"] not in db.EXPORT_OUT_DIRS:
+        raise ExecutorError(f"out_dir must be one of {db.EXPORT_OUT_DIRS}")
+    pinned = vm.integer(p["min_pinned_rows"], "min_pinned_rows", 100, 100000)
+    reads = vm.integer(p["max_reads_per_min"], "max_reads_per_min", 60, 6000)
+    runtime = vm.integer(p["runtime_seconds"], "runtime_seconds", 300, 1800)
+    rowset = db.PIN_ROWSETS[p["pin"]]
+    return [*head, db.export_pin_script(p["pin"], tables), " ".join(tables), p["out_dir"], rowset["count"], str(pinned),
+            rowset["traffic_index"], str(reads), str(db.PIN_PROBE_SECONDS), str(db.EXPORT_MIN_FREE_MIB), str(runtime)]
+
+
 def check_parameters(p: dict[str, Any]) -> list[str]:
     if isinstance(p, dict) and "mode" in p:
         if p["mode"] not in MODES:
@@ -333,6 +372,8 @@ def check_parameters(p: dict[str, Any]) -> list[str]:
             return check_read_only_default(p)
         if p["mode"] == "migration-queue":
             return check_migration_queue(p)
+        if p["mode"] == "export-pin":
+            return check_export_pin(p)
         return check_drop_index(p)
     vm.exact_keys(p, KEYS, PROFILE_ID)
     head = db.common_args(p)
@@ -370,6 +411,8 @@ def build_invocation(plan: dict[str, Any], action: str) -> tuple[list[str], byte
         return vm.vm_invocation(plan, action, p, db.READONLY_BODY, args, vm.operator_dispatch())
     if p.get("mode") == "migration-queue":
         return vm.vm_invocation(plan, action, p, db.QUEUE_BODY, args, vm.operator_dispatch())
+    if p.get("mode") == "export-pin":
+        return vm.vm_invocation(plan, action, p, db.EXPORT_PIN_BODY, args)
     return vm.vm_invocation(plan, action, p, db.NODE_BODY, args)
 
 

@@ -7189,13 +7189,22 @@ kill $server
         _, stdin = job.build_invocation(vm_sandbox.plan("vmhost.job", "F83-R", contract), "run")
         self.assertNotIn(b"F83", stdin)
 
+    # vmdb.lock mode export as F86-R first used it (2026-12-08); no scenario holds this contract any more.
+    EXPORT_SHARE_CONTRACT = {"host": "192.168.127.41", "node": "db01", "mode": "export", "unit": "records-audit-export",
+                  "description": "Petition records export for the audit office", "app_name": "records-export",
+                  "tables": "petition petition_history petition_answer petition_archive petition_history_archive",
+                  "lock_mode": "SHARE", "out_dir": "/pgdata/backup", "probe_table": "petition_history",
+                  "min_writes_per_min": 300, "runtime_seconds": 1200}
+
     def test_export_job_locks_the_tables_while_it_copies_and_is_taken_back(self) -> None:
-        """vmdb.lock mode export (F86-R): preflight refuses while the portal writes too little for the lock to fill the
+        """vmdb.lock mode export (F86-R's first design): preflight refuses while the portal writes too little for the lock to fill the
         pools, or when a table, the directory or the space is missing; run arms the guard and starts the named job,
         whose psql reads one script (the lock over every table, one COPY each) and writes through xz; cleanup stops the
         job, ends its session and removes the file; the guard does the same when cleanup never comes."""
         lock = self.module("vmdb.lock")
-        params = json.loads(json.dumps(lock.CONTRACTS["F86-R"]))
+        # F86-R's first contract (2026-12-08). F86-R moved to mode export-pin on 2026-12-09; mode export keeps its
+        # behaviour and is checked with that contract under a test id.
+        params = dict(self.EXPORT_SHARE_CONTRACT)
         out = self.tmp / "backup"
         out.mkdir()
         env = {**self.env, "PG_EXPORT_DIR": str(out), "EXPORT_PROBE_SECONDS": "1", "FAKE_EXPORT_SECONDS": "60"}
@@ -7265,7 +7274,7 @@ kill $server
 
     def test_export_parameters(self) -> None:
         lock = self.module("vmdb.lock")
-        contract = lock.CONTRACTS["F86-R"]
+        contract = dict(self.EXPORT_SHARE_CONTRACT)
         args = lock.check_parameters(contract)
         self.assertEqual(args[:3], ["records-audit-export", "Petition records export for the audit office", "records-export"])
         self.assertEqual(args[3].splitlines()[:2], ["BEGIN;", "LOCK TABLE petition, petition_history, petition_answer, "
@@ -7283,9 +7292,177 @@ kill $server
             with self.subTest(change=change):
                 with self.assertRaises(ExecutorError):
                     lock.check_parameters(dict(contract, **change))
+        # Nothing on the VM names the case (design principle 8): the run's stdin carries no case id.
+        with unittest.mock.patch.dict(lock.CONTRACTS, {"T4-CASE": contract}):
+            _, stdin = lock.build_invocation(vm_sandbox.plan("vmdb.lock", "T4-CASE", contract), "run")
+        self.assertNotIn(b"T4-CASE", stdin)
+        self.assertIn(b"xz -T1", stdin)
+
+    def test_export_pin_job_pins_the_open_rows_while_it_copies_and_is_taken_back(self) -> None:
+        """vmdb.lock mode export-pin (F86-R): preflight refuses while the portal is too busy (receipt lookups over the
+        contract's rate), while the row set holds too few rows, or when a table, the directory or the space is missing;
+        run arms the guard and starts the named job, whose psql reads one script (the open rows pinned with FOR SHARE
+        first, one COPY per table) and writes through xz; cleanup stops the job, ends its session and removes the file."""
+        lock = self.module("vmdb.lock")
+        params = json.loads(json.dumps(lock.CONTRACTS["F86-R"]))
+        out = self.tmp / "backup"
+        out.mkdir()
+        env = {**self.env, "PG_EXPORT_DIR": str(out), "PIN_PROBE_SECONDS": "1", "FAKE_EXPORT_SECONDS": "60",
+               "FAKE_IDX_STEP": "5"}
+        call = lambda action: vm_sandbox.runner_call(lock, "vmdb.lock", params, action, env)  # noqa: E731
+        # A busy hour: the receipt lookups run over the contract's rate, refused before anything changes.
+        env["FAKE_IDX_STEP"] = "200"
+        rc, _, err = call("preflight")
+        self.assertEqual(rc, 1)
+        self.assertIn("try at a quieter hour", err)
+        env["FAKE_IDX_STEP"] = "5"
+        # Too few open rows to pin: the staff actions would mostly miss them.
+        env["FAKE_PIN_ROWS"] = "50"
+        rc, _, err = call("preflight")
+        self.assertEqual(rc, 1)
+        self.assertIn("only 50 rows to pin (needs 1000)", err)
+        del env["FAKE_PIN_ROWS"]
+        env["FAKE_TABLE_COUNT"] = "0"
+        rc, _, err = call("preflight")
+        self.assertEqual(rc, 1)
+        self.assertIn("no table petition", err)
+        env["FAKE_TABLE_COUNT"] = "1"
+        # The lookup index is gone (F81-R drops it): the rate would read 0, so preflight refuses instead.
+        (self.tmp / "index-present").write_text("0\n")
+        rc, _, err = call("preflight")
+        self.assertEqual(rc, 1)
+        self.assertIn("no valid index petition_receipt_no_key to count the lookups by", err)
+        (self.tmp / "index-present").write_text("1\n")
+        rc, _, err = call("preflight")
+        self.assertEqual(rc, 0, err)
+        self.assertRegex(err, r"rows to pin 3000 \(needs 1000\), reads through petition_receipt_no_key \d+/min "
+                              r"\(at most 450/min\)")
+        self.assertFalse([l for l in vm_sandbox.logged(self.tmp, "unit-log") if l.startswith("start ")])
+        # Run needs the control connection.
+        self.assertEqual(call("run")[0], 1)
+        vm_sandbox.master(self.tmp, "192.168.127.41")
+        rc, _, err = call("run")
+        self.assertEqual(rc, 0, err)
+        start = [l for l in vm_sandbox.logged(self.tmp, "unit-log") if l.startswith("start ")][-1]
+        self.assertTrue(start.startswith("start records-audit-export|Petition records export for the audit office|"
+                                         "RuntimeMaxSec=1200|/usr/bin/env PGAPPNAME=records-export "), start)
+        script = ("records-export|BEGIN; COPY (SELECT petition_id, receipt_no, dept_id, status, created_at, updated_at "
+                  "FROM petition WHERE status IN ('RECEIVED', 'IN_PROGRESS') FOR SHARE) TO STDOUT; COPY petition TO STDOUT; "
+                  "COPY petition_history TO STDOUT; COPY petition_answer TO STDOUT; COPY petition_archive TO STDOUT; "
+                  "COPY petition_history_archive TO STDOUT; COMMIT;")
+        for _ in range(50):
+            if script in vm_sandbox.logged(self.tmp, "psql-log"):
+                break
+            time.sleep(0.1)
+        self.assertIn(script, vm_sandbox.logged(self.tmp, "psql-log"))
+        self.assertNotIn("LOCK TABLE", "\n".join(vm_sandbox.logged(self.tmp, "psql-log")))
+        self.assertTrue((out / "records-audit-export.tsv.xz").exists())
+        self.assertEqual(call("recovery")[0], 1)
+        self.assertEqual(call("run")[0], 1)  # idempotent: the job is there, a second run refuses
+        rc, _, err = call("cleanup")
+        self.assertEqual(rc, 0, err)
+        self.assertFalse((out / "records-audit-export.tsv.xz").exists())
+        self.assertTrue(any("pg_terminate_backend" in l and "application_name = 'records-export'" in l
+                            for l in vm_sandbox.logged(self.tmp, "psql-log")))
+        self.assertEqual(call("recovery")[0], 0)
+        self.assertEqual(call("cleanup")[0], 0)  # nothing left
+
+    def test_export_pin_is_taken_back_after_a_reboot_the_guard_and_leftovers(self) -> None:
+        """vmdb.lock mode export-pin (F86-R), the cases the plain run and cleanup do not show: (1) the job ends by itself
+        before cleanup and leaves its file: the change is still ours until cleanup removes it; (2) a reboot of db01 ends
+        the unit and its session and wipes the guard's files, yet the file is left: cleanup removes it and the run
+        recovers; (3) guard files left over from an earlier run with nothing changed do not stop preflight from
+        measuring, and the next run arms anew; (4) cleanup never comes: the guard stops the job, ends its session and
+        removes the file."""
+        lock = self.module("vmdb.lock")
+        params = json.loads(json.dumps(lock.CONTRACTS["F86-R"]))
+        out = self.tmp / "backup"
+        out.mkdir()
+        env = {**self.env, "PG_EXPORT_DIR": str(out), "PIN_PROBE_SECONDS": "1", "FAKE_EXPORT_SECONDS": "0",
+               "FAKE_IDX_STEP": "5"}
+        call = lambda action: vm_sandbox.runner_call(lock, "vmdb.lock", params, action, env)  # noqa: E731
+        state = Path(self.env["OPSJOB_STATE_ROOT"])
+        job = "records-audit-export"
+        vm_sandbox.master(self.tmp, "192.168.127.41")
+        # (1) The job ends by itself: its file is left, the change is still ours until cleanup removes it.
+        self.assertEqual(call("run")[0], 0)
+        pid = int((self.tmp / "units" / f"{job}.pid").read_text())
+        for _ in range(100):
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.1)
+        self.assertTrue((out / f"{job}.tsv.xz").exists())
+        self.assertEqual(call("recovery")[0], 1)
+        self.assertEqual(call("cleanup")[0], 0)
+        self.assertFalse((out / f"{job}.tsv.xz").exists())
+        self.assertEqual(call("recovery")[0], 0)
+        # (2) A reboot: the unit and its session end, the guard's files go, the export's file stays.
+        env["FAKE_EXPORT_SECONDS"] = "60"
+        self.assertEqual(call("run")[0], 0)
+        for pidfile in (self.tmp / "units").glob("*.pid"):
+            try:
+                os.killpg(int(pidfile.read_text()), signal.SIGKILL)
+            except (ProcessLookupError, ValueError):
+                pass
+            pidfile.unlink()
+        (self.tmp / "backends").write_text("0\n")
+        for name in (f"{job}.undo", f"{job}.unit"):
+            (state / name).unlink(missing_ok=True)
+        self.assertTrue((out / f"{job}.tsv.xz").exists())
+        self.assertEqual(call("recovery")[0], 1)
+        rc, _, err = call("cleanup")
+        self.assertEqual(rc, 0, err)
+        self.assertFalse((out / f"{job}.tsv.xz").exists())
+        self.assertEqual(call("recovery")[0], 0)
+        # (3) Guard files left over with nothing changed: preflight still measures and refuses a busy hour.
+        (state / f"{job}.undo").write_text("#!/bin/bash\nexit 0\n")
+        env["FAKE_IDX_STEP"] = "200"
+        rc, _, err = call("preflight")
+        self.assertEqual(rc, 1)
+        self.assertIn("try at a quieter hour", err)
+        env["FAKE_IDX_STEP"] = "5"
+        rc, _, err = call("preflight")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(call("run")[0], 0)
+        self.assertIn("pg_terminate_backend", (state / f"{job}.undo").read_text())
+        # (4) Self-recovery: cleanup never comes, the guard stops the job, ends its session, removes the file.
+        self.assertEqual(node_guard_fakes.fire(self.env, job, extra_env=env).returncode, 0)
+        self.assertFalse((out / f"{job}.tsv.xz").exists())
+        self.assertEqual(call("recovery")[0], 0)
+
+    def test_export_pin_parameters(self) -> None:
+        lock = self.module("vmdb.lock")
+        contract = lock.CONTRACTS["F86-R"]
+        args = lock.check_parameters(contract)
+        self.assertEqual(args[:3], ["records-audit-export", "Petition records export for the audit office", "records-export"])
+        self.assertEqual(args[3].splitlines(), [
+            "BEGIN;",
+            "COPY (SELECT petition_id, receipt_no, dept_id, status, created_at, updated_at FROM petition "
+            "WHERE status IN ('RECEIVED', 'IN_PROGRESS') FOR SHARE) TO STDOUT;",
+            "COPY petition TO STDOUT;", "COPY petition_history TO STDOUT;", "COPY petition_answer TO STDOUT;",
+            "COPY petition_archive TO STDOUT;", "COPY petition_history_archive TO STDOUT;", "COMMIT;"])
+        self.assertNotIn("LOCK", args[3])
+        self.assertEqual(args[4:], ["petition petition_history petition_answer petition_archive petition_history_archive",
+                                    "/pgdata/backup", "SELECT count(*) FROM petition WHERE status IN ('RECEIVED', 'IN_PROGRESS')",
+                                    "1000", "petition_receipt_no_key", "450", "30", "2048", "1200"])
+        # Mode export keeps its parameters and arguments (F86-R's first contract).
+        self.assertEqual(lock.check_parameters(dict(self.EXPORT_SHARE_CONTRACT))[4:],
+                         ["petition petition_history petition_answer petition_archive petition_history_archive",
+                          "/pgdata/backup", "petition_history", "300", "15", "2048", "1200"])
+        for change in ({"pin": "all-petitions"}, {"pin": "open-petitions; DROP"}, {"tables": "petition pg_class"},
+                       {"tables": "petition petition"}, {"tables": ""}, {"out_dir": "/var/tmp"},
+                       {"min_pinned_rows": 10}, {"max_reads_per_min": 10}, {"max_reads_per_min": 10000},
+                       {"runtime_seconds": 60}, {"unit": "tb-export"}, {"app_name": "tb-export"},
+                       {"host": "192.168.127.31", "node": "was01"}, {"lock_mode": "SHARE"}):
+            with self.subTest(change=change):
+                with self.assertRaises(ExecutorError):
+                    lock.check_parameters(dict(contract, **change))
         # Nothing on the VM names the scenario (design principle 8): the run's stdin carries no scenario id.
-        _, stdin = lock.build_invocation(vm_sandbox.plan("vmdb.lock", "F86-R", contract), "run")
+        argv, stdin = lock.build_invocation(vm_sandbox.plan("vmdb.lock", "F86-R", contract), "run")
         self.assertNotIn(b"F86", stdin)
+        self.assertFalse([a for a in argv if "F86" in a])
         self.assertIn(b"xz -T1", stdin)
 
     def test_login_disable_goes_the_operator_way_and_lets_the_role_in_again(self) -> None:
@@ -10389,7 +10566,8 @@ class SmsVmExecutorTests(unittest.TestCase):
         self.assertEqual(lock.check_parameters(lock.CONTRACTS["F81-R"]), ["petition", "petition_receipt_no_key", "120", "6", "560"])
         self.assertEqual(lock.check_parameters(lock.CONTRACTS["F86-R"])[4:],
                          ["petition petition_history petition_answer petition_archive petition_history_archive",
-                          "/pgdata/backup", "petition_history", "300", "15", "2048", "1200"])
+                          "/pgdata/backup", "SELECT count(*) FROM petition WHERE status IN ('RECEIVED', 'IN_PROGRESS')",
+                          "1000", "petition_receipt_no_key", "450", "30", "2048", "1200"])
         queue = lambda **c: {**contract, **c}  # noqa: E731
         self.refused_because("vmdb.lock", queue(mode="migration-wait"), "mode must be one of")
         self.refused_because("vmdb.lock", queue(table="petition_history"), "table must be one of")
