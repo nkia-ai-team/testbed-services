@@ -437,5 +437,117 @@ def build_invocation(plan: dict[str, Any], action: str) -> tuple[list[str], byte
     return vm.vm_invocation(plan, action, p, NODE_BODY, args, vm.operator_dispatch(landed))
 
 
+
+# ---------------------------------------------------------------- rollout-add (F55-P)
+#
+# rollout-add (added 2026-12-09 below everything else so the lines above, which other answer keys cite, stay where
+# they were): one block of configuration text put in front of a closing line of an allow-listed file on every VM of a
+# role, one VM after another, the same way as rollout (the contract names the first VM, the runner side is
+# ROLLOUT_DISPATCH, 120 seconds between two VMs, 45 seconds between two restores). On each VM the operator types
+# `sudo cp -p <file> <file>.bak`, `sudo sed -i -e 's|^<closing line>$|<block><closing line>|' <file>`,
+# `sudo systemctl restart <unit>` and reads `systemctl status <unit>`. The closing line (match) must be on exactly one
+# line of the file, as a whole line; the block (replace) must not be in the file yet. The backup stays next to the
+# file with its owner and mode; cleanup, the guard and root put it back and restart, as for rollout.
+# The block is plain configuration text (ADD_BLOCK): letters, digits, < > / . _ : = * - and space; no quote,
+# backslash, '&', '|' or ';', so it reads the same as text and as a sed replacement.
+#
+# F55-P (PostHog 2025-10-24 rebuilt on the portal's WAS): as a protection against automated clients the operator
+# turns on Tomcat's own request limit filter (org.apache.catalina.filters.RateLimitFilter, Tomcat 10.1, the one the
+# VMs' tomcat10 package ships) for every application of both WAS, in Tomcat's global /etc/tomcat10/web.xml: at most
+# 100 requests a minute per client address (the filter rounds the window to 65.536 seconds and the count to 109),
+# answered 503 beyond that. The filter counts by the request's remote address, and every request reaches the WAS
+# from the web VM's Apache balancer, one address, with nothing in front of the filter that puts the client's address
+# back (the filter's own documentation warns that behind a proxy this counts everyone as one client). So on each WAS
+# the first 109 requests of a window pass and the rest of the window gets 503 at once, before the application or
+# the database sees them. Cleanup puts both files back, server by server.
+ADD_BODY = br'''
+if [[ "$action" == rollout-add ]]; then
+  file="${VM_FILE_ROOT:-}$file"
+  anchor="$match"; block="$replace"
+  state() { if [[ -e "$file.bak" ]]; then echo ours; else echo default; fi; }
+  check() {
+    [[ -n "$op_home" && -d "$op_home" ]] || { echo "no home for $operator" >&2; exit 1; }
+    svc_active || { echo "$svc is not active" >&2; exit 1; }
+    [[ -f "$file" && ! -L "$file" ]] || { echo "no $file" >&2; exit 1; }
+    [[ "$(grep -cxF -- "$anchor" "$file")" == 1 && "$(grep -cF -- "$anchor" "$file")" == 1 ]] \
+      || { echo "the closing line is not on exactly one line of $file" >&2; exit 1; }
+    [[ "$(grep -cF -- "$block" "$file")" == 0 ]] || { echo "the block is already in $file" >&2; exit 1; }
+  }
+  prepare() { :; }
+  undo_body() { printf 'if [[ -e %q ]]; then cp %q %q && %q restart %q && rm -f %q; fi\n' "$file.bak" "$file.bak" "$file" "$ctl" "$svc" "$file.bak"; }
+  op_apply_script() {
+    op_line sudo cp -p "$file" "$file.bak"
+    op_line sudo sed -i -e "s|^${anchor}\$|${block}${anchor}|" "$file"
+    op_line sudo systemctl restart "$svc"
+    printf 'sudo systemctl status %q --no-pager | head -n 15 || true\n' "$svc"
+  }
+  op_remove_script() {
+    op_line sudo cp "$file.bak" "$file"
+    op_line sudo systemctl restart "$svc"
+    op_line sudo rm -f "$file.bak"
+  }
+  remove() { if [[ -e "$file.bak" ]]; then cp "$file.bak" "$file" && "$ctl" restart "$svc" && rm -f "$file.bak"; fi; }
+fi
+'''
+# A closing element line, as a whole line (the sed pattern's only special characters are its ^ and $).
+ADD_ANCHOR = re.compile(r"^</[A-Za-z][A-Za-z0-9-]{0,40}>$")
+ADD_BLOCK = re.compile(r"^[A-Za-z0-9<>/._:=* -]{20,600}$")
+
+CONTRACTS["F55-P"] = {
+    "host": "192.168.127.31", "node": "was01", "unit": "tomcat10", "action": "rollout-add",
+    "file": "/etc/tomcat10/web.xml",
+    "match": "</web-app>",
+    "replace": ("<filter><filter-name>RateLimit</filter-name>"
+                "<filter-class>org.apache.catalina.filters.RateLimitFilter</filter-class>"
+                "<init-param><param-name>bucketRequests</param-name><param-value>100</param-value></init-param>"
+                "<init-param><param-name>statusCode</param-name><param-value>503</param-value></init-param></filter>"
+                "<filter-mapping><filter-name>RateLimit</filter-name><url-pattern>/*</url-pattern></filter-mapping>"),
+    "release": "-", "release_sha256": "-",
+}
+
+_check_before_add = check_parameters
+
+
+def check_parameters(p: dict[str, Any]) -> list[str]:  # noqa: F811 - rollout-add first, the other actions as before
+    if not isinstance(p, dict) or p.get("action") != "rollout-add":
+        return _check_before_add(p)
+    vm.exact_keys(p, KEYS, PROFILE_ID)
+    node = vm.vm_named(p, ("web", "was", "db"))
+    tb = vm.testbed_of(p)
+    role = tb.vms[node]["role"]
+    unit = p["unit"]
+    if unit not in UNITS[role]:
+        raise ExecutorError(f"unit must be one of {sorted(UNITS[role])} on a {role} VM")
+    if len(rollout_targets(p)) < 2:
+        raise ExecutorError("rollout-add goes to two or more VMs of one role")
+    f = p["file"]
+    if not isinstance(f, str) or ".." in f or not any(f == pre or (pre.endswith("/") and f.startswith(pre)) for pre in UNITS[role][unit]):
+        raise ExecutorError("file is not an allow-listed configuration file of the unit")
+    if not isinstance(p["match"], str) or not ADD_ANCHOR.fullmatch(p["match"]):
+        raise ExecutorError("match must be one closing element line such as </web-app>")
+    if not isinstance(p["replace"], str) or not ADD_BLOCK.fullmatch(p["replace"]):
+        raise ExecutorError("replace must be one block of plain configuration text (letters, digits, < > / . _ : = * - "
+                            "and space)")
+    if any(word in p["replace"] for word in protected_text(tb)):
+        raise ExecutorError("replace names a monitoring or management address or port")
+    if p["match"] in p["replace"] or p["release"] != "-" or p["release_sha256"] != "-":
+        raise ExecutorError("rollout-add puts a new block before the closing line and names no release")
+    return [unit, "rollout-add", f, p["match"], p["replace"], "-", "-"]
+
+
+_build_before_add = build_invocation
+
+
+def build_invocation(plan: dict[str, Any], action: str) -> tuple[list[str], bytes]:  # noqa: F811
+    instance = profile_instance(plan, PROFILE_ID)
+    p = instance["parameters"]
+    if not isinstance(p, dict) or p.get("action") != "rollout-add":
+        return _build_before_add(plan, action)
+    validate(plan["scenario"]["id"], p, {})
+    args = check_parameters(p)
+    vm.check_vm_location(instance, p)
+    return vm.vm_invocation(plan, action, p, NODE_BODY + ADD_BODY, args, rollout_dispatch(p))
+
+
 if __name__ == "__main__":
     cli(PROFILE_ID, build_invocation, validate)

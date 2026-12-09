@@ -4538,6 +4538,8 @@ else:
             "F38-P",
             # 2026-12-09: SMS 전용 민원 포털(civil-petition-sms) DB 서버 dbsvr01 에서 통계 자료 내보내기 작업이 민원 표를 읽는(ACCESS SHARE) 사이 운영자가 같은 표에 열을 더하는 마이그레이션을 lock_timeout 없이 돌려 ALTER 가 내보내기 뒤에서 기다리고 민원 표의 모든 문장이 그 뒤에 줄을 서 두 풀이 차고 포털 5xx(Honeycomb 2024-08-06 재구성, F66-R 의 VM 판, vmdb.lock 새 모드 migration-queue 와 첫 계약). 새 후보, 설계 강도 1단 고정 evaluation.
             "F92-R",
+            # 2026-12-09: 민원 포털(civil-petition)에서 운영자가 두 WAS 의 Tomcat 전역 web.xml 에 클라이언트 주소 기준 요청 한도 필터(RateLimitFilter, 1분 100회, 503)를 차례로 켜 WAS 로 오는 요청이 모두 web01 주소 하나라 포털 요청 대부분이 503(PostHog 2025-10-24 재구성, F55-R 의 VM 설정 배포 판, vm.service 새 동작 rollout-add 와 첫 계약). 새 후보, 설계 강도 1단 고정 evaluation.
+            "F55-P",
         }
         catalog = json.loads((ROOT / "catalog.json").read_text())
         actual = {row["id"] for row in catalog["scenarios"] if compiler.compile_plan(row["slug"])["live_allowed"]}
@@ -7881,7 +7883,8 @@ kill $server
         # 2026-11-30: F84-R(vm.service 새 동작 rollout 의 첫 계약)이 허가 목록 끝에 붙었다.
         # 2026-12-08: F87-R(vm.service 기존 동작 config 의 첫 계약)이 허가 목록 끝에 붙었다.
         # 2026-12-08: F39-P(vm.service 기존 동작 config 의 web01 계약)가 허가 목록 끝에 붙었다.
-        self.assertEqual(registry["parameter_contract"]["allowed_scenarios"], ["F80-H", "F84-R", "F87-R", "F39-P"])
+        # 2026-12-09: F55-P(rollout-add) 를 덧붙였다.
+        self.assertEqual(registry["parameter_contract"]["allowed_scenarios"], ["F80-H", "F84-R", "F87-R", "F39-P", "F55-P"])
         self.assertEqual(svc.check_parameters(params), ["postgresql@16-main", "stop", "-", "-", "-", "-", "-"])
         units = self.tmp / "units"
         units.mkdir(exist_ok=True)
@@ -9290,6 +9293,190 @@ class SmsVmExecutorTests(unittest.TestCase):
         self.refused_because("vm.service", dict(params, host="192.168.133.11", node="websvr01", unit="apache2",
                                                  file="/etc/apache2/sites-available/petition.conf"), "two or more VMs")
         self.refused_because("vm.service", dict(params, release="/tmp/x.war"), "names no release")
+
+    def test_f55p_contract_adds_the_request_limit_filter_to_both_was_and_takes_it_back(self) -> None:
+        """F55-P (2026-12-09, PostHog 2025-10-24 rebuilt on the portal's WAS): the contract itself, unpatched. vm.service
+        action rollout-add goes to was01, then was02: on each the operator backs Tomcat's global web.xml up next to itself,
+        puts the request limit filter block in front of the closing </web-app> line with one sed, restarts tomcat10 and
+        reads its status. Cleanup puts both back in the same order. Then the four ways a held change can end: a reboot
+        that wiped the guard's files (the file and its backup stay, cleanup restores), the guard firing after the
+        operator already put it back (nothing to do), a backup left over from an earlier run (preflight refuses, cleanup
+        takes it back, the next preflight passes) and cleanup that never comes (the guard on each server restores)."""
+        svc = self.module("vm.service")
+        params = dict(svc.CONTRACTS["F55-P"])
+        registry = json.loads((ROOT / "registry" / "profiles.json").read_text())["profiles"]["vm.service"]
+        self.assertEqual(registry["scenario_parameters"]["F55-P"], params)
+        self.assertIn("F55-P", registry["parameter_contract"]["allowed_scenarios"])
+        conf_path = "/etc/tomcat10/web.xml"
+        block = params["replace"]
+        self.assertEqual(svc.check_parameters(params), ["tomcat10", "rollout-add", conf_path, "</web-app>", block, "-", "-"])
+        self.assertEqual(svc.rollout_targets(params), [("192.168.127.31", "was01"), ("192.168.127.32", "was02")])
+        self.assertIn("org.apache.catalina.filters.RateLimitFilter", block)
+        self.assertIn("<param-value>503</param-value>", block)
+        # The end of the file as the tomcat10 package ships it (one closing line, read on was01 2026-12-09).
+        original = ('<?xml version="1.0" encoding="UTF-8"?>\n<web-app xmlns="https://jakarta.ee/xml/ns/jakartaee"\n'
+                    '  version="6.0">\n    <welcome-file-list>\n        <welcome-file>index.jsp</welcome-file>\n'
+                    '    </welcome-file-list>\n\n</web-app>\n')
+        changed = original.replace("\n</web-app>\n", "\n" + block + "</web-app>\n")
+        hosts = {"192.168.127.31": "was01", "192.168.127.32": "was02"}
+        vms: dict[str, dict[str, str]] = {}
+        for host in hosts:
+            box = self.tmp / f"vm-{host}"
+            env = {"FAKE_UNITS_DIR": str(box / "units"), "VM_FILE_ROOT": str(box),
+                   "FAKE_SYSTEMD": str(box / "systemd"), "OPSJOB_STATE_ROOT": str(box / "state"),
+                   "OPSJOB_LOCK_DIR": str(box / "locks"), "OPSJOB_TMPFILES_DIR": str(box / "tmpfiles.d")}
+            (box / "units").mkdir(parents=True)
+            (box / "units" / "tomcat10.service-state").write_text("active\n")
+            (box / "systemd").mkdir()
+            (box / "systemd" / "log").touch()
+            conf = box / conf_path.lstrip("/")
+            conf.parent.mkdir(parents=True)
+            conf.write_text(original)
+            conf.chmod(0o640)
+            (self.tmp / f"env-{host}").write_text("".join(f"{k}={shlex.quote(v)}\n" for k, v in env.items()))
+            vm_sandbox.master(self.tmp, host)
+            vms[host] = {**env, "conf": str(conf)}
+        env = {**self.env, "VM_ROLLOUT_PAUSE": "0", "VM_RESTORE_PAUSE": "0"}
+        root = str(self.tmp)
+
+        def call(action: str) -> tuple[int, str]:
+            argv, stdin = svc.build_invocation(vm_sandbox.plan("vm.service", "F55-P", params), action)
+            done = subprocess.run(argv, input=stdin, env=env, capture_output=True, timeout=120)
+            return done.returncode, done.stderr.decode()
+
+        def text(host: str) -> str:
+            return Path(vms[host]["conf"]).read_text()
+
+        def backup(host: str) -> Path:
+            return Path(vms[host]["conf"] + ".bak")
+
+        def operator_lines(before: int) -> list[str]:
+            return [l.replace(root, "{root}").split(" ; COMMAND=")[1] for l in vm_sandbox.logged(self.tmp, "sudo-syslog")[before:]
+                    if l.startswith(f"sysop : TTY=pts/0 ; PWD={root}/home ")]
+
+        def count() -> int:
+            return len(vm_sandbox.logged(self.tmp, "sudo-syslog"))
+
+        def fire(host: str) -> subprocess.CompletedProcess:
+            box_env = {k: v for k, v in vms[host].items() if k != "conf"}
+            return node_guard_fakes.fire({**self.env, **box_env}, "svc-tomcat10", extra_env={**self.env, **box_env})
+
+        def all_back() -> None:
+            for host, name in hosts.items():
+                self.assertEqual(text(host), original, name)
+                self.assertFalse(backup(host).exists(), name)
+
+        self.assertEqual(call("preflight")[0], 0)
+        n = count()
+        rc, err = call("run")
+        self.assertEqual(rc, 0, err)
+        for host, name in hosts.items():
+            self.assertEqual(text(host), changed, name)
+            self.assertEqual(text(host).count("</web-app>"), 1, name)
+            self.assertEqual(backup(host).read_text(), original, name)
+            self.assertEqual(oct(backup(host).stat().st_mode & 0o777), "0o640", name)
+        expected = []
+        for host in hosts:
+            conf = "{root}/vm-" + host + conf_path
+            expected += [f"cp -p {conf} {conf}.bak", f"sed -i -e s|^</web-app>$|{block}</web-app>| {conf}",
+                         "systemctl restart tomcat10", "systemctl status tomcat10 --no-pager"]
+        self.assertEqual(operator_lines(n), expected)
+        logins = [l.split(" opts=")[0] for l in vm_sandbox.logged(self.tmp, "ssh-log") if l.startswith("login ")]
+        self.assertEqual(logins, [f"login sysop@{h} bind=192.168.122.21 tty=yes" for h in hosts])
+        self.assertEqual(sorted(p.name for p in (self.tmp / "home").iterdir()), [])
+        # A second run while the change is held is refused and leaves both servers changed.
+        self.assertNotEqual(call("run")[0], 0)
+        for host in hosts:
+            self.assertEqual(text(host), changed)
+        n = count()
+        rc, err = call("cleanup")
+        self.assertEqual(rc, 0, err)
+        expected = []
+        for host in hosts:
+            conf = "{root}/vm-" + host + conf_path
+            expected += [f"cp {conf}.bak {conf}", "systemctl restart tomcat10", f"rm -f {conf}.bak"]
+        self.assertEqual(operator_lines(n), expected)
+        self.assertEqual(count(), n + 6)  # nothing left for root
+        all_back()
+        self.assertEqual(call("recovery")[0], 0)
+        # The operator cannot log in to was02: the run stops there and root puts was01 back as well.
+        (self.tmp / "operator-down-192.168.127.32").touch()
+        self.assertNotEqual(call("run")[0], 0)
+        (self.tmp / "operator-down-192.168.127.32").unlink()
+        all_back()
+        self.assertEqual(call("recovery")[0], 0)
+        # (1) A reboot during the run wipes the guard's files on both servers; the file and its backup stay, so
+        # recovery waits and cleanup restores both.
+        self.assertEqual(call("run")[0], 0)
+        for host in hosts:
+            for state_file in Path(vms[host]["OPSJOB_STATE_ROOT"]).glob("svc-tomcat10.*"):
+                state_file.unlink()
+        self.assertEqual(call("recovery")[0], 1)
+        rc, err = call("cleanup")
+        self.assertEqual(rc, 0, err)
+        all_back()
+        self.assertEqual(call("recovery")[0], 0)
+        # (2) The operator already put it back by hand when the guard fires: the guard does nothing.
+        self.assertEqual(call("run")[0], 0)
+        for host in hosts:
+            backup(host).replace(vms[host]["conf"])
+        before = count()
+        for host in hosts:
+            self.assertEqual(fire(host).returncode, 0, host)
+        self.assertEqual(count(), before)
+        all_back()
+        self.assertEqual(call("recovery")[0], 0)
+        self.assertEqual(call("cleanup")[0], 0)
+        # (3) A backup left over from an earlier run with the file as installed: preflight and run refuse, cleanup takes
+        # it back, and the next preflight passes.
+        backup("192.168.127.32").write_text(original)
+        self.assertNotEqual(call("preflight")[0], 0)
+        self.assertNotEqual(call("run")[0], 0)
+        self.assertEqual(text("192.168.127.31"), original)
+        rc, err = call("cleanup")
+        self.assertEqual(rc, 0, err)
+        all_back()
+        self.assertEqual(call("preflight")[0], 0)
+        # (4) Cleanup never comes: the guard on each server puts that server back.
+        self.assertEqual(call("run")[0], 0)
+        for host in hosts:
+            self.assertEqual(fire(host).returncode, 0, host)
+        all_back()
+        self.assertEqual(call("recovery")[0], 0)
+        # The operator session cannot open at cleanup: root restores both servers.
+        self.assertEqual(call("run")[0], 0)
+        (self.tmp / "operator-down").touch()
+        rc, err = call("cleanup")
+        (self.tmp / "operator-down").unlink()
+        self.assertEqual(rc, 0, err)
+        all_back()
+        # On the server: the closing line twice, or the block already there, is refused before anything changes.
+        args = svc.check_parameters(params)
+        args[2] = vms["192.168.127.31"]["conf"]
+        program = vm_common.node_program(svc.NODE_BODY + svc.ADD_BODY)
+        box_env = {k: v for k, v in vms["192.168.127.31"].items() if k not in ("conf", "VM_FILE_ROOT")}
+        self.assertEqual(vm_sandbox.node_call(program, ["check", *args], {**self.env, **box_env}).returncode, 0)
+        Path(vms["192.168.127.31"]["conf"]).write_text(original + "</web-app>\n")
+        self.assertEqual(vm_sandbox.node_call(program, ["check", *args], {**self.env, **box_env}).returncode, 1)
+        Path(vms["192.168.127.31"]["conf"]).write_text(changed)
+        self.assertEqual(vm_sandbox.node_call(program, ["check", *args], {**self.env, **box_env}).returncode, 1)
+        Path(vms["192.168.127.31"]["conf"]).write_text(original)
+        # The contract is exact and the block is plain text: anything else is refused.
+        with self.assertRaises(ExecutorError):
+            svc.validate("F55-P", dict(params, replace=block.replace(">100<", ">10<")), registry)
+        self.refused_because("vm.service", dict(params, replace=block + "<x a='1'/>"), "plain configuration text")
+        self.refused_because("vm.service", dict(params, replace=block + "&amp;"), "plain configuration text")
+        self.refused_because("vm.service", dict(params, match="<web-app>"), "closing element line")
+        self.refused_because("vm.service", dict(params, match="</web-app>.*"), "closing element line")
+        self.refused_because("vm.service", dict(params, replace=block + "</web-app>"), "names no release")
+        self.refused_because("vm.service", dict(params, replace=block + "<x>192.168.127.1</x>"), "monitoring or management")
+        self.refused_because("vm.service", dict(params, file="/etc/rsyslog.d/00-opsjobs.conf"), "allow-listed")
+        self.refused_because("vm.service", dict(params, host="192.168.127.21", node="web01", unit="apache2",
+                                                 file="/etc/apache2/apache2.conf"), "two or more VMs")
+        self.refused_because("vm.service", dict(params, release="/tmp/x.war"), "names no release")
+        # The other actions keep their arguments.
+        self.assertEqual(svc.check_parameters(svc.CONTRACTS["F84-R"])[1], "rollout")
+        self.assertEqual(svc.check_parameters(svc.CONTRACTS["F39-P"])[1], "config")
 
     def test_f87r_contract_narrows_the_db_access_rule_through_the_operator_and_puts_it_back(self) -> None:
         """F87-R (2026-12-08, Harness 2024-09-01 rebuilt on the S portal's database VM): the contract itself, unpatched.

@@ -685,9 +685,10 @@ class AnswerKeyContractTests(unittest.TestCase):
             walk(level.get("parameters"), home)
             # vm.service action rollout (F84-R, 2026-11-30): the executor goes from the VM the parameters name to every VM
             # of its role, one after another (vm_service_executor.rollout_targets), so those VMs are places it acted on too.
+            # 2026-12-09 (F55-P): action rollout-add goes over the same VMs in the same way.
             params = level.get("parameters")
             if ((entry.get("injected_fault") or {}).get("profile") == "vm.service" and isinstance(params, dict)
-                    and params.get("action") == "rollout"):
+                    and params.get("action") in ("rollout", "rollout-add")):
                 for _, vm_name in _vm_service_executor().rollout_targets(params):
                     places.update(self._place_names(vm_name, {home}))
         return places

@@ -293,7 +293,8 @@ class StageTests(unittest.TestCase):
         # 2026-12-08: 15 → 16. F90-R(SMS 전용 민원 포털 DB 서버에서 운영자가 다음 릴리스의 열 이름 변경을 WAR 보다 먼저 적용해 접수번호 조회와 민원 신청이 없는 열로 503) 후보 추가.
         # 2026-12-08: 16 → 17. F38-P(민원 포털 DB 서버에서 운영자의 SQL 세션이 인스턴스 설정을 읽기 전용으로 바꿔 민원 신청과 담당자 처리만 503) 후보 추가.
         # 2026-12-09: 17 → 18. F92-R(SMS 전용 민원 포털 DB 서버에서 내보내기가 민원 표를 읽는 동안 운영자의 열 추가 마이그레이션이 그 뒤에서 기다려 민원 표 문장이 모두 줄을 서고 포털 5xx) 후보 추가.
-        self.assertEqual(stages.count("candidate"), 18)
+        # 2026-12-09: 18 → 19. F55-P(민원 포털에서 운영자가 두 WAS 에 클라이언트 주소 기준 요청 한도 필터를 켜 웹 서버 주소 하나로 세어진 포털 요청 대부분이 503) 후보 추가.
+        self.assertEqual(stages.count("candidate"), 19)
 
 
 class RecordingQueueTests(unittest.TestCase):

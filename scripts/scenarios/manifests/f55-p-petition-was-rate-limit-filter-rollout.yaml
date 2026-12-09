@@ -1,0 +1,255 @@
+{
+  "schema_version": "1.0",
+  "id": "F55-P",
+  "slug": "f55-p-petition-was-rate-limit-filter-rollout",
+  "readiness": "ready",
+  "stage": "candidate",
+  "authoritative_sources": {
+    "catalog": "scripts/scenarios/catalog.json",
+    "execution_matrix": "docs/spec-scenario-execution-matrix.md"
+  },
+  "injection": {
+    "location": "civil-petition was01",
+    "matrix_location_transport": "V/ssh vm.service(civil-petition was01 부터 was02, 새 동작 rollout-add, 실행기 opsjob 이 서버마다 상시 관리 연결로 가드를 건 뒤 운영자 sysop 이 ssh 로그인해 sudo cp -p, sudo sed -i, sudo systemctl restart tomcat10, systemctl status, 서버 사이 120초)",
+    "transport": "ssh",
+    "profile_refs": [
+      "injector-profiles/vm.service"
+    ]
+  },
+  "execution": {
+    "preflight_ids": [
+      "catalog-integrity",
+      "canonical-kubeconfig",
+      "global-dirty-lease",
+      "baseline-clean-window",
+      "target-health",
+      "profile-prerequisites",
+      "transport-ssh-access",
+      "host-placement-and-oob-recovery"
+    ],
+    "controller": {
+      "dispatcher_mode": "trusted",
+      "live_enabled": true,
+      "binding": {
+        "primary_ref": "vm.service",
+        "companion_refs": [],
+        "approved_profile_id": "vm.service"
+      },
+      "runtime": {
+        "mode": "evaluation",
+        "tick_interval": "15s",
+        "settle_after_change": "30s",
+        "max_injection_duration": "20m",
+        "preflight": [
+          "coordinator-clean",
+          "clean-window",
+          "baseline-traffic",
+          "target-health",
+          "vm-entry-health"
+        ],
+        "baseline": {
+          "clean_window": "30m",
+          "required": [
+            {
+              "check": "coordinator-clean"
+            },
+            {
+              "check": "clean-window"
+            },
+            {
+              "check": "baseline-traffic"
+            },
+            {
+              "check": "target-health"
+            },
+            {
+              "check": "vm-entry-health"
+            }
+          ]
+        },
+        "profile": {
+          "kind": "fixed",
+          "levels": [
+            {
+              "id": "approved-fixed-f55-p",
+              "parameters": {
+                "host": "192.168.127.31",
+                "node": "was01",
+                "unit": "tomcat10",
+                "action": "rollout-add",
+                "file": "/etc/tomcat10/web.xml",
+                "match": "</web-app>",
+                "replace": "<filter><filter-name>RateLimit</filter-name><filter-class>org.apache.catalina.filters.RateLimitFilter</filter-class><init-param><param-name>bucketRequests</param-name><param-value>100</param-value></init-param><init-param><param-name>statusCode</param-name><param-value>503</param-value></init-param></filter><filter-mapping><filter-name>RateLimit</filter-name><url-pattern>/*</url-pattern></filter-mapping>",
+                "release": "-",
+                "release_sha256": "-"
+              },
+              "min_hold": "10m",
+              "settle": "60s",
+              "timeout": "15m"
+            }
+          ]
+        },
+        "observations": [
+          {
+            "id": "entry_status",
+            "adapter": "http_probe",
+            "query_id": "http.entry_health",
+            "parameters": {
+              "domain": "civil-petition"
+            },
+            "_note": "민원 포털 상주 부하기(loadgen VM)의 마지막 민원 신청 상태. 필터가 켜진 WAS 는 창마다 앞 몫을 넘은 요청을 Tomcat 이 바로 503 으로 돌려주고(앱과 DB 까지 가지 않음), 로그인이 풀린 가상 사용자의 신청은 401, 이미 로그인한 가상 사용자의 신청은 통과하거나 503 이라 응답이 온다. 0(10초 안에 응답 없음)은 tomcat10 재시작 중 포트가 열리고 기동 전인 WAS 로 간 요청이 10초를 넘길 때뿐인데, 균형기가 재시작으로 연결을 거부당한 WAS 를 30초 빼고 기동은 몇 초라 거의 없다(F84-R 의 같은 재시작 꼴 모의에서 2틱 연속 0 은 0/100)",
+            "freshness": "15s"
+          },
+          {
+            "id": "target_health",
+            "adapter": "http_probe",
+            "query_id": "http.target_health",
+            "freshness": "15s",
+            "_note": "전역 회복 조건(다른 테스트베드 진입). 이 시나리오는 건드리지 않는다"
+          },
+          {
+            "id": "lookup_nonok_rate",
+            "adapter": "loadgen_summary",
+            "query_id": "loadgen.read_step_status_rate",
+            "parameters": {
+              "domain": "civil-petition"
+            },
+            "_note": "상주 부하의 접수번호 조회(단계 lookup: baseline 여정과 로그인 없는 browse 여정 둘 다, 웹 → WAS → DB 기본 키 조회) 비정상 비율. 쿠키 단지 없이 부르는 공개 경로라 장애 중 로그인 상태가 풀려도 사라지지 않는다. 평시 약 0.01(없는 번호 1% 가 404). 두 WAS 에 필터가 켜진 뒤에는 WAS 마다 약 65초 창의 앞 몫만 통과해 창 대부분이 503 이다(모의 f55p_sim.py: 30초 창 값 저점 15rps 에서 중앙 약 0.46, 바쁜 시간 0.7 이상, 설계 시트 §9)",
+            "freshness": "30s"
+          },
+          {
+            "id": "achieved_rps",
+            "adapter": "loadgen_summary",
+            "query_id": "loadgen.achieved_rps",
+            "parameters": {
+              "domain": "civil-petition"
+            },
+            "freshness": "30s"
+          }
+        ],
+        "success": {
+          "all": [
+            {
+              "id": "lookups-failing",
+              "observation": "lookup_nonok_rate",
+              "op": "gte",
+              "value": 0.5,
+              "_note": "접수번호 조회가 두 WAS 의 Tomcat 요청 한도 필터(주소 하나로 세는 1분 100회)에 걸려 503"
+            }
+          ],
+          "consecutive_ticks": 3,
+          "_note": "run 은 was01 에 필터를 넣고 재시작한 뒤 2분 쉬고 was02 에도 넣고 재시작한 다음 끝난다. 그 뒤 cleanup 까지 두 WAS 모두 창마다 앞 몫을 넘은 요청을 503 으로 돌려준다. 30초 창 값은 창 경계마다 오르내리지만(창 첫머리의 통과 몫), 성공은 3틱 연속이 한 번이면 되고 모의에서 모든 시각(저점 15 ~ 피크 90 rps) 갈래가 둘째 서버 뒤 몇십 초 안에 이뤘다. 신청 단계는 성공 조건에 쓰지 않는다(장애 중 로그인 상태가 바뀌면 신청 수가 흔들린다, F72-P 1회차 평가 차단 1). min_hold 10m 은 피해와 원인 흔적(두 WAS auth.log 와 syslog 의 운영자 cp, sed, restart 줄, java 새 pid, web01 과 두 WAS 접근 로그의 5xx 줄, 앱 로그에 DB 오류 ERROR 가 늘지 않음, WAS 8080 에 들어온 연결이 web01 주소 하나뿐인 연결 표본)이 쌓일 길이다. 원본(PostHog 2025-10-24)은 한도를 끄기까지 72분"
+        },
+        "must_rule_out": {
+          "any": [
+            {
+              "id": "load-not-delivered",
+              "observation": "achieved_rps",
+              "op": "lt",
+              "value": 2.0,
+              "_note": "상주 부하 저점(KST 4시) 합계 목표 15rps 의 일부. 부하가 실제로 끊겼을 때만 발화한다(빠른 503 은 도착률을 바꾸지 않는다)"
+            }
+          ],
+          "consecutive_ticks": 2
+        },
+        "abort": {
+          "any": [
+            {
+              "id": "entry-unreachable",
+              "observation": "entry_status",
+              "op": "eq",
+              "value": 0
+            }
+          ],
+          "consecutive_ticks": 2
+        },
+        "recovery": {
+          "all": [
+            {
+              "id": "target-recovered",
+              "observation": "target_health",
+              "op": "eq",
+              "value": 200
+            },
+            {
+              "id": "entry-recovered",
+              "observation": "entry_status",
+              "op": "eq",
+              "value": 200
+            },
+            {
+              "id": "lookups-recovered",
+              "observation": "lookup_nonok_rate",
+              "op": "lt",
+              "value": 0.1,
+              "_note": "평시 창별 비정상 비율은 없는 번호 1% 때문에 저점 30초 창에서 최대 약 0.05(모의)라 0.1 로 둔다. 장애 중 값은 대개 0.5 이상"
+            }
+          ],
+          "consecutive_ticks": 2,
+          "timeout": "10m",
+          "_note": "cleanup 은 was01 에서 운영자가 sudo cp 로 web.xml 백업을 되돌리고 tomcat10 을 재시작한 뒤 백업을 지우고, 45초 뒤 was02 에서 같은 일을 한다(운영자 세션이 실패하면 실행기가 root 로). 필터가 없는 Tomcat 이 뜨면 다음 요청부터 정상이다. 세션은 두 WAS 가 복제해 재시작으로 잃지 않는다. entry_status 200 은 로그인이 풀렸던 가상 사용자가 다시 로그인한 뒤의 첫 신청이다"
+        },
+        "cleanup": {
+          "required": true,
+          "order": "reverse",
+          "timeout": "15m"
+        },
+        "capture": {
+          "enabled": true,
+          "pre_window": "10m",
+          "post_window": "20m",
+          "model_snapshot": "/var/lib/lucida/ai-models/stream-anomaly/global/v1/model.json",
+          "create_golden_anomaly": false
+        }
+      }
+    }
+  },
+  "actions": {
+    "plan": {
+      "mode": "dry-run",
+      "mutation": false,
+      "adapter_refs": [
+        "vm.service"
+      ]
+    },
+    "run": {
+      "mode": "dry-run",
+      "mutation": false,
+      "requires_preflight": true,
+      "adapter_refs": [
+        "vm.service"
+      ]
+    },
+    "cleanup": {
+      "mode": "dry-run",
+      "mutation": false,
+      "required": true,
+      "order": "reverse",
+      "recovery_gate": true,
+      "adapter_refs": [
+        "vm.service"
+      ]
+    }
+  },
+  "prerequisite_gate": {
+    "state": "satisfied",
+    "required": false,
+    "description": "none",
+    "live_allowed": true
+  },
+  "capture_policy": {
+    "policy_ref": "focused-window-v1",
+    "time_basis": "UTC",
+    "t1": "earliest-actual-effect-start",
+    "t2": "latest-load-end-or-fault-release",
+    "query_window": "[t1-10m,t2+20m]",
+    "export_not_before": "t2+20m",
+    "model_snapshot": "/var/lib/lucida/ai-models/stream-anomaly/global/v1/model.json@t2+20m",
+    "create_golden_anomaly": false,
+    "allowed_case_labels": [
+      "calibration",
+      "evaluation",
+      "failed"
+    ]
+  }
+}
