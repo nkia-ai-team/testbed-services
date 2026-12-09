@@ -134,7 +134,7 @@ rejected 기록, 장부 §4-1, §5, 이번 실행에서 막힌 목록에 같은 
 
 ## 8. 감별
 
-- must_support: 1146 과 "Table 'fooddelivery.orders' doesn't exist" 오류 로그(평시 0), 실패 문장이 주문 INSERT 이고 'Created order' 가 멈추며 그 시도에 배차, 결제 로그가 없음, 6초마다 보존 정리 WARN, 같은 분 DPM 표 수 16→15, 인덱스 수 31→27, 행 수 약 170만 감소, 둘러보기와 배달 추적 200, 롤아웃과 재시작 없음, MySQL 과 order 풀 정상.
+- must_support: 1146 과 "Table 'fooddelivery.orders' doesn't exist" 오류 로그(평시 0), 실패 문장이 주문 INSERT 이고 'Created order' 가 멈추며 그 시도에 배차, 결제 로그가 없음, 6초마다 보존 정리 WARN, 같은 분 DPM 표 수 16→15, 인덱스 수 31→27, 행 수 약 170만 감소, 둘러보기와 용량 확인 200, 배달 조회 5xx 없음(404 가능), 롤아웃과 재시작 없음, MySQL 과 order 풀 정상.
 - must_rule_out(정답지에 문장으로): order 새 버전, 취소된 백필이 다른 표를 치움(F48-P), MySQL 인스턴스 읽기 전용(F38-R), MySQL 다운이나 재시작, 하류(가게, 배차, 결제) 고장, 부하 증가나 용량 부족.
 - contrast_with: F48-P, F38-R, F48-R, F36-R.
 - F48-P 와 가르는 관측 근거(같은 주문 500, 같은 1146):
@@ -185,7 +185,7 @@ rejected 기록, 장부 §4-1, §5, 이번 실행에서 막힌 목록에 같은 
 ## 11. 첫 실행(곧 녹화 실행)에서 확인할 것
 
 - order 로그에 'SQL Error: 1146, SQLState: 42S02' 와 "Table 'fooddelivery.orders' doesn't exist", 'Servlet.service() … [insert into orders …]' 가 주문마다, 'Order retention purge failed' 가 6초마다 남는지. POST /api/orders 스팬이 500 인지.
-- 'Created order id=' 가 멈추고 그 시도에 dispatch 'Dispatched courier', payment 'Processed payment' 가 나오지 않는지, 둘러보기와 배달 추적은 200 인지.
+- 'Created order id=' 가 멈추고 그 시도에 dispatch 'Dispatched courier', payment 'Processed payment' 가 나오지 않는지, 둘러보기와 용량 확인은 200 이고 배달 조회는 5xx 없이 답하는지(실패한 주문에는 배달이 없어 404 일 수 있다).
 - VM 의 `dpm.mysql.database.table_count{db_name="fooddelivery"}` 가 주입 분에 15, `index_count` 가 27 이 되고 `row_count` 가 약 170만 줄었다가 cleanup 뒤 16, 31 로 돌아오는지. `dpm.mysql.databases.count` 가 4 그대로인지(시스템 스키마가 보고되지 않는다는 가정 확인).
 - 인시던트: 묶음 멤버 템플릿과 판정 사유, promoted_at, 실행 시각대.
 - 주입이 메타데이터 잠금 대기로 실패(lock_wait_timeout 10초)하면 아무것도 바뀌지 않은 채 run 이 실패하고 MySQL 오류 첫 줄이 러너 로그에 남는다.
