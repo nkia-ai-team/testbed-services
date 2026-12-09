@@ -102,7 +102,8 @@
       "requested_by": "testbed-scenario-create",
       "requested_at": "2026-12-08",
       "attempts": 0,
-      "status": "waiting"
+      "status": "hold",
+      "hold_reason": "민원 평시 부하 상향(77bb1be) 뒤 새 평시 모의에서 필수 중단(entry_status 0 2틱) 확률이 바쁜 시간 약 0.5~0.75(옛 평시 2~5%), 풀 찬 뒤 웹 동시 요청 약 270 이 Apache 작업자 상한을 넘음. tb-create 가 기전 재설계 중, 재설계 배포 때 waiting 으로 되돌림(master 결정 2026-12-09)"
     },
     {
       "scenario_id": "F87-R",
