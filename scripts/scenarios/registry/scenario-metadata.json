@@ -20815,6 +20815,152 @@
      "대조: F84-R 은 같은 'WAS 두 대 설정 배포 뒤 5xx' 지만 앱이 DB 에 못 붙어 앱 로그 ERROR 가 쌓인다. F39-P 는 5xx 가 web01 에서만 난다. F55-R 은 같은 원본의 쿠버네티스 새 릴리스 재구성이다"
     ]
    }
+  },
+  "F94-R": {
+   "title": "An operator turns the web server's balancer of the SMS-only civil-petition portal into a circuit breaker whose trip condition is an ordinary answer: on websvr01 the parameters of the Apache /petition/ ProxyPass line to the balancer over both WAS become 'failonstatus=404 forcerecovery=Off' (in place of 'timeout=30') and apache2 restarts; the application answers 404 for a receipt number that does not exist, so each such answer takes the healthy WAS that gave it out of the balancer for 30 seconds, and whenever both WAS are out Apache answers portal requests with 503 itself until the operator puts the old line back",
+   "description": "The SMS-only civil-petition portal is a three-tier VM testbed watched only by SMS agents: Apache httpd 2.4 on websvr01 (192.168.131.11) balances /petition/ over Tomcat on wassvr01 and wassvr02 (192.168.131.21, .22) with mod_proxy_balancer (byrequests, JSESSIONID sticky sessions, members with connectiontimeout=3 retry=30), and both applications use PostgreSQL 16 on dbsvr01. In /etc/apache2/sites-available/petition.conf the line 'ProxyPass \"/petition/\" \"balancer://wascluster/petition/\" timeout=30' hands /petition/ to the balancer: a member is taken out only when a connection to it fails, if every member were out Apache would force them all back (forcerecovery, on by default), and the balancer parameter timeout=30 makes a request wait up to 30 seconds for a usable member instead of failing. The portal's public receipt lookup answers 404 'no such petition' for a number that does not exist; that is an ordinary result, about one lookup in a hundred on this portal (mistyped or old numbers). An operator (sysop) makes the balancer act as a fail-fast circuit breaker: on websvr01 the operator backs the site file up next to itself ('sudo cp -p'), writes an edited copy in which that ProxyPass line carries 'failonstatus=404 forcerecovery=Off' in place of 'timeout=30' ('sudo awk -v m=... -v r=...'), copies it over the file and restarts apache2. Why 404 was listed is not in the data. From then on, every time a WAS answers 404 Apache logs 'Forcing worker (http://<that WAS>:8080) into error state due to status code 404 matching 'failonstatus' balancer parameter' and keeps that WAS out for its retry of 30 seconds; the other WAS then takes all traffic, soon answers a 404 of its own and is taken out too. While both are out, forcerecovery=Off keeps them out and Apache answers every /petition/ request at once with 503 and 'balancer://wascluster: All workers are in error state', without asking either WAS. The busier the portal, the sooner the next 404 comes and the larger the share of time with both out (design simulation: about a fifth of the time at the night trough, most of the time in busy hours). The WAS keep running and answer every request they get, the database and the network are untouched. The change is held for 10 minutes; the operator then puts the backup back and restarts apache2.",
+   "cause": "An operator rewrites the parameters of the Apache /petition/ balancer line on websvr01 to 'failonstatus=404 forcerecovery=Off' (no more waiting for a member) and restarts apache2 → the balancer now takes a WAS out for 30 seconds whenever it answers 404, an ordinary answer of the portal's receipt lookup → healthy WAS are taken out one after another → while both are out, Apache does not force them back and answers portal requests with 503 itself → a large share of the portal's requests fail (more in busy hours) until the operator restores the line and restarts apache2.",
+   "injection_summary": "The vm.service executor runs in the runner with action config on websvr01 (unit apache2, file /etc/apache2/sites-available/petition.conf, the line '\\tProxyPass        \"/petition/\" \"balancer://wascluster/petition/\" timeout=30' becomes the same line with ' failonstatus=404 forcerecovery=Off' in place of ' timeout=30'). Preflight checks over the executor's always-open management connection (192.168.133.11) that the operator has a home, apache2 is active and the line is in the file exactly once. Run arms the server's self-undo guard (copy the backup back and restart when the backup is still there), then the runner opens an operator ssh session from the operator terminal address and types 'sudo cp -p <file> <file>.bak', 'sudo awk -v m=<old line> -v r=<new line> ... <file> > ~/petition.conf.new', 'sudo cp ~/petition.conf.new <file>' and 'sudo systemctl restart apache2'. The change is held for 10 minutes. Cleanup is the operator typing 'sudo cp <file>.bak <file>', 'sudo systemctl restart apache2', 'sudo rm -f <file>.bak' and removing the edited copy; root does the same when the operator session cannot, and the guard does it when cleanup never comes.",
+   "user_impact": "From the apache2 restart until the operator restores the line, portal requests fail in stretches: while both WAS are out of the balancer every citizen and staff request under /petition/ (login, submission, receipt lookup, own list, public search, inbox, processing, statistics) gets a 5xx from the web server at once, and between those stretches requests work. The failing share grows with traffic (most requests in busy hours, a smaller share at night). A session whose login is lost during a stretch has to log in again. The static front page still loads. A refused submission is not stored; nothing committed is lost.",
+   "distinguishing_evidence": "The change is typed on the web server and recorded there: websvr01's auth.log watch gets the operator's sudo lines 'COMMAND=/usr/bin/cp -p /etc/apache2/sites-available/petition.conf /etc/apache2/sites-available/petition.conf.bak', the awk line whose second value is the /petition/ ProxyPass line with 'failonstatus=404 forcerecovery=Off', 'COMMAND=/usr/bin/cp /home/sysop/petition.conf.new /etc/apache2/sites-available/petition.conf' and 'COMMAND=/usr/bin/systemctl restart apache2' (WARN; on ordinary days that watch has operator sudo lines that read the error log and the unit status, none that changes the site file or restarts apache2). The restart starts the apache2 main process (root) anew in the process sample. websvr01's Apache error log watch then gets, during the change, ERROR lines 'Forcing worker (http://<WAS business address>:8080) into error state due to status code 404 matching 'failonstatus' balancer parameter' naming one or more WAS address, and 'balancer://wascluster: All workers are in error state' lines; the window before has neither form. Its access log watch gets 5xx lines on many /petition/ paths. At busy hours both watches get more lines than one watch delivers a minute, so these lines can also arrive late or be partly skipped. The WAS are healthy and are not the source: the java processes of both WAS keep their pids, their auth.log watches have no line that changes a file or restarts tomcat10, wassvr02's application log watch gets no 'database access failed' ERROR, and Apache's error log names the balancer as having no member to send to, not a connection that failed. During the outage dbsvr01's CPU does not saturate and its 5432 connections do not pile up toward the pool limit, and the four servers' ICMP does not stay down (a single 0 sample can happen as on ordinary days).",
+   "domain": "civil-petition-sms",
+   "class": "B",
+   "observation_domains": [
+    "SMS"
+   ],
+   "root_cause": {
+    "target_kind": "config",
+    "target_id": "dc676773-1fe4-4aae-899f-966f6677d37a",
+    "trigger_target_id": null,
+    "mechanism": "결함 보유 대상은 웹 서버 websvr01 의 Apache 사이트 설정 /etc/apache2/sites-available/petition.conf 의 /petition/ 균형기 줄(ProxyPass ... balancer://wascluster)이다. 운영자 sysop 이 그 줄의 균형기 인자를 빨리 실패하는 차단기 꼴로 바꿔, 구성원을 기다리는 timeout=30 자리에 failonstatus=404 와 forcerecovery=Off 를 넣고 apache2 를 재시작했다(sudo cp -p 백업, sudo awk 로 고친 사본, sudo cp, sudo systemctl restart apache2). failonstatus 는 그 상태코드를 돌려준 구성원을 retry(30초) 동안 오류 상태로 빼고, forcerecovery=Off 는 모든 구성원이 빠졌을 때 억지로 되살리지 않게 하며, timeout 이 없으면 쓸 구성원이 없는 요청을 기다리지 않고 바로 거절한다(Apache 2.4 mod_proxy_balancer). 그런데 포털의 접수번호 조회는 없는 번호에 404 'no such petition' 을 정상 결과로 돌려준다. 그래서 멀쩡한 WAS 가 404 를 줄 때마다 빠지고, 남은 WAS 가 모든 요청을 받다 곧 404 를 주어 함께 빠지며, 둘 다 빠진 동안 Apache 가 /petition/ 요청에 WAS 에 묻지 않고 바로 503 을 준다. 의도한 문턱(WAS 가 정말 고장 났을 때)보다 훨씬 낮은 조건(정상 응답 하나)에서 차단기가 열리는 것이다. 관측 도달 경로: websvr01 auth.log 감시(WARN)의 운영자 sudo 줄에 그 인자를 넣은 awk 줄과 apache2 재시작이 보이고, websvr01 Apache 오류 로그 감시(ERROR)에 'Forcing worker ... into error state due to status code 404 matching 'failonstatus' balancer parameter' 꼴 줄이 하나 이상의 WAS 주소로 생기고 'All workers are in error state' 줄이 장애 동안 이어지며(바쁜 시간에는 늦게 들어오거나 일부 빠질 수 있다), 접근 로그 감시에 /petition/ 여러 경로의 5xx 줄이 이어진다(바쁜 시간에는 늦게 들어오거나 일부 빠질 수 있다). 두 WAS 의 java 프로세스, 앱, DB 서버, 망은 그대로다. 원칙 6: 404 를 돌려준 WAS 와 앱은 정상 결과를 냈을 뿐이고 Apache 는 받은 설정대로 구성원을 뺐다. 원본 사후 보고(Spreedly 2022-03-28: 하류 게이트웨이 앞의 서킷브레이커가 잘못된 설정으로 의도보다 낮은 문턱에서 작동해 멀쩡한 게이트웨이로 가는 요청 일부에 503)와 같은 층위, 곧 '잘못된 차단 조건을 넣은 균형기 설정' 을 정답으로 둔다.",
+    "code_anchor": [
+     "scripts/scenarios/profiles/vm_service_executor.py:565-571 (CONTRACTS, F94-R — 주입 계약: websvr01 apache2 사이트 설정의 /petition/ 균형기 ProxyPass 한 줄에서 timeout=30 자리에 failonstatus=404 forcerecovery=Off)",
+     "scripts/scenarios/profiles/vm_service_executor.py:158-166 (op_apply_script, config — 운영자 세션이 치는 줄: sudo cp -p 백업, sudo awk 고친 사본, sudo cp, sudo systemctl restart)",
+     "scripts/scenarios/profiles/vm_service_executor.py:174-183 (op_remove_script, config — cleanup 의 운영자 되돌리기: cp 백업, restart, rm 백업)",
+     "civil-petition/deploy/templates/web/petition-site.conf:11-16 (Proxy, balancer, ProxySet, ProxyPass — 바뀌는 줄은 16, 평시 인자는 구성원을 기다리는 균형기 timeout=30 뿐이고 실패 조건 인자 없음)",
+     "civil-petition/deploy/render.py:459-466 (balancer_members, BalancerMember, connectiontimeout, retry — 구성원은 wassvr01, wassvr02 업무 주소 8080, retry=30)",
+     "civil-petition/petition-web/src/main/java/com/civilpetition/web/PortalController.java:75-81 (lookup, NOT_FOUND — 없는 접수번호에 404 'no such petition' 은 정상 결과)",
+     "civil-petition/petition-web/src/main/java/com/civilpetition/web/ApiExceptionHandler.java:18-21 (business — 404 같은 업무 응답은 앱 로그에 남기지 않는다)",
+     "civil-petition/loadgen/script.js:74-79 (LOOKUP_NOT_FOUND_RATE — 상주 부하의 접수번호 조회 1% 는 없는 번호, 404 를 정상으로 센다)",
+     "civil-petition/deploy/monitoring/log-monitors.json:37-42 (apache-error, errorPattern — Apache 오류 로그의 :error] 줄이 ERROR 로 119 에 간다)",
+     "civil-petition/deploy/monitoring/log-monitors.json:32-35 (apache-access, errorPattern — 접근 로그의 5xx 줄)",
+     "civil-petition/deploy/monitoring/log-monitors.json:22-26 (auth-log, warnPattern — 운영자 sudo COMMAND 줄이 WARN 으로 119 에 간다)"
+    ],
+    "infra_anchor": "websvr01(SMS 대상 dc676773-1fe4-4aae-899f-966f6677d37a, 업무 192.168.131.11, 관리 192.168.133.11) Apache 2.4(Ubuntu 24.04 apache2 2.4.58) event MPM, 사이트 /etc/apache2/sites-available/petition.conf. 균형기 구성원 http://192.168.131.21:8080 route=wassvr01, http://192.168.131.22:8080 route=wassvr02, connectiontimeout=3 retry=30. 로그 감시: Apache 오류 로그 b5d1b809, 접근 로그 d4394f56, auth.log fe9ee207(셋 모두 11-30 뒤 전달 실측 있음, 2026-12-09 재조회)"
+   },
+   "must_support": [
+    "websvr01 auth.log 감시(WARN)에 운영자 sysop 의 sudo 줄 'COMMAND=/usr/bin/cp -p /etc/apache2/sites-available/petition.conf .../petition.conf.bak', 둘째 값이 'failonstatus=404 forcerecovery=Off' 를 단 /petition/ ProxyPass 줄인 awk 줄, 'COMMAND=/usr/bin/cp /home/sysop/petition.conf.new /etc/apache2/sites-available/petition.conf', 'COMMAND=/usr/bin/systemctl restart apache2' 가 장애 시작 무렵에 있다. 녹화 앞 구간(pre_window)의 websvr01 sudo 줄에는 failonstatus 를 넣는 줄이 없다(평시에도 운영자가 오류 로그와 유닛 상태를 읽는 sudo 줄은 있으므로 sudo 줄이 있다는 것이 아니라 그 내용이 근거다)",
+    "재시작으로 websvr01 의 apache2 주 프로세스(root, ppid 1)가 새 pid 와 시작 시각으로 바뀐다(프로세스 표본)",
+    "websvr01 Apache 오류 로그 감시(ERROR)에 장애 동안 'Forcing worker (http://<WAS 업무 주소>:8080) into error state due to status code 404 matching 'failonstatus' balancer parameter' 꼴 줄이 하나 이상의 WAS 주소로 생기고, 'balancer://wascluster: All workers are in error state' 줄이 이어진다. 녹화 앞 구간에는 두 꼴 모두 없다. 바쁜 시간에는 이 감시의 줄이 분당 전달 상한을 넘어 늦게 들어오거나 일부가 빠질 수 있다",
+    "websvr01 접근 로그 감시(ERROR)에 /petition/api 의 여러 경로(조회, 검색, 목록, 로그인, 신청, 함, 처리, 통계 가운데 여럿)의 5xx 줄이 장애 동안 이어진다(바쁜 시간에는 감시 한 대상의 분당 전달 상한을 넘어 늦게 들어오거나 일부가 빠질 수 있다)",
+    "두 WAS 는 멀쩡하다: 장애 동안 두 WAS 의 java 프로세스 pid 가 그대로이고 두 WAS auth.log 감시에 파일을 바꾸거나 tomcat10 을 재시작한 sudo 줄이 없으며, wassvr02 앱 로그 감시에 'database access failed' ERROR 가 생기지 않는다(wassvr01 앱 로그 감시는 11-30 뒤 전달 실측이 없어 근거로 쓰지 않는다)",
+    "장애 동안 dbsvr01 의 CPU 가 포화되지 않고 그 5432 연결이 풀 상한 쪽으로 쌓이지 않으며, 네 서버의 ICMP 가 내려간 채로 있지 않다(평시처럼 한 표본씩 0 이 날 수 있다)"
+   ],
+   "must_rule_out": [
+    "WAS 나 앱이 고장 난 장애가 아님: 5xx 와 함께 Apache 오류 로그에 남는 줄이 '균형기에 보낼 구성원이 없다'('All workers are in error state')와 구성원을 뺀 까닭 'status code 404 matching 'failonstatus'' 이고, 두 WAS 의 java pid 가 그대로이며 wassvr02 앱 로그에 DB 접근 실패 ERROR 가 없다(F55-P 는 WAS 의 Tomcat 필터가 503 을 내고 변경 줄이 WAS 에 있다, F84-R 은 두 WAS 앱이 DB 연결 실패 ERROR 를 낸다)",
+    "웹 서버의 프록시 대상 주소가 틀린 장애가 아님: Apache 오류 로그의 구성원 주소가 실제 WAS 두 대(192.168.131.21, .22)이고 구성원을 빼는 까닭이 연결 시도 실패('attempt to connect to ... failed')가 아니라 failonstatus 이며, 운영자 awk 줄이 바꾼 것은 ProxyPass 대상(균형기 그대로)이 아니라 균형기 인자다(F39-P 는 ProxyPass 를 서버 없는 주소로 바꿔 연결 실패 줄만 나고 WAS 가 요청을 받지 않는다)",
+    "WAS 가 멈추거나 재시작된 장애가 아님: 두 WAS 의 java pid 가 장애 동안 그대로이고 그 auth.log 감시에 tomcat10 을 멈추거나 재시작한 운영자 줄이 없다(WAS 가 멈추면 Apache 오류 로그에 연결 거부 줄이 이어진다)",
+    "DB 쪽 장애가 아님: dbsvr01 CPU 가 포화되지 않고 5432 연결이 풀 상한 쪽으로 쌓이지 않으며 postgres 주 프로세스(postmaster) pid 가 그대로이고, dbsvr01 auth.log 감시에 설정을 바꾸는 운영자 줄이 없으며, wassvr02 앱 로그에 'database access failed' ERROR 가 없다",
+    "망 장애가 아님: websvr01 과 두 WAS 의 ICMP 가 내려간 채로 있지 않고(평시처럼 한 표본씩 0 이 날 수 있다) SMS 보고가 이어지며, 503 은 WAS 로 연결을 시도해 실패한 결과가 아니라 Apache 가 보내지 않고 낸 것이다(오류 로그 꼴)",
+    "웹 서버 자원 고갈이 아님: websvr01 CPU 와 메모리가 포화되지 않고 Apache 오류 로그의 실패 까닭이 작업자 한도나 자원이 아니라 균형기 구성원 상태다"
+   ],
+   "beyond_data": {
+    "detail": "Why the operator listed 404 among the failure statuses (the rebuild assumes the operator wanted a WAS whose application is not deployed, which answers 404 for the whole context during a WAR redeploy, taken out of the balancer) and why forcerecovery was turned off and the balancer's timeout=30 was dropped (a fail-fast circuit breaker; Apache's documentation suggests turning forcerecovery off to spare overloaded backends)",
+    "missing_data": "the operator's intent and change ticket, the content of the site file itself (the awk line shows only the old and new line), the 404 answers themselves (the access log watch sends 5xx lines only and the application does not log a 404), the load generator's step results and request rates",
+    "confirmed_by": "the executor contract (vm_service_executor.py CONTRACTS F94-R), the operator session the runner opened, Apache 2.4 mod_proxy_balancer source (post_request 01174, force_recovery), and the runner's load summary"
+   },
+   "beyond_data_ko": {
+    "detail": "운영자가 왜 404 를 실패 상태코드에 넣었는지(재구성은 WAR 재배포 중 컨텍스트 전체에 404 를 주는 WAS 를 균형기에서 빼려 했다고 가정)와 왜 forcerecovery 를 끄고 균형기 timeout=30 을 뺐는지(빨리 실패하는 차단기 꼴. Apache 문서는 과부하 하류를 보호하려면 forcerecovery 를 끄라고 적는다)",
+    "missing_data": "운영자의 의도와 변경 기록, 사이트 설정 파일 내용 자체(awk 줄은 옛 줄과 새 줄만 보인다), 404 응답 자체(접근 로그 감시는 5xx 줄만 보내고 앱은 404 를 로그에 남기지 않는다), 부하 생성기의 단계별 결과와 요청률",
+    "confirmed_by": "실행기 계약(vm_service_executor.py CONTRACTS F94-R), 러너가 연 운영자 세션, Apache 2.4 mod_proxy_balancer 소스(post_request 01174, force_recovery), 러너 부하 요약"
+   },
+   "difficulty": "medium",
+   "related_scenarios": {
+    "contrast_with": [
+     "F64-R (같은 원본 Spreedly 2022-03-28, 같은 묶음 G, 같은 기전: 차단기가 정상 호출을 실패로 세게 한 설정 롤아웃. commerce api-gateway 의 resilience4j 느린 호출 임계가 정상 처리 시간보다 낮아 order 라우트 차단. F94-R 은 그 VM 웹 서버 판이다: 차단기가 Apache 균형기의 구성원 오류 상태이고 실패로 세는 조건이 느린 호출이 아니라 정상 응답 상태코드(404)이며, 관측은 SMS 데이터뿐이고 변경이 운영자 sudo 줄로 보인다. F64 의 R, P 칸이 차 있어 새 사례군 F94 로 두었다(F87-R 선례))",
+     "F64-P (같은 원본, banking api-service 거래 내역 차단기 느린 호출 임계. F94-R 은 하류 하나가 아니라 포털 전체 앞단의 균형기다)",
+     "F39-P (같은 정답 위치 민원 웹 서버, SMS + NMS 포털 web01: 운영자가 ProxyPass 를 서버 없는 주소로 바꿔 연결 실패로 거의 모든 요청이 503 이고 WAS 가 요청을 받지 않는다. F94-R 은 대상은 맞고 차단 조건이 정상 응답에 켜져 두 WAS 가 번갈아 빠지는 동안만 실패하며, 오류 로그 까닭이 failonstatus 다)",
+     "F55-P (SMS + NMS 포털: 운영자가 두 WAS 의 Tomcat 전역 web.xml 에 요청 한도 필터를 넣어 WAS 가 503 을 냄. F94-R 은 변경 줄이 웹 서버에 있고 503 을 Apache 가 직접 낸다)",
+     "F84-R (같은 SMS 전용 포털, 두 WAS 데이터소스 낡은 판 배포로 앱이 DB 연결 실패 ERROR 와 503. F94-R 은 앱과 DB 가 조용하다)",
+     "F87-R (같은 SMS 전용 포털, DB 서버 접속 허용 규칙이 wassvr02 를 빠뜨려 wassvr02 몫만 실패. F94-R 은 변경이 웹 서버에 있고 두 WAS 모두 번갈아 빠진다)"
+    ]
+   },
+   "scoring": {
+    "granularity": "node",
+    "accept": [
+     "websvr01",
+     "dc676773-1fe4-4aae-899f-966f6677d37a",
+     "b5d1b809-bd0d-4217-b463-8a79092a5ce6",
+     "d4394f56-01ae-48fe-a0e5-25d6c308db36",
+     "fe9ee207-aa64-439a-aa4c-4716fb45fd88"
+    ],
+    "partial": [
+     "wassvr01",
+     "ad2f807f-49ec-4527-bb88-9325bdeb4a9b",
+     "wassvr02",
+     "ae050ba5-a15b-45d9-a346-f947ffe1a764"
+    ]
+   },
+   "title_ko": "SMS 전용 민원 포털에서 운영자가 웹 서버 Apache 균형기를 빨리 실패하는 차단기로 쓰려고 /petition/ 균형기 줄의 인자를 'failonstatus=404 forcerecovery=Off' 로 바꾸고 apache2 를 재시작: 앱이 없는 접수번호 조회에 정상으로 주는 404 마다 그 WAS 가 30초씩 빠지고, 두 WAS 가 함께 빠진 동안 웹 서버가 포털 요청에 바로 503 을 주어, 운영자가 옛 줄을 되돌릴 때까지 바쁜 시간일수록 포털 요청 대부분이 실패한다",
+   "description_ko": "SMS 전용 민원 포털은 SMS 에이전트로만 관제되는 VM 3계층 테스트베드다. websvr01(192.168.131.11)의 Apache httpd 2.4 가 mod_proxy_balancer 로 /petition/ 을 wassvr01, wassvr02(192.168.131.21, .22)의 Tomcat 으로 나누고(byrequests, JSESSIONID 고정 세션, 구성원 connectiontimeout=3 retry=30), 두 앱은 dbsvr01 의 PostgreSQL 16 을 쓴다. /etc/apache2/sites-available/petition.conf 의 줄 'ProxyPass \"/petition/\" \"balancer://wascluster/petition/\" timeout=30' 이 /petition/ 을 균형기로 넘긴다. 연결이 실패한 구성원만 빠지고, 모든 구성원이 빠지면 Apache 가 억지로 되살리며(forcerecovery 기본 켜짐), 균형기 인자 timeout=30 은 쓸 구성원이 없을 때 요청을 30초까지 기다리게 한다. 포털의 공개 접수번호 조회는 없는 번호에 404 'no such petition' 을 돌려주는데 이것은 정상 결과다(잘못 친 번호, 오래된 번호. 이 포털에서는 조회 약 백 번에 한 번). 운영자(sysop)가 균형기를 빨리 실패하는 차단기처럼 쓰려고 websvr01 에서 사이트 파일을 옆에 백업하고('sudo cp -p'), 그 ProxyPass 줄의 timeout=30 자리에 'failonstatus=404 forcerecovery=Off' 를 넣은 사본을 만들어('sudo awk -v m=... -v r=...') 파일 위에 복사하고 apache2 를 재시작한다. 왜 404 를 넣었는지는 데이터에 없다. 그 뒤 WAS 가 404 를 줄 때마다 Apache 가 'Forcing worker (http://<그 WAS>:8080) into error state due to status code 404 matching 'failonstatus' balancer parameter' 를 남기고 그 WAS 를 retry 30초 동안 뺀다. 남은 WAS 가 모든 요청을 받다 곧 404 를 주어 함께 빠지고, 둘 다 빠진 동안 forcerecovery=Off 라 되살리지 않아 Apache 가 /petition/ 요청에 WAS 에 묻지 않고 바로 503 과 'balancer://wascluster: All workers are in error state' 를 남긴다. 포털이 바쁠수록 다음 404 가 빨리 와 둘 다 빠진 시간이 길다(설계 모의: 밤 저점에는 시간의 약 5분의 1, 바쁜 시간에는 대부분). WAS 는 계속 돌며 받은 요청에 모두 답하고 DB 와 망은 그대로다. 바꾼 채 10분 두고, 운영자가 백업을 되돌려 apache2 를 다시 재시작하면 돌아온다.",
+   "cause_ko": "운영자가 websvr01 의 Apache /petition/ 균형기 줄 인자를 'failonstatus=404 forcerecovery=Off' 로 바꾸고(구성원 기다림 timeout=30 은 뺌) apache2 재시작 → 균형기가 WAS 가 404(포털 접수번호 조회의 정상 결과)를 줄 때마다 그 WAS 를 30초 뺌 → 멀쩡한 WAS 가 번갈아 빠짐 → 둘 다 빠진 동안 Apache 가 되살리지 않고 포털 요청에 직접 503 → 운영자가 줄을 되돌려 재시작할 때까지 포털 요청의 큰 몫(바쁜 시간일수록 큼)이 실패.",
+   "injection_summary_ko": "vm.service 실행기가 websvr01 에서 action config(유닛 apache2, 파일 /etc/apache2/sites-available/petition.conf, 줄 '\\tProxyPass        \"/petition/\" \"balancer://wascluster/petition/\" timeout=30' 을 끝의 ' timeout=30' 자리에 ' failonstatus=404 forcerecovery=Off' 를 넣은 줄로)로 러너에서 돈다. preflight 는 실행기 상시 관리 연결(192.168.133.11)로 운영자 홈, apache2 활성, 그 줄이 파일에 꼭 하나인지 본다. run 은 서버 자기 되돌림 가드(백업이 남아 있으면 되돌리고 재시작)를 먼저 건 뒤, 러너가 운영자 단말 주소에서 운영자 ssh 세션을 열어 'sudo cp -p <파일> <파일>.bak', 'sudo awk -v m=<옛 줄> -v r=<새 줄> ... <파일> > ~/petition.conf.new', 'sudo cp ~/petition.conf.new <파일>', 'sudo systemctl restart apache2' 를 친다. 10분 둔다. cleanup 은 운영자가 'sudo cp <파일>.bak <파일>', 'sudo systemctl restart apache2', 'sudo rm -f <파일>.bak' 을 치고 고친 사본을 지우며, 운영자 세션이 못 하면 root 가, cleanup 이 오지 않으면 가드가 같은 일을 한다.",
+   "user_impact_ko": "apache2 재시작부터 운영자가 줄을 되돌릴 때까지 포털 요청이 토막토막 실패한다: 두 WAS 가 함께 빠진 동안 /petition/ 아래의 민원인과 담당자 요청(로그인, 신청, 접수번호 조회, 내 민원 목록, 공개 민원 검색, 함, 처리, 통계)이 모두 웹 서버에서 바로 5xx 를 받고, 그 사이 토막에는 된다. 실패 몫은 요청이 많을수록 커진다(바쁜 시간에는 대부분, 밤에는 더 작은 몫). 토막 동안 로그인이 풀린 세션은 다시 로그인해야 한다. 정적 첫 화면은 뜬다. 거절된 신청은 저장되지 않는다(커밋된 것은 잃지 않는다).",
+   "distinguishing_evidence_ko": "바꿈이 웹 서버에서 쳐지고 거기 남는다: websvr01 auth.log 감시에 운영자의 sudo 줄 'COMMAND=/usr/bin/cp -p /etc/apache2/sites-available/petition.conf .../petition.conf.bak', 둘째 값이 'failonstatus=404 forcerecovery=Off' 를 단 /petition/ ProxyPass 줄인 awk 줄, 'COMMAND=/usr/bin/cp /home/sysop/petition.conf.new /etc/apache2/sites-available/petition.conf', 'COMMAND=/usr/bin/systemctl restart apache2'(WARN)가 들어온다(평시 이 감시에도 오류 로그와 유닛 상태를 읽는 운영자 sudo 줄은 있지만 사이트 파일을 바꾸거나 apache2 를 재시작한 줄은 없다). 재시작으로 apache2 주 프로세스(root)가 새 pid 로 뜬다. 그 뒤 장애 동안 Apache 오류 로그 감시에 ERROR 'Forcing worker (http://<WAS 업무 주소>:8080) into error state due to status code 404 matching 'failonstatus' balancer parameter' 꼴 줄이 하나 이상의 WAS 주소로 생기고 'balancer://wascluster: All workers are in error state' 줄이 이어진다(녹화 앞 구간에는 두 꼴 모두 없다). 접근 로그 감시에는 /petition/ 여러 경로의 5xx 줄이 들어온다. 바쁜 시간에는 두 감시 모두 분당 전달 상한을 넘어 이 줄들이 늦게 들어오거나 일부 빠질 수 있다. WAS 는 멀쩡하고 원천이 아니다: 두 WAS java pid 가 그대로이고, 그 auth.log 감시에 파일을 바꾸거나 tomcat10 을 재시작한 줄이 없으며, wassvr02 앱 로그 감시에 'database access failed' ERROR 가 없고, Apache 오류 로그는 연결 실패가 아니라 보낼 구성원이 없다는 꼴이다. 장애 동안 dbsvr01 CPU 는 포화되지 않고 5432 연결이 풀 상한 쪽으로 쌓이지 않으며, 네 서버의 ICMP 가 내려간 채로 있지 않다(평시처럼 한 표본씩 0 이 날 수 있다).",
+   "injected_fault": {
+    "profile": "vm.service",
+    "companions": [],
+    "levels": [
+     {
+      "id": "approved-fixed-f94-r",
+      "parameters": {
+       "host": "192.168.133.11",
+       "node": "websvr01",
+       "unit": "apache2",
+       "action": "config",
+       "file": "/etc/apache2/sites-available/petition.conf",
+       "match": "\tProxyPass        \"/petition/\" \"balancer://wascluster/petition/\" timeout=30",
+       "replace": "\tProxyPass        \"/petition/\" \"balancer://wascluster/petition/\" failonstatus=404 forcerecovery=Off",
+       "release": "-",
+       "release_sha256": "-"
+      }
+     }
+    ]
+   },
+   "story_ko": {
+    "overview": "운영자가 웹 서버(Apache, websvr01, 192.168.131.11)의 균형기에 정상 응답 404 를 실패로 세는 차단 조건을 넣자, 멀쩡한 두 WAS(Tomcat, wassvr01, 192.168.131.21, wassvr02, 192.168.131.22)가 번갈아 균형기에서 빠지고 둘 다 빠진 동안 민원 포털 요청이 웹 서버에서 바로 5xx 로 실패한다.",
+    "injected_fault": "운영자가 websvr01 의 Apache 사이트 설정에서 /petition/ 균형기 줄의 인자를 timeout=30 에서 failonstatus=404 와 forcerecovery=Off 로 바꾸고 apache2 를 재시작하며, 약 10분 뒤 백업을 되돌린다.",
+    "propagation": [
+     {
+      "stage": "설정 변경",
+      "text": "websvr01 auth.log 에 운영자의 cp, awk, cp, restart 줄이 남고 apache2 주 프로세스가 새로 뜬다."
+     },
+     {
+      "stage": "차단기 열림",
+      "text": "없는 접수번호 조회에 WAS 가 404 를 줄 때마다 Apache 오류 로그에 그 WAS 를 오류 상태로 뺀다는 줄이 남고, 남은 WAS 도 곧 같은 까닭으로 빠진다."
+     },
+     {
+      "stage": "토막 장애",
+      "text": "두 WAS 가 함께 빠진 동안 Apache 가 보낼 곳이 없다는 줄과 함께 포털 요청에 바로 5xx 를 주고, 바쁜 시간일수록 그 토막이 길다. WAS 와 DB 서버(PostgreSQL, dbsvr01, 192.168.131.31)는 오류 없이 덜 바빠진다."
+     },
+     {
+      "stage": "회복",
+      "text": "운영자가 백업을 되돌려 apache2 를 재시작하면 균형기가 평시대로 두 WAS 에 나눠 다음 요청부터 정상이 된다."
+     }
+    ],
+    "root_cause": "근본 원인은 운영자가 websvr01 Apache 균형기에 정상 응답(404)에도 켜지는 차단 조건을 넣은 설정 변경이다. 404 를 준 WAS 와 앱은 정상 결과를 냈을 뿐이고, 5xx 는 모두 웹 서버가 직접 냈다.",
+    "design_notes": [
+     "주입: vm.service 의 기존 동작 config 에 websvr01 계약을 더함. 실행기 opsjob 이 가드를 먼저 건 뒤 러너가 운영자 단말 주소에서 운영자 sysop 세션을 열어 cp -p 백업, awk 로 고친 사본, cp, systemctl restart apache2 를 친다. cleanup 은 운영자의 백업 되돌리기와 재시작, 못 하면 root",
+     "실패 꼴: Apache 2.4 mod_proxy_balancer 는 응답 상태가 failonstatus 목록에 있으면 그 구성원을 오류 상태로 두고(post_request, AH01174), retry 30초가 지나야 다시 쓴다. forcerecovery=Off 면 모든 구성원이 오류일 때 되살리지 않고, 균형기 timeout 이 없으면 기다리지 않고 바로 AH01170 과 503 을 준다(force_recovery, find_best_worker). 평시 timeout=30 을 남기면 둘 다 빠진 토막마다 그 토막에 처음 온 요청 하나가 구성원이 돌아올 때까지 최대 약 30초 붙잡혀 부하기 10초 시간 초과로 끝날 수 있고 그동안 온 나머지 요청은 바로 503 이다(find_best_worker 가 기다리는 동안 균형기 timeout 을 0 으로 둠, docker 동시 요청 시험). 빨리 실패하는 차단기 꼴로 그 인자를 뺀 재구성이다. 404 를 준 요청 자체는 404 로 끝난다",
+     "피해 계산: 상태를 바꾸는 것은 공개 접수번호 조회의 없는 번호 404 뿐이다(부하기 고정 1%). 조회 흐름은 저점 초당 약 6, 피크 약 36 이라 404 가 저점 약 17초, 피크 약 3초마다 온다(retry 30초보다 짧다). 모의(f94r_breaker_sim.py, 각 300회, 15분): 두 WAS 가 함께 빠진 시간 비율 평균 저점 약 0.22 ~ 0.36, 상주 10 + 조회 20 rps 약 0.42 ~ 0.58, 피크 약 0.73 ~ 0.83(없는 번호 몫 0.6 ~ 1%)",
+     "판정: 상주 부하의 접수번호 조회(로그인 없는 공개 경로) 비정상 비율 0.3 이상 3틱. Apache 가 바로 503 을 주어 부하기 10초 시간 초과가 없고 신청 상태 0 이 나오지 않는다",
+     "녹화: 저점에는 성공 틱이 늦거나 띄엄띄엄이라 KST 09 ~ 23시(부하 시각 위상 포함)에 녹화한다",
+     "관측 근거: websvr01 auth.log 감시의 운영자 줄, apache2 주 pid 바뀜, Apache 오류 로그 감시의 failonstatus 와 All workers are in error state 줄, 접근 로그 5xx. 바쁜 시간에는 5xx 줄이 감시의 분당 전달 상한(약 1,450줄)을 넘어 늦게 온다. 녹화 전이라 모두 설계 예상이다",
+     "미끼: 이 도메인의 웹 서버 설정 재적용 미끼는 같은 ProxyPass 줄의 timeout 값만 바꾼다(실패 조건 인자 없음). 이 시나리오는 websvr01 이 정답이고 두 WAS 가 부분 점수 대상이라 러너가 세 서버를 장애 경로로 보아 이 도메인의 미끼(웹 설정 재적용, WAR 재배포)가 가지 않는다",
+     "원본 사례: Spreedly 2022-03-28(하류 게이트웨이 앞 서킷브레이커가 잘못된 설정으로 의도보다 낮은 문턱에서 작동해 일부 고객 요청이 503, 'We discovered an errant configuration in the Circuit Breaker and took steps to address it, returning systems to normal operation.')",
+     "대조: F64-R, F64-P 는 같은 원본의 쿠버네티스 resilience4j 느린 호출 임계 판이다. F39-P 는 같은 앞단에서 대상 주소가 틀린 장애, F55-P 는 WAS 의 요청 한도 필터, F84-R, F87-R 은 같은 SMS 포털의 WAS 와 DB 연결 장애다"
+    ]
+   }
   }
  }
 }

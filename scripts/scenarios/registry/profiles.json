@@ -6073,7 +6073,8 @@
           "F84-R",
           "F87-R",
           "F39-P",
-          "F55-P"
+          "F55-P",
+          "F94-R"
         ]
       },
       "scenario_parameters": {
@@ -6129,6 +6130,17 @@
           "file": "/etc/tomcat10/web.xml",
           "match": "</web-app>",
           "replace": "<filter><filter-name>RateLimit</filter-name><filter-class>org.apache.catalina.filters.RateLimitFilter</filter-class><init-param><param-name>bucketRequests</param-name><param-value>100</param-value></init-param><init-param><param-name>statusCode</param-name><param-value>503</param-value></init-param></filter><filter-mapping><filter-name>RateLimit</filter-name><url-pattern>/*</url-pattern></filter-mapping>",
+          "release": "-",
+          "release_sha256": "-"
+        },
+        "F94-R": {
+          "host": "192.168.133.11",
+          "node": "websvr01",
+          "unit": "apache2",
+          "action": "config",
+          "file": "/etc/apache2/sites-available/petition.conf",
+          "match": "\tProxyPass        \"/petition/\" \"balancer://wascluster/petition/\" timeout=30",
+          "replace": "\tProxyPass        \"/petition/\" \"balancer://wascluster/petition/\" failonstatus=404 forcerecovery=Off",
           "release": "-",
           "release_sha256": "-"
         }

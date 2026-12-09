@@ -171,7 +171,8 @@ class RegistryContractTests(unittest.TestCase):
         # 2026-12-08: 158 → 159. F38-P(후보) 추가. vmdb.lock 에 새 모드 read-only-default 와 계약(프로파일 수는 그대로).
         # 2026-12-09: 159 → 160. F92-R(후보) 추가. vmdb.lock 에 새 모드 migration-queue 와 계약(프로파일 수는 그대로).
         # 2026-12-09: 160 → 161. F55-P(후보) 추가. vm.service 에 새 동작 rollout-add 와 계약(프로파일 수는 그대로).
-        self.assertEqual(len(self.catalog["scenarios"]), 161)
+        # 2026-12-09: 161 → 162. F94-R(후보) 추가. vm.service 기존 동작 config 에 websvr01 계약(프로파일 수는 그대로).
+        self.assertEqual(len(self.catalog["scenarios"]), 162)
         # 2026-11-19: 시나리오 수는 그대로. 프로파일 36 → 48(civil-petition VM 실행기 12개 신설, v4 T4S. 계약 0개라 시나리오가 아직 쓰지 않는다).
         self.assertEqual(len(self.profiles["profiles"]), 48)
         known = set(self.profiles["profiles"])
@@ -417,6 +418,8 @@ class RegistryContractTests(unittest.TestCase):
             "F92-R",
             # 2026-12-09: 민원 포털(civil-petition)에서 운영자가 두 WAS 의 Tomcat 전역 web.xml 에 클라이언트 주소 기준 요청 한도 필터(RateLimitFilter, 1분 100회, 503)를 차례로 켜 WAS 로 오는 요청이 모두 web01 주소 하나라 포털 요청 대부분이 503(PostHog 2025-10-24 재구성, F55-R 의 VM 설정 배포 판, vm.service 새 동작 rollout-add 와 첫 계약). 새 후보, 설계 강도 1단 고정 evaluation.
             "F55-P",
+            # 2026-12-09: SMS 전용 민원 포털(civil-petition-sms) 웹 서버 websvr01 에서 운영자가 Apache 균형기 줄에 failonstatus=404 forcerecovery=Off 를 넣어 앱의 정상 404 마다 WAS 가 30초씩 빠지고 둘 다 빠진 동안 웹 서버가 포털 요청에 바로 503(Spreedly 2022-03-28 재구성, F64-R 의 VM 웹 서버 판, vm.service 기존 동작 config 에 websvr01 계약). 새 후보, 설계 강도 1단 고정 evaluation.
+            "F94-R",
         }
         for scenario in self.catalog["scenarios"]:
             plan = compile_plan_module.compile_plan(scenario["slug"])
@@ -1017,6 +1020,8 @@ class RegistryContractTests(unittest.TestCase):
             "F92-R",
             # 2026-12-09: 민원 포털(civil-petition)에서 운영자가 두 WAS 의 Tomcat 전역 web.xml 에 클라이언트 주소 기준 요청 한도 필터(RateLimitFilter, 1분 100회, 503)를 차례로 켜 WAS 로 오는 요청이 모두 web01 주소 하나라 포털 요청 대부분이 503(PostHog 2025-10-24 재구성, F55-R 의 VM 설정 배포 판, vm.service 새 동작 rollout-add 와 첫 계약). 새 후보, 설계 강도 1단 고정 evaluation.
             "F55-P",
+            # 2026-12-09: SMS 전용 민원 포털(civil-petition-sms) 웹 서버 websvr01 에서 운영자가 Apache 균형기 줄에 failonstatus=404 forcerecovery=Off 를 넣어 앱의 정상 404 마다 WAS 가 30초씩 빠지고 둘 다 빠진 동안 웹 서버가 포털 요청에 바로 503(Spreedly 2022-03-28 재구성, F64-R 의 VM 웹 서버 판, vm.service 기존 동작 config 에 websvr01 계약). 새 후보, 설계 강도 1단 고정 evaluation.
+            "F94-R",
             },
         )
         self.assertEqual(
@@ -1261,6 +1266,8 @@ class RegistryContractTests(unittest.TestCase):
             "F92-R",
             # 2026-12-09: 민원 포털(civil-petition)에서 운영자가 두 WAS 의 Tomcat 전역 web.xml 에 클라이언트 주소 기준 요청 한도 필터(RateLimitFilter, 1분 100회, 503)를 차례로 켜 WAS 로 오는 요청이 모두 web01 주소 하나라 포털 요청 대부분이 503(PostHog 2025-10-24 재구성, F55-R 의 VM 설정 배포 판, vm.service 새 동작 rollout-add 와 첫 계약). 새 후보, 설계 강도 1단 고정 evaluation.
             "F55-P",
+            # 2026-12-09: SMS 전용 민원 포털(civil-petition-sms) 웹 서버 websvr01 에서 운영자가 Apache 균형기 줄에 failonstatus=404 forcerecovery=Off 를 넣어 앱의 정상 404 마다 WAS 가 30초씩 빠지고 둘 다 빠진 동안 웹 서버가 포털 요청에 바로 503(Spreedly 2022-03-28 재구성, F64-R 의 VM 웹 서버 판, vm.service 기존 동작 config 에 websvr01 계약). 새 후보, 설계 강도 1단 고정 evaluation.
+            "F94-R",
             ],
         )
         for scenario in self.catalog["scenarios"]:
@@ -1496,8 +1503,9 @@ class RegistryContractTests(unittest.TestCase):
         # 2026-12-08: F38-P(후보, 고정 evaluation, 민원 포털 운영자 인스턴스 읽기 전용 설정)가 끝에 붙어 F87-R 이 끝 5개에서 빠졌다.
         # 2026-12-09: F92-R(후보, 고정 evaluation, SMS 전용 민원 포털 내보내기 뒤 운영자 마이그레이션 잠금 대기열)이 끝에 붙어 F39-P 가 끝 5개에서 빠졌다.
         # 2026-12-09: F55-P(후보, 고정 evaluation, 민원 포털 운영자 WAS 요청 한도 필터)가 끝에 붙어 F88-R 이 끝 5개에서 빠졌다.
+        # 2026-12-09: F94-R(후보, 고정 evaluation, SMS 전용 민원 포털 운영자 웹 서버 균형기 차단 조건)이 끝에 붙어 F89-R 이 끝 5개에서 빠졌다.
         self.assertEqual(self.controllers["live_scenario_ids"][-5:],
-                         ["F89-R", "F90-R", "F38-P", "F92-R", "F55-P"])
+                         ["F90-R", "F38-P", "F92-R", "F55-P", "F94-R"])
 
     def test_every_live_primary_plan_binds_controller_levels_for_runtime_apply(self) -> None:
         catalog_by_id = {item["id"]: item for item in self.catalog["scenarios"]}

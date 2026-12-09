@@ -549,5 +549,26 @@ def build_invocation(plan: dict[str, Any], action: str) -> tuple[list[str], byte
     return vm.vm_invocation(plan, action, p, NODE_BODY + ADD_BODY, args, rollout_dispatch(p))
 
 
+# ---------------------------------------------------------------- config on the S web VM (F94-R)
+#
+# F94-R (Spreedly 2022-03-28 rebuilt on the SMS-only portal's web VM): an operator turns the web server's balancer into a
+# fail-fast circuit breaker with an errant trip condition. The one ProxyPass line that hands /petition/ to the balancer
+# over both WAS ends in the balancer parameter timeout=30 (wait up to 30 seconds for a usable member when none is);
+# the operator writes two other balancer parameters in its place (action config: cp -p backup, the operator's edited
+# copy, cp over the file, systemctl restart apache2): failonstatus=404 forces the member that answered 404 into the
+# error state for its retry of 30 seconds, and forcerecovery=Off keeps both members out when both are in error (Apache
+# 2.4 mod_proxy_balancer post_request 01174, force_recovery); with no timeout a request that finds no usable member
+# fails at once (find_best_worker) instead of waiting. The application answers 404 as an ordinary result (a receipt
+# number that does not exist), so healthy WAS are taken out again and again, and while both are out Apache answers
+# /petition/ with 503 at once (01170 'All workers are in error state') without asking either WAS. The WAS, the database
+# and the network are untouched. Cleanup is the operator copying the backup back and restarting apache2 again.
+CONTRACTS["F94-R"] = {
+    "host": "192.168.133.11", "node": "websvr01", "unit": "apache2", "action": "config",
+    "file": "/etc/apache2/sites-available/petition.conf",
+    "match": '\tProxyPass        "/petition/" "balancer://wascluster/petition/" timeout=30',
+    "replace": '\tProxyPass        "/petition/" "balancer://wascluster/petition/" failonstatus=404 forcerecovery=Off',
+    "release": "-", "release_sha256": "-",
+}
+
 if __name__ == "__main__":
     cli(PROFILE_ID, build_invocation, validate)

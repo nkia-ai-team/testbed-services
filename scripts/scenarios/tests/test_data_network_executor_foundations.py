@@ -144,7 +144,8 @@ class DataNetworkExecutorFoundationTests(unittest.TestCase):
             # 2026-12-08: F38-P(후보, 고정 evaluation, 민원 포털 운영자 인스턴스 읽기 전용 설정)가 끝에 붙어 F86-R 이 끝 6개에서 빠졌다.
             # 2026-12-09: F92-R(후보, 고정 evaluation, SMS 전용 민원 포털 내보내기 뒤 운영자 마이그레이션 잠금 대기열)이 끝에 붙어 F87-R 이 끝 6개에서 빠졌다.
             # 2026-12-09: F55-P(후보, 고정 evaluation, 민원 포털 운영자 WAS 요청 한도 필터)가 끝에 붙어 F39-P 가 끝 6개에서 빠졌다.
-            ["F88-R", "F89-R", "F90-R", "F38-P", "F92-R", "F55-P"],
+            # 2026-12-09: F94-R(후보, 고정 evaluation, SMS 전용 민원 포털 운영자 웹 서버 균형기 차단 조건)이 끝에 붙어 F88-R 이 끝 6개에서 빠졌다.
+            ["F89-R", "F90-R", "F38-P", "F92-R", "F55-P", "F94-R"],
         )
 
         # F02-P was parked on 2026-07-27 (nothing in food queries

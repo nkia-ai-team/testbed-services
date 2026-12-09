@@ -185,6 +185,15 @@
       "requested_at": "2026-12-09",
       "attempts": 0,
       "status": "waiting"
+    },
+    {
+      "scenario_id": "F94-R",
+      "reason": "new",
+      "note": "새 시나리오 첫 검증. 녹화 시각: 장애 구간(주입 ~ cleanup, 약 14분)이 KST 09:00 ~ 23:00 안에 들게 한다(k6 부하 시각 위상 약 37분을 넣어도 상주 10 + 조회 20 rps 이상인 때). 피해가 요청량에 비례해 커지는 기전이라 저점(KST 4 ~ 7시)에는 성공 3틱 연속이 늦거나 못 이룰 수 있다(모의 f94r_breaker_sim.py: 저점 95% 분위 345 ~ 660초, 없는 번호 0.6% 면 300번 중 6번 못 이룸, 상주 10 + 조회 20 rps 이상은 255초 이내). 02 ~ 05시는 어차피 피한다(야간 배치, 백업). 설계 조사는 119 조회만 했고 VM 에 접속하지 않았다. 첫 실행 확인: (1) websvr01 auth.log 감시(fe9ee207)에 운영자 sudo 줄 cp -p, awk(둘째 값이 timeout=30 자리에 'failonstatus=404 forcerecovery=Off' 를 단 /petition/ ProxyPass 줄, 앞의 탭과 큰따옴표가 어떤 글자로 남는지), cp, systemctl restart apache2 와 cleanup 의 cp, restart, rm 줄이 오는지, (2) websvr01 Apache 오류 로그 감시(b5d1b809)에 'Forcing worker (http://192.168.131.2x:8080) into error state due to status code 404 matching 'failonstatus' balancer parameter'(AH01174) 줄이 두 WAS 주소로, 'balancer://wascluster: All workers are in error state'(AH01170) 줄이 오는지와 전달 지연(바쁜 시간에는 분당 수천 줄이라 감시 한 대상의 분당 전달 상한 약 1,450줄을 넘어 밀린다, capture post_window 20분 안에 다 오는지), (3) 접근 로그 감시(d4394f56)의 5xx 줄 수와 지연, (4) apache2 주 pid 바뀜(프로세스 표본), (5) 둘 다 빠진 동안의 요청이 바로 503 인지(오류 로그 AH01170 이 503 마다 남는지와 부하기 entry_status 0 틱이 없는지. 평시 줄의 균형기 timeout=30 이 남았다면 토막마다 처음 온 요청 하나가 최대 약 30초 붙잡힌다), 조회 비정상 비율의 오르내림(모의 창 중앙값과 견줌)과 성공 판정 시각, entry_status 0 틱(기대 0), (6) 두 WAS java pid 그대로, wassvr02 앱 로그(c97d51e4)에 'database access failed' ERROR 없음, dbsvr01 CPU 와 5432 연결, (7) cleanup 뒤 apache2 가 옛 줄로 다시 뜨고 다음 요청부터 조회 비정상 0.1 아래인지",
+      "requested_by": "testbed-scenario-create",
+      "requested_at": "2026-12-09",
+      "attempts": 0,
+      "status": "waiting"
     }
   ]
 }
