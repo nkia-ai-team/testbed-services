@@ -54,6 +54,8 @@ render = _load("render", DEPLOY / "render.py")
 plan = _load("civil_plan", DEPLOY / "provision" / "plan.py")
 ifdiscards = _load("ifdiscards", DEPLOY / "router" / "ifdiscards.py")
 design = _load("design_load", DEPLOY / "tools" / "design_load.py")
+# 읽기 부하 목표(설계 §5 읽기 부하, 2026-12-09). 유닛 틀(deploy/templates/loadgen/loadgen.service)과 같아야 한다.
+READ_PEAK_RPS, READ_TROUGH_RPS = 60, 10
 stability = _load("stability_check", DEPLOY / "tools" / "stability_check.py")
 scale = _load("scale_verdict", DEPLOY / "tools" / "scale_verdict.py")
 monitor = _load("loadgen_monitor_cp", REPO / "scripts" / "scenarios" / "profiles" / "loadgen_monitor.py")
@@ -950,9 +952,13 @@ kill "$hv" "$srv"
         self.assertIn("Environment=ENTRY_URL=http://192.168.124.11:80/petition", unit)
         self.assertIn("Environment=PEAK_RPS=30", unit)
         self.assertIn("Environment=TROUGH_RPS=5", unit)
+        self.assertIn(f"Environment=READ_PEAK_RPS={READ_PEAK_RPS}", unit)
+        self.assertIn(f"Environment=READ_TROUGH_RPS={READ_TROUGH_RPS}", unit)
         self.assertIn("--window-log /var/lib/k6/k6-civil-petition-windows.jsonl", unit)
         # 평시 24시간 판정의 대표 질의(search)와 참고 둘의 단계별 p95 를 창 기록에 싣는다.
         self.assertIn("--window-step search --window-step my-list --window-step inbox", unit)
+        # 옛 시나리오(쓰기, 로그인)와 읽기 부하의 p95 를 따로(설계 §5 읽기 부하).
+        self.assertIn("--window-scenario baseline --window-scenario browse", unit)
         dests = {entry["dest"] for entry in self.t["loadgen"]["files"]}
         self.assertNotIn("/etc/rsyslog.d/remote/10-forward.conf", dests)
 
@@ -2461,6 +2467,48 @@ class LoadgenMonitorExtensionTests(unittest.TestCase):
         self.assertEqual(step_line["step_count"], {"search": 10})
         self.assertEqual(step_line["step_p95_ms"], {"search": 19.0})
 
+    def test_scenario_p95_splits_the_resident_scenarios_only_when_named(self) -> None:
+        # 민원 읽기 부하(2026-12-09): 쓰기와 로그인을 하는 baseline 과 조회만 하는 browse 의 p95 를 따로 본다.
+        with tempfile.TemporaryDirectory() as raw:
+            plain_path = Path(raw) / "plain.jsonl"
+            split_path = Path(raw) / "split.jsonl"
+            plain = monitor.LiveDocumentBuilder({"domain": "d", "unit": "u"}, "submit", http_summary=True,
+                                                window_log=monitor.WindowLog(str(plain_path)))
+            split = monitor.LiveDocumentBuilder({"domain": "d", "unit": "u"}, "submit", http_summary=True,
+                                                window_log=monitor.WindowLog(str(split_path), scenarios=("baseline", "browse")),
+                                                scenarios=("baseline", "browse"))
+            docs = []
+            for builder in (plain, split):
+                for i in range(20):
+                    stamp = self.BASE + datetime.timedelta(seconds=i)
+                    scenario = "browse" if i % 2 else "baseline"
+                    value = 100.0 + i if scenario == "browse" else float(i)
+                    builder.consume(_point("iterations", stamp, scenario=scenario))
+                    builder.consume(_point("http_reqs", stamp, step="lookup", status="200", scenario=scenario))
+                    builder.consume(_point("http_req_duration", stamp, value=value, step="lookup", scenario=scenario))
+                docs.append(builder.build())
+                builder.consume(_point("iterations", self.BASE + datetime.timedelta(minutes=5, seconds=1)))
+            plain_line = json.loads(plain_path.read_text().splitlines()[0])
+            split_line = json.loads(split_path.read_text().splitlines()[0])
+        self.assertNotIn("scenario_p95_ms", docs[0])
+        self.assertNotIn("scenario_p95_ms", plain_line)
+        # baseline 은 짝수 i(0..18), 가까운 순위 p95 = 18. browse 는 101..119 의 홀수, p95 = 119. 전체 p95 는 그대로다.
+        self.assertEqual(docs[1]["scenario_p95_ms"], {"baseline": 18.0, "browse": 119.0})
+        self.assertEqual(docs[1]["http_p95_ms"], docs[0]["http_p95_ms"])
+        self.assertEqual(split_line["scenario_p95_ms"], {"baseline": 18.0, "browse": 119.0})
+        self.assertEqual(split_line["scenario_count"], {"baseline": 10, "browse": 10})
+        self.assertEqual({k: v for k, v in split_line.items() if not k.startswith("scenario_")}, plain_line)
+
+    def test_window_scenario_needs_the_window_log_and_the_http_summary(self) -> None:
+        base = ["--source", "/x", "--output", "/y", "--business-step", "submit", "--domain", "d", "--unit", "u"]
+        for extra in (["--window-scenario", "baseline"], ["--window-scenario", "baseline", "--http-summary"],
+                      ["--window-scenario", "baseline", "--window-log", "/w"]):
+            with self.subTest(extra=extra), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                monitor.parse(base + extra)
+        args, builder = monitor.parse(base + ["--window-scenario", "baseline", "--http-summary", "--window-log", "/w"])
+        self.assertEqual(builder.scenarios, ("baseline",))
+        self.assertEqual(builder.window_log.scenarios, ("baseline",))
+
     def test_window_step_needs_a_window_log(self) -> None:
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             monitor.parse(["--source", "/x", "--output", "/y", "--business-step", "submit",
@@ -2511,9 +2559,7 @@ class LoadgenScriptTests(unittest.TestCase):
             self.assertIn(f"'{step}'", script)
 
     def test_journey_weights_follow_the_design_table(self) -> None:
-        script = (DOMAIN / "loadgen" / "script.js").read_text()
-        bounds = [int(n) for n in re.findall(r"^\s*\[(\d+), \w+\],$", script, re.M)]
-        weights = [b - a for a, b in zip([0] + bounds, bounds)]
+        weights = list(design.journey_shares("JOURNEYS").values())
         # 담당자 처리 11 은 처리 수요(신청 8 x 1.25 = 10)의 약 110%(검토 세션 Q23 답 (가)), 1 은 통계 화면에서 옮김.
         self.assertEqual(weights, [8, 30, 25, 15, 11, 6, 5])
 
@@ -2527,6 +2573,98 @@ class LoadgenScriptTests(unittest.TestCase):
         mine = pattern.search((DOMAIN / "loadgen" / "entrypoint.sh").read_text()).group(0)
         theirs = pattern.search((REPO / "commerce" / "loadgen" / "entrypoint.sh").read_text()).group(0)
         self.assertEqual(mine, theirs)
+
+
+class ReadLoadTests(unittest.TestCase):
+    """읽기 부하(설계 §5 읽기 부하, 2026-12-09 사용자 결정): db01 이 평시에 눈에 보이게 일하도록 로그인 없는 조회만 같은
+    하루 모양으로 더한다. 쓰기와 로그인은 baseline 그대로라 시드의 정상 상태 꼴, 처리 능력 110%, 보관 배치 양이 그대로다."""
+
+    SCRIPT = DOMAIN / "loadgen" / "script.js"
+
+    def _body(self, name: str) -> str:
+        script = self.SCRIPT.read_text()
+        return re.search(r"function " + name + r"\([^)]*\) \{(.*?)\n\}", script, re.S).group(1)
+
+    def test_read_journeys_are_anonymous_reads_only(self) -> None:
+        shares = design.journey_shares("READ_JOURNEYS")
+        self.assertEqual(set(shares), {"lookup", "publicSearch", "phraseSearch", "stats"})
+        self.assertEqual(sum(shares.values()), 100)
+        for name in shares:
+            with self.subTest(journey=name):
+                body = self._body(name)
+                for word in ("http.post", "ensureCitizen", "ensureStaff", "login(", "jar"):
+                    self.assertNotIn(word, body)
+        # 구절 검색은 공개 민원 검색과 같은 앱 경로, 같은 단계 이름(평시 판정의 대표 질의 search 에 함께 든다)이다.
+        self.assertIn("/api/public/petitions?keyword=", self._body("phraseSearch"))
+        self.assertIn("tags: { step: 'search' }", self._body("phraseSearch"))
+
+    def test_writes_and_logins_stay_where_the_seed_was_shaped(self) -> None:
+        self.assertEqual(design.daily_submissions(), 121824)
+        self.assertEqual(design.journey_shares("JOURNEYS"),
+                         {"submit": 8, "lookup": 30, "myList": 25, "publicSearch": 15, "staffProcess": 11, "stats": 6,
+                          "relogin": 5})
+
+    def test_phrases_match_no_seed_or_load_generator_title(self) -> None:
+        # 구절이 어떤 제목에도 맞지 않아야 한 번에 읽는 행 수가 기간 안 공개 행 수로 같다(골든 복원 뒤 원표가 시드 행에서
+        # 부하기 행으로 바뀌는 16일 동안에도). 하나라도 맞으면 시드 비중에 따라 일찍 멈춰 비용이 날마다 바뀐다.
+        script = self.SCRIPT.read_text()
+        keywords = re.findall(r"'([^']+)'", re.search(r"const KEYWORDS = \[(.*?)\];", script, re.S).group(1))
+        suffixes = re.findall(r"'([^']+)'", re.search(r"const PHRASE_SUFFIXES = \[(.*?)\];", script, re.S).group(1))
+        self.assertIn("title: `${keyword} 관련 민원`", script)
+        seed = (DOMAIN / "db" / "seed.sql").read_text()
+        bases = re.findall(r"'([^']+)'", re.search(r"\(ARRAY\['보도블록 파손'(.*?)\]\)", seed, re.S).group(0))
+        towns = re.findall(r"'([^']+)'", re.search(r"\(ARRAY\['중앙동'(.*?)\]\)", seed, re.S).group(0))
+        self.assertEqual((len(bases), len(towns)), (30, 10))
+        titles = [f"{b} ({t})" for b in bases for t in towns] + [f"{k} 관련 민원" for k in keywords]
+        self.assertGreaterEqual(len(suffixes), 3)
+        for k in keywords:
+            for suffix in suffixes:
+                phrase = f"{k} {suffix}"
+                with self.subTest(phrase=phrase):
+                    self.assertFalse([t for t in titles if phrase in t])
+
+    def test_read_load_rides_the_same_daily_shape(self) -> None:
+        entry = (DOMAIN / "loadgen" / "entrypoint.sh").read_text()
+        self.assertIn("READ_TROUGH_RPS + ( (READ_PEAK_RPS - READ_TROUGH_RPS) * pct + 50 ) / 100", entry)
+        self.assertIn('READ_RPS=$(calc_read_rps "$HOUR")', entry)
+        self.assertIn('--env READ_TARGET_RPS="${READ_RPS}"', entry)
+        self.assertIn('READ_PEAK_RPS="${READ_PEAK_RPS:-0}"', entry)   # 값이 없으면 읽기 부하 없음(예전과 같음)
+        units = {}
+        for path in (T_INV, S_INV):
+            unit = file_of(bundles(path)["loadgen"], "/etc/systemd/system/loadgen.service")
+            units[path.name] = (int(re.search(r"^Environment=READ_PEAK_RPS=(\d+)$", unit, re.M).group(1)),
+                                int(re.search(r"^Environment=READ_TROUGH_RPS=(\d+)$", unit, re.M).group(1)))
+        # 쌍 조건 3(S 문서 §2-4): T 와 S 가 같은 부하 모양.
+        self.assertEqual(units["t.json"], units["s.json"])
+        peak, trough = units["t.json"]
+        self.assertEqual((peak, trough), (READ_PEAK_RPS, READ_TROUGH_RPS))
+        # 밤과 낮의 비는 baseline 과 같다(저점 5 / 피크 30). db01 CPU 의 밤낮 비가 이 비를 따른다.
+        self.assertEqual(trough * 30, peak * 5)
+
+    def test_phrase_searches_are_a_steady_tenth_of_all_requests(self) -> None:
+        # 구절 검색이 전체 요청의 5% 근처면 전체 p95 가 창마다 구절 검색과 나머지 사이를 오간다. 7~15% 로 두고,
+        # 읽기와 baseline 의 밤낮 비가 같아 시각마다 같은 비다(설계 §5 읽기 부하).
+        entry = (DOMAIN / "loadgen" / "entrypoint.sh").read_text()
+        pct = [int(v) for v in re.findall(r"\d+\) echo (\d+) ;;", entry)]
+        phrase = design.journey_shares("READ_JOURNEYS")["phraseSearch"]
+        for p in pct:
+            with self.subTest(pct=p):
+                base = 5 + ((30 - 5) * p + 50) // 100
+                read = READ_TROUGH_RPS + ((READ_PEAK_RPS - READ_TROUGH_RPS) * p + 50) // 100
+                self.assertTrue(0.07 <= read * phrase / 100 / (base + read) <= 0.15, (base, read))
+        script = self.SCRIPT.read_text()
+        self.assertIn("const PHRASE_SPAN_MIN_DAYS = 1;", script)
+        self.assertIn("const PHRASE_SPAN_MAX_DAYS = 4;", script)
+
+    def test_read_scenario_is_absent_unless_the_unit_asks_for_it(self) -> None:
+        script = self.SCRIPT.read_text()
+        self.assertIn("const READ_TARGET_RPS = Number(__ENV.READ_TARGET_RPS || 0);", script)
+        self.assertIn("if (READ_TARGET_RPS > 0) {", script)
+        self.assertIn("exec: 'browse',", script)
+        # 동반 부하 실행기(vmload.north_south)의 두 번째 k6 실행은 READ_TARGET_RPS 를 주지 않아 예전 여정 그대로다.
+        executor = (REPO / "scripts" / "scenarios" / "profiles" / "vmload_north_south_executor.py").read_text()
+        self.assertIn('TARGET_RPS="$rps"', executor)
+        self.assertNotIn("READ_TARGET_RPS", executor)
 
 
 class ArchiveBatchSettingsTests(unittest.TestCase):
@@ -2688,9 +2826,7 @@ class SeedSteadyStateTests(unittest.TestCase):
     def _loadgen_hourly_submits() -> list[int]:
         entry = (DOMAIN / "loadgen" / "entrypoint.sh").read_text()
         pct = [int(v) for v in re.findall(r"\d+\) echo (\d+) ;;", entry)]
-        script = (DOMAIN / "loadgen" / "script.js").read_text()
-        bounds = [int(n) for n in re.findall(r"^\s*\[(\d+), \w+\],$", script, re.M)]
-        submit_share = bounds[0]   # 첫 여정(신청)의 비중
+        submit_share = design.journey_shares("JOURNEYS")["submit"]   # baseline 의 신청 비중(읽기 부하에는 신청이 없다)
         return [(5 + ((30 - 5) * p + 50) // 100) * 3600 * submit_share // 100 for p in pct]
 
     def _seed_hourly(self) -> list[int]:
@@ -2764,10 +2900,7 @@ class SeedSteadyStateTests(unittest.TestCase):
 
     @staticmethod
     def _journey_shares() -> dict[str, int]:
-        script = (DOMAIN / "loadgen" / "script.js").read_text()
-        pairs = re.findall(r"^\s*\[(\d+), (\w+)\],$", script, re.M)
-        bounds = [int(n) for n, _ in pairs]
-        return {name: b - a for (_, name), a, b in zip(pairs, [0] + bounds, bounds)}
+        return design.journey_shares("JOURNEYS")
 
     def test_open_backlog_settles_near_a_fixed_level_in_every_department(self) -> None:
         # 검토 세션 Q23 답 (가): 처리 능력을 수요의 약 110% 로. 부하기 여정(신청, 담당자 처리, 부서의 가장 오래된 열린

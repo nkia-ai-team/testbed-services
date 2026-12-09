@@ -48,8 +48,13 @@ class LiveDocumentBuilder:
         read_step: str = "",
         http_summary: bool = False,
         window_log: "WindowLog | None" = None,
+        scenarios: tuple[str, ...] = (),
     ) -> None:
         self.identity = identity
+        # k6 시나리오별 p95(--window-scenario, 2026-12-09 민원 읽기 부하). 상주 부하가 둘 이상의 k6 시나리오(예: 쓰기와
+        # 로그인을 하는 baseline, 조회만 하는 browse)로 돌 때 옛 시나리오의 평시 p95 를 따로 본다. 비우면 문서는 그대로다.
+        self.scenarios = tuple(scenarios)
+        self.scenario_durations: collections.deque = collections.deque()
         self.business_step = business_step
         self.read_step = read_step
         # 전체 요청 요약(--http-summary, 2026-11-16 v4 T2). 켜야만 도는 선택 기능이라 끈 도메인의 문서와
@@ -91,10 +96,13 @@ class LiveDocumentBuilder:
             if self.http_summary or self.window_log is not None:
                 if metric == "http_req_duration":
                     value = float(data.get("value"))
+                    scenario = str(tags.get("scenario") or "")
                     if self.http_summary:
                         self.http_durations.append((stamp, value))
+                        if scenario and scenario in self.scenarios:
+                            self.scenario_durations.append((stamp, scenario, value))
                     if self.window_log is not None:
-                        self.window_log.add_duration(stamp, value, str(tags.get("step") or ""))
+                        self.window_log.add_duration(stamp, value, str(tags.get("step") or ""), scenario)
                     self.last_stamp = stamp
                     return True
                 if metric == "http_reqs":
@@ -145,6 +153,8 @@ class LiveDocumentBuilder:
             self.http_results.popleft()
         while self.http_durations and self.http_durations[0][0] < cutoff:
             self.http_durations.popleft()
+        while self.scenario_durations and self.scenario_durations[0][0] < cutoff:
+            self.scenario_durations.popleft()
         span = (
             max(1.0, min(WINDOW_SEC, (self.iterations[-1] - self.iterations[0]).total_seconds()))
             if len(self.iterations) > 1
@@ -265,6 +275,11 @@ class LiveDocumentBuilder:
                 document["http_abnormal_rate"] = (server_errors + no_response) / http_count
             if self.http_durations:
                 document["http_p95_ms"] = percentile([value for _, value in self.http_durations], 0.95)
+            if self.scenarios:
+                by_scenario: dict[str, list[float]] = {}
+                for _, scenario, value in self.scenario_durations:
+                    by_scenario.setdefault(scenario, []).append(value)
+                document["scenario_p95_ms"] = {name: percentile(values, 0.95) for name, values in sorted(by_scenario.items())}
         document.update(self.identity)
         return document
 
@@ -289,12 +304,15 @@ class WindowLog:
     빠진 창으로 센다. 지난 창에 속하는 늦은 점은 지금 창에 넣는다(k6 json 출력은 거의 시각순이다).
     """
 
-    def __init__(self, path: str, window_sec: int = WINDOW_LOG_SEC, steps: tuple[str, ...] = ()) -> None:
+    def __init__(self, path: str, window_sec: int = WINDOW_LOG_SEC, steps: tuple[str, ...] = (),
+                 scenarios: tuple[str, ...] = ()) -> None:
         self.path = path
         self.window_sec = window_sec
         # 단계별 p95 를 따로 싣는 단계(--window-step, 2026-11-17 v4 T2C). 비우면 줄 모양은 그대로다.
         # 평시 24시간 판정이 대표 질의 시간의 하루 변화를 보는 데 쓴다(SMS, NMS 전용 테스트베드 설계 §10 T2).
         self.steps = tuple(steps)
+        # k6 시나리오별 요청 수와 p95 를 따로 싣는 시나리오(--window-scenario). 비우면 줄 모양은 그대로다.
+        self.scenarios = tuple(scenarios)
         self.current: int | None = None
         self._reset()
 
@@ -306,6 +324,7 @@ class WindowLog:
         self.iterations = 0
         self.durations: list[float] = []
         self.step_durations: dict[str, list[float]] = {}
+        self.scenario_durations: dict[str, list[float]] = {}
 
     def _bucket(self, stamp: datetime.datetime) -> int:
         epoch = int(stamp.timestamp())
@@ -326,11 +345,13 @@ class WindowLog:
         self.no_response += status == 0
         self.timeouts += error_code == K6_REQUEST_TIMEOUT
 
-    def add_duration(self, stamp: datetime.datetime, value: float, step: str = "") -> None:
+    def add_duration(self, stamp: datetime.datetime, value: float, step: str = "", scenario: str = "") -> None:
         self._advance(stamp)
         self.durations.append(value)
         if step and step in self.steps:
             self.step_durations.setdefault(step, []).append(value)
+        if scenario and scenario in self.scenarios:
+            self.scenario_durations.setdefault(scenario, []).append(value)
 
     def add_iteration(self, stamp: datetime.datetime) -> None:
         self._advance(stamp)
@@ -356,6 +377,10 @@ class WindowLog:
         if self.step_durations:
             record["step_count"] = {step: len(values) for step, values in sorted(self.step_durations.items())}
             record["step_p95_ms"] = {step: percentile(values, 0.95) for step, values in sorted(self.step_durations.items())}
+        if self.scenario_durations:
+            record["scenario_count"] = {name: len(values) for name, values in sorted(self.scenario_durations.items())}
+            record["scenario_p95_ms"] = {name: percentile(values, 0.95)
+                                         for name, values in sorted(self.scenario_durations.items())}
         with open(self.path, "a", encoding="utf-8") as target:
             target.write(json.dumps(record, sort_keys=True) + "\n")
         self._reset()
@@ -450,17 +475,24 @@ def parse(argv: list[str] | None = None) -> tuple[argparse.Namespace, LiveDocume
     parser.add_argument("--window-log", default="", help="고정 5분 창 요약을 덧붙일 JSON 줄 파일")
     parser.add_argument("--window-step", action="append", default=[],
                         help="창 기록에 이 단계의 요청 수와 p95 를 따로 싣는다(여러 번 줄 수 있음, --window-log 와 함께)")
+    parser.add_argument("--window-scenario", action="append", default=[],
+                        help="이 k6 시나리오의 p95 를 창 기록과 라이브 문서(scenario_p95_ms)에 따로 싣는다(여러 번 줄 수 있음, "
+                             "--window-log, --http-summary 와 함께)")
     args = parser.parse_args(argv)
     if args.domain and not args.unit:
         parser.error("--domain requires --unit")
     if args.window_step and not args.window_log:
         parser.error("--window-step requires --window-log")
+    if args.window_scenario and not (args.window_log and args.http_summary):
+        parser.error("--window-scenario requires --window-log and --http-summary")
     builder = LiveDocumentBuilder(
         build_identity(args),
         args.business_step,
         args.read_step,
         http_summary=args.http_summary,
-        window_log=WindowLog(args.window_log, steps=tuple(args.window_step)) if args.window_log else None,
+        window_log=WindowLog(args.window_log, steps=tuple(args.window_step), scenarios=tuple(args.window_scenario))
+        if args.window_log else None,
+        scenarios=tuple(args.window_scenario),
     )
     return args, builder
 

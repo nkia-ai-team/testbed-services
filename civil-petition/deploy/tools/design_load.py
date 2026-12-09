@@ -31,6 +31,19 @@ def _read(relative: str) -> str:
     return (DOMAIN / relative).read_text(encoding="utf-8")
 
 
+def journey_shares(table: str) -> dict[str, int]:
+    """script.js 의 누적 비중표 하나(JOURNEYS 는 baseline, READ_JOURNEYS 는 읽기 부하)를 여정 이름별 비중으로."""
+    script = _read("loadgen/script.js")
+    block = re.search(r"^const " + table + r" = \[\n(.*?)^\];$", script, re.M | re.S)
+    if not block:
+        raise ValueError(f"script.js 에 {table} 표가 없음")
+    pairs = re.findall(r"^\s*\[(\d+), (\w+)\],$", block.group(1), re.M)
+    bounds = [int(n) for n, _ in pairs]
+    if not bounds or bounds[-1] != 100:
+        raise ValueError(f"{table} 누적 비중의 끝이 100 이 아님")
+    return {name: b - a for (_, name), a, b in zip(pairs, [0] + bounds, bounds)}
+
+
 def daily_submissions() -> int:
     entry = _read("loadgen/entrypoint.sh")
     pct = [int(v) for v in re.findall(r"\d+\) echo (\d+) ;;", entry)]
@@ -41,10 +54,7 @@ def daily_submissions() -> int:
     unit = _read("deploy/templates/loadgen/loadgen.service")
     peak = int(re.search(r"^Environment=PEAK_RPS=(\d+)$", unit, re.M).group(1))
     trough = int(re.search(r"^Environment=TROUGH_RPS=(\d+)$", unit, re.M).group(1))
-    script = _read("loadgen/script.js")
-    pairs = re.findall(r"^\s*\[(\d+), (\w+)\],$", script, re.M)
-    bounds = [int(n) for n, _ in pairs]
-    shares = {name: b - a for (_, name), a, b in zip(pairs, [0] + bounds, bounds)}
+    shares = journey_shares("JOURNEYS")
     iterations = sum(trough + ((peak - trough) * p + 50) // 100 for p in pct) * 3600
     return iterations * shares["submit"] // 100
 

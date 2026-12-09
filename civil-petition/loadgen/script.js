@@ -19,17 +19,37 @@ const PRE_ALLOCATED_VUS = Number(__ENV.PRE_ALLOCATED_VUS || 40);
 const MAX_VUS = Number(__ENV.MAX_VUS || 150);
 const BASE_SEED = Number(__ENV.LOADGEN_SEED || 42);
 
-export const options = {
-    scenarios: {
-        baseline: {
-            executor: 'constant-arrival-rate',
-            rate: TARGET_RPS,
-            timeUnit: '1s',
-            duration: DURATION,
-            preAllocatedVUs: PRE_ALLOCATED_VUS,
-            maxVUs: MAX_VUS,
-        },
+// 읽기 부하(설계 §5 읽기 부하, 2026-12-09 사용자 결정 "db01 CPU 가 눈에 보이게 일하는 수준"). 로그인 없는 바깥 방문자의
+// 조회만 더한다(접수번호 조회, 공개 민원 검색, 통계 화면). 쓰기(신청, 담당자 처리)와 로그인은 baseline 그대로라 하루 신청 수,
+// 처리 능력 110%, 시드의 정상 상태 꼴, 보관 배치 양이 바뀌지 않는다. READ_TARGET_RPS 가 0 이면(기본, 동반 부하 실행기의
+// 두 번째 k6 실행) 이 시나리오는 없고 예전과 같다.
+const READ_TARGET_RPS = Number(__ENV.READ_TARGET_RPS || 0);
+const READ_PRE_ALLOCATED_VUS = Number(__ENV.READ_PRE_ALLOCATED_VUS || 20);
+
+const scenarios = {
+    baseline: {
+        executor: 'constant-arrival-rate',
+        rate: TARGET_RPS,
+        timeUnit: '1s',
+        duration: DURATION,
+        preAllocatedVUs: PRE_ALLOCATED_VUS,
+        maxVUs: MAX_VUS,
     },
+};
+if (READ_TARGET_RPS > 0) {
+    scenarios.browse = {
+        executor: 'constant-arrival-rate',
+        exec: 'browse',
+        rate: READ_TARGET_RPS,
+        timeUnit: '1s',
+        duration: DURATION,
+        preAllocatedVUs: READ_PRE_ALLOCATED_VUS,
+        maxVUs: MAX_VUS,
+    };
+}
+
+export const options = {
+    scenarios,
     // 배경 부하라 개별 요청 실패로 실행을 실패시키지 않는다.
     thresholds: {},
     // 접근 로그에 부하 도구 이름(k6 기본 User-Agent)이 남지 않게 흔한 브라우저 값을 쓴다(리뷰 지적 8).
@@ -214,6 +234,25 @@ function staffProcess() {
     record(res, 'process', [200, 409]);
 }
 
+// 구절 검색(읽기 부하 전용): 낱말 하나가 아니라 몇 낱말을 붙인 구체적인 구절로 찾는다. 실제 포털에서 흔한 꼴이고, 이 앱은
+// 전문 색인 없이 제목 LIKE 와 기간 색인으로 찾으므로(§2-3) 맞는 행이 적은 구절은 기간 안의 공개 민원을 거의 다 읽는다.
+// 구절은 시드 제목("<낱말> <뜻> (<동네>)")에도 부하기 제목("<낱말> 관련 민원")에도 없는 꼴로 골라(시험이 묶는다), 골든 복원
+// 뒤 원표가 시드 행에서 부하기 행으로 바뀌는 16일 동안에도 한 번에 읽는 행 수가 기간 안 공개 행 수(하루 약 7만 3천)로
+// 같다. 기간은 최근 1~4일이다. 원표 크기가 보존 상한으로 묶여 있어(§2-3) 이 질의의 비용이 날마다 같다. 로컬 PostgreSQL 16
+// (200만 시드, 4 vCPU) 실측 실행 시간: 1일 45ms(색인 역순 훑기), 3일 68ms, 7일 157ms(병렬 작업자 2), 30일 381ms.
+const PHRASE_SUFFIXES = ['개선 요청', '재발 신고', '보수 일정', '처리 기한', '담당 부서 문의'];
+const PHRASE_SPAN_MIN_DAYS = 1;
+const PHRASE_SPAN_MAX_DAYS = 4;
+
+function phraseSearch() {
+    const span = randInt(PHRASE_SPAN_MIN_DAYS, PHRASE_SPAN_MAX_DAYS);
+    const phrase = `${pick(KEYWORDS)} ${pick(PHRASE_SUFFIXES)}`;
+    const res = http.get(
+        `${ENTRY_URL}/api/public/petitions?keyword=${encodeURIComponent(phrase)}&from=${day(span)}&to=${day(0)}&page=0`,
+        { tags: { step: 'search' }, timeout: TIMEOUT });
+    record(res, 'search', [200]);
+}
+
 function stats() {
     const month = day(randInt(0, 60)).slice(0, 7);
     const res = http.get(`${ENTRY_URL}/api/stats/departments?month=${month}`, { tags: { step: 'stats' }, timeout: TIMEOUT });
@@ -245,6 +284,27 @@ const JOURNEYS = [
 export default function (data) {
     const roll = rand() * 100;
     for (const [limit, journey] of JOURNEYS) {
+        if (roll < limit) {
+            journey(data);
+            return;
+        }
+    }
+}
+
+// 읽기 부하 여정의 누적 비중표(합 100). 로그인이 없는 조회만이다. 같은 꼴의 줄을 JOURNEYS 와 나눠 읽도록 표 이름으로
+// 구역을 가른다(design_load.py, 시험).
+// 구절 검색 15 는 baseline 과 합친 전체 요청의 약 10% 다(읽기 60 x 15% = 9, 전체 90 의 10%, 시각마다 같은 비). 5% 근처면
+// 전체 p95 가 구절 검색과 나머지 사이를 오가 창마다 흔들리므로 그 위로 둔다(설계 §5 읽기 부하).
+const READ_JOURNEYS = [
+    [45, lookup],
+    [80, publicSearch],
+    [95, phraseSearch],
+    [100, stats],
+];
+
+export function browse(data) {
+    const roll = rand() * 100;
+    for (const [limit, journey] of READ_JOURNEYS) {
         if (roll < limit) {
             journey(data);
             return;

@@ -10,6 +10,10 @@ set -eu
 
 PEAK_RPS="${PEAK_RPS:-30}"
 TROUGH_RPS="${TROUGH_RPS:-5}"
+# 읽기 부하(설계 §5 읽기 부하): 로그인 없는 조회만 같은 하루 모양으로 더한다. 0 이면 없다(예전과 같음).
+READ_PEAK_RPS="${READ_PEAK_RPS:-0}"
+READ_TROUGH_RPS="${READ_TROUGH_RPS:-0}"
+READ_PRE_ALLOCATED_VUS="${READ_PRE_ALLOCATED_VUS:-20}"
 LOADGEN_SEED="${LOADGEN_SEED:-42}"
 ENTRY_URL="${ENTRY_URL:?ENTRY_URL required}"
 DOMAIN="${DOMAIN:?DOMAIN required}"
@@ -34,7 +38,12 @@ calc_rps() {
     echo $(( TROUGH_RPS + ( (PEAK_RPS - TROUGH_RPS) * pct + 50 ) / 100 ))
 }
 
-echo "[loadgen] starting diurnal loop: PEAK_RPS=${PEAK_RPS} TROUGH_RPS=${TROUGH_RPS} LOADGEN_SEED=${LOADGEN_SEED} ENTRY_URL=${ENTRY_URL}"
+calc_read_rps() {
+    pct=$(diurnal_pct "$1")
+    echo $(( READ_TROUGH_RPS + ( (READ_PEAK_RPS - READ_TROUGH_RPS) * pct + 50 ) / 100 ))
+}
+
+echo "[loadgen] starting diurnal loop: PEAK_RPS=${PEAK_RPS} TROUGH_RPS=${TROUGH_RPS} READ_PEAK_RPS=${READ_PEAK_RPS} READ_TROUGH_RPS=${READ_TROUGH_RPS} LOADGEN_SEED=${LOADGEN_SEED} ENTRY_URL=${ENTRY_URL}"
 
 BASELINE_PUBLISH="${BASELINE_PUBLISH:-/opt/loadgen/baseline-publish.sh}"
 BASELINE_K6_OUT=""
@@ -48,17 +57,20 @@ while true; do
     HOUR=${HOUR#0}
     HOUR=${HOUR:-0}
     RPS=$(calc_rps "$HOUR")
+    READ_RPS=$(calc_read_rps "$HOUR")
     # 실행마다 시드를 바꾼다(기준 시드 + 지금의 epoch 시 번호). 같은 시드로 매시 k6 를 다시 띄우면 매시 같은 난수
     # 순서가 되풀이되어, 신청이 몰리는 부서와 담당자가 머무는 부서가 매시 똑같다. 그러면 무작위로 고르게 흩어져야
     # 할 부서별 신청 수의 흔들림이 날마다 굳어, 신청이 많은 부서는 처리 능력보다 계속 많이 받고(열린 건이 하루 약
     # 2만 3천씩 늘음) 적은 부서는 함이 비어 처리 여정을 헛쓴다(12-07 함 조회의 약 29%). v4 SESREP 2026-12-08 실측과
     # 모의. 재현성은 그대로다: 실행 시드는 시각에서 정해지고 아래 줄에 남는다.
     RUN_SEED=$(( LOADGEN_SEED + $(date +%s) / 3600 ))
-    echo "[loadgen] $(date -Iseconds 2>/dev/null || date) KST_hour=${HOUR} target_rps=${RPS} seed=${RUN_SEED} starting 1h k6 run"
+    echo "[loadgen] $(date -Iseconds 2>/dev/null || date) KST_hour=${HOUR} target_rps=${RPS} read_rps=${READ_RPS} seed=${RUN_SEED} starting 1h k6 run"
     # shellcheck disable=SC2086 # BASELINE_K6_OUT 은 비어 있으면 인자 자체가 사라져야 한다
     k6 run --quiet \
         ${BASELINE_K6_OUT:+--out "$BASELINE_K6_OUT"} \
         --env TARGET_RPS="${RPS}" \
+        --env READ_TARGET_RPS="${READ_RPS}" \
+        --env READ_PRE_ALLOCATED_VUS="${READ_PRE_ALLOCATED_VUS}" \
         --env DURATION=1h \
         --env LOADGEN_SEED="${RUN_SEED}" \
         --env ENTRY_URL="${ENTRY_URL}" \

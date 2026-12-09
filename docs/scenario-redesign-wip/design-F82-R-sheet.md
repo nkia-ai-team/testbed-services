@@ -71,7 +71,7 @@ summary: 민원 포털(SMS, NMS 전용 전통 3계층 테스트베드) 라우터
 3. 무엇이 ens20 을 지나나: 라우터가 WAS 망(192.168.125.0/24)으로 보내는 것 전부. 웹의 프록시 요청(web01 → was01, was02 :8080), DB 응답(db01:5432 → WAS), WAS 로 가는 ACK, 관제 쪽 응답과 핑(10.250.0.1 → WAS). 바쁜 시간 60초 평균 약 424 kbit/s, 밤 약 100 kbit/s(§7 단계 4).
 4. 앱 쪽: 풀 `civil-petition/deploy/templates/was/petition-context.xml:9-15`(minIdle 5, maxActive 40, maxWait 3초, connectTimeout, loginTimeout 3초, socketTimeout 없음). 요청 하나는 ens20 을 몇 번 지난다(요청 도착, 질의 응답마다). 늦게 닿는 만큼 요청이 풀 연결을 오래 쥐고, 두 풀이 차면 빌리기가 3초 뒤 실패한다: 읽기 경로는 `ApiExceptionHandler.java:23-26`(DataAccessException → ERROR 'database access failed: ... Unable to fetch a connection in 3 seconds ...' 와 503), 신청과 처리는 트랜잭션 시작 실패라 Spring Boot 오류 페이지로 500. 3초 넘은 요청마다 `SlowRequestFilter.java:17-30` 이 'slow request method= uri= status= took_ms=' WARN 을 남긴다(풀 3초 실패도 took_ms 3000 넘어 WARN).
 5. 웹: `civil-petition/deploy/templates/web/petition-site.conf:16`(ProxyPass timeout 30), 균형기 멤버 `civil-petition/deploy/render.py:463-464`(connectiontimeout 3, retry 30). 웹 → WAS 새 연결의 SYN 도 ens20 큐를 지나 버려질 수 있어, 드물게 연결 3초 실패(AH00957, AH01114)와 503 이 난다(모의 18만 요청 가운데 2번, §9-3).
-6. 부하기: `civil-petition/loadgen/script.js:52` TIMEOUT 10초, 가상 사용자 최대 150(constant-arrival-rate). 10초 넘은 요청은 응답 없음(0)으로 끝난다.
+6. 부하기: `civil-petition/loadgen/script.js:72` TIMEOUT 10초, 가상 사용자 최대 150(constant-arrival-rate). 10초 넘은 요청은 응답 없음(0)으로 끝난다.
 7. 영향받지 않는 것: db01, web01 으로 가는 길(ens21, ens19)과 그쪽 핑. 라우터 자기 CPU. 관리 NIC(ens22)라 운영자, 러너 ssh 와 cleanup 은 막히지 않는다.
 
 ## 5. 원인 규정 (원칙 5, 6)
