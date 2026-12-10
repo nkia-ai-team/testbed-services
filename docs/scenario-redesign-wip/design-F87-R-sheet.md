@@ -112,7 +112,7 @@ SMS 전용 민원 포털은 웹(websvr01), WAS 두 대(wassvr01, wassvr02), DB(d
 |---|---|---|
 | 감지 | wassvr02 앱 로그 ERROR 급증, websvr01 과 wassvr02 접근 로그 5xx, dbsvr01 PostgreSQL 로그 FATAL 급증(평시 0) | 이벤트, 군집, 인시던트는 기대로만 적는다(합격 조건 아님) |
 | 피해 판정 | 러너: 상주 부하 접수번호 조회 비정상 비율(설계 약 0.5, 문턱 0.3) | 평시 창 최대 약 0.09(모의) |
-| RCA | dbsvr01 auth.log 운영자 줄과 같은 초 postgres 새 pid, wassvr02 주소만 적힌 pg_hba 거부 FATAL, 연결 표본의 wassvr02 출발 5432 연결이 평시 5 에서 거의 0 으로 | §7 |
+| RCA | dbsvr01 auth.log 운영자 줄과 같은 초 postgres 새 pid, wassvr02 주소만 적힌 pg_hba 거부 FATAL, 연결 표본의 wassvr02 출발 5432 에 지속되는 연결이 없어짐(평시 5, 표본마다 짧은 거부 시도만 잡힐 수 있다) | §7 |
 
 ## 7. SRE 가 데이터로 원인을 찾는 길 (합격 기준)
 
@@ -126,7 +126,7 @@ SMS 전용 민원 포털은 웹(websvr01), WAS 두 대(wassvr01, wassvr02), DB(d
 | 4. DB 쪽에서 무엇이 바뀌었나 | dbsvr01 PostgreSQL 로그 감시 `0fb375aa-...`(FATAL) | 7일 0줄 | 재시작의 'terminating connection due to administrator command' FATAL, 그 뒤 wassvr02 주소만 적힌 pg_hba 거부 FATAL(시도마다 한두 줄) |
 | 5. 누가 무엇을 바꿨나 | dbsvr01 auth.log 감시 `fb2b26aa-...`(WARN, 'COMMAND=') | sudo COMMAND 줄 하루 8~18(운영자의 점검, 로그 읽기 줄. 설정 파일 변경과 restart 줄 없음) | 운영자 sysop 의 cp -p pg_hba.conf, 옛 줄(/24)과 새 줄(192.168.131.21/32)을 값으로 가진 awk, cp, systemctl restart postgresql@16-main |
 | 6. 재시작 확인 | `process_snapshot`, dbsvr01(`ef2e9ef9-...`), name postgres | 표본마다 16, 같은 pid | 운영자 restart 줄 시각에 새 pid 와 시작 시각 |
-| 7. 연결 확인 | `host_connections`, dbsvr01, local_port 5432, remote_addr | 192.168.131.21 에서 5, 192.168.131.22 에서 5(1시간 표본 120 모두). 새 평시(12-09 14:40 ~ 16:30 KST, 표본 213) .21 5 ~ 7, .22 5 ~ 8(중앙 5) | .21 출발은 다시 생기고 .22 출발은 평시 5 에서 거의 0 으로(초당 7~15번 거부되는 시도가 30초 표본에 잠깐 ESTABLISHED 로 잡힐 수 있음) |
+| 7. 연결 확인 | `host_connections`, dbsvr01, local_port 5432, remote_addr | 192.168.131.21 에서 5, 192.168.131.22 에서 5(1시간 표본 120 모두). 새 평시(12-09 14:40 ~ 16:30 KST, 표본 213) .21 5 ~ 7, .22 5 ~ 8(중앙 5) | .21 출발은 다시 생기고 .22 출발은 평시 5 에서 지속되는 연결이 없어진다(표본마다 짧은 거부 시도만 잡힐 수 있다: 거부되는 시도가 30초 표본에 ESTABLISHED 로 잡혀도 출발 포트가 표본마다 다르다. 2026-12-11 첫 녹화 보정 §9-4) |
 | 8. 다른 원인 배제 | VM `sms.cpu.utilization`, `sms.memory.*`, `/pgdata` 사용률, `sms.server.icmp_status`(dbsvr01, wassvr02), 두 WAS, websvr01 auth.log 감시 | 평시. 새 평시(12-09 14:40 ~ 16:15 KST, 5분 평균) dbsvr01 CPU 중앙 28.6%(28 ~ 32.7, 대부분 browse 의 구절 검색), 1분 부하 약 1.15 | 포화나 바닥 없음, ICMP 와 보고 이어짐(DB 자원 문제, 망 단절, WAS 설정 변경 아님). dbsvr01 CPU 는 wassvr02 몫의 질의가 끊겨 평시보다 내려갈 수 있다 |
 
 조회 예(평시 dbsvr01 쪽 5432 연결):
@@ -195,6 +195,7 @@ FROM lucida.host_connections WHERE timestamp > now() - INTERVAL 1 HOUR
 4. 연결 표본의 dbsvr01 쪽 192.168.131.22 출발 5432 연결이 0 으로 남는가.
 5. FATAL 줄 양(wassvr02 요청 초당 옛 평시 약 2.5~15, 새 평시 약 7.5~45 × 한두 줄): 로그 감시가 받아 내는가, 밀려 건너뛰는 일('bytes of this log were skipped')이 있는가. 장애 동안 dbsvr01 CPU 가 녹화 앞 구간보다 얼마나 내려가는가(wassvr02 몫의 질의가 끊김).
 6. 119 전달 확인: dbsvr01 PostgreSQL 로그 감시(`0fb375aa-e758-4101-a680-6cfb43b719a1`)와 wassvr02 Tomcat 접근 로그 감시(`0c4c7c2b-506a-4c1a-9368-23dc40e18120`)는 11-30 뒤 119 에 0줄이다(2026-12-09 재조회, `lucida_logs_local` 의 `event_source='log_monitor'` 를 서버 대상 번호와 파일 경로로 셈). 정답지 must_support 2, 3, 5번과 must_rule_out 4번이 이 둘이 줄을 '남긴다' 를 근거로 쓰므로 **첫 실행에서 전달을 확인한다**. 안 오면 그 근거를 사람이 다시 본다(원인 추적 길은 auth.log 감시의 운영자 줄, 프로세스 표본, 연결 표본, wassvr02 앱 로그 ERROR 로도 이어진다). wassvr01 앱 로그(`d2063720-6a36-4452-b3d5-64a2d2167207`)와 wassvr01 Tomcat 접근 로그(`86fc8dcd-5b23-4ece-8c0c-8bfcada414e0`) 감시도 0줄이라 '오류 없음' 근거에서 뺐다. 같은 감시의 '녹화 앞 구간에는 이 꼴이 없다' 는 '생긴다' 와 묶어 '전달이 확인되면' 조건으로만 정답지에 남겼다(2차 평가 반영).
+- **2026-12-11 첫 녹화 관측(정답지 문구 보정 근거)**: 녹화 case-f87-r-v4-6889b7af(실행 F87-R-run-6889b7af, 주입 01:16:45 KST, 검증 testbed-ops/verifications/2026-12-11-0209-F87-R-run-6889b7af.md). 1: pg_hba 거부 FATAL 은 시도마다 두 줄(SSL, no encryption). 2: wassvr01 은 재시작 뒤 약 1초 안에 다시 붙었다(장애 동안 연결 3). 3: evaluating 36틱 조회 비정상 비율 중앙 0.505(최소 0.472, 최대 0.545). 4: 연결 표본의 .22 출발 5432 는 주입 동안 19표본 중 18표본에 ESTABLISHED 1 이 잡혔지만 출발 포트가 표본마다 달라 지속 연결은 0 이었다(거부되는 시도가 30초 표본에 걸린 것). 그래서 must_support 4 와 story_ko '부분 장애' 단계의 '거의 0(짧게 잡힐 수 있음)' 을 '지속되는 연결은 없고 표본마다 짧은 거부 시도만 잡힐 수 있다' 꼴로 고쳤다. 5: dbsvr01 CPU 는 내려가지 않았다(평시 중앙 15.6% → 16.1%), wassvr02 앱 로그 감시는 약 71MB 를 건너뛰어 7분(01:18:26 ~ 01:25:25 KST) 비었고 접근 로그, PostgreSQL 로그 감시는 다 닿았다. 6: 두 감시(0fb375aa, 0c4c7c2b) 모두 이번에 처음 119 에 전달됐다.
 
 ### 9-5. 새 평시(2026-12-09, testbed-services 77bb1be) 다시 계산
 

@@ -3,7 +3,7 @@
   "id": "F87-R",
   "slug": "f87-r-petition-sms-db-access-rule-omits-second-was",
   "readiness": "ready",
-  "stage": "candidate",
+  "stage": "official",
   "authoritative_sources": {
     "catalog": "scripts/scenarios/catalog.json",
     "execution_matrix": "docs/spec-scenario-execution-matrix.md"
