@@ -21259,6 +21259,149 @@
      "근거 칸 쓰기(2026-12-09 사용자 결정): 근거 칸에는 숫자, 상태코드 글자, 순서, 시각을 방향과 조건으로만 적었다. 설계 수치(상태코드 503, 실패 응답 몇 ms, 운영자 명령부터 cleanup 까지 약 10분, 부서 300행, 외래 키 셋)는 이 칸과 설계 시트에 둔다"
     ]
    }
+  },
+  "F97-R": {
+   "title": "An operator on the civil-petition portal's database VM db01 starts an online backfill of a new index on the petition history table by hand and cancels it, and the cleanup step moves the live table instead of the shadow: with sudo -u postgres psql it builds a shadow table (CREATE TABLE _petition_history_new (LIKE petition_history INCLUDING ALL)), adds the index and copies a first batch of rows, then runs ALTER TABLE petition_history RENAME TO _petition_history_old. Every submission and staff action writes a history row, so both fail within milliseconds with 'relation \"petition_history\" does not exist' and a 5xx until the table is moved back, while lookups, lists, searches, the staff inbox, statistics and logins keep working and PostgreSQL, db01, the network and the WAS stay healthy",
+   "description": "The civil-petition portal is a three-tier VM testbed watched only by SMS and NMS: Apache httpd on web01 (192.168.124.11) proxies /petition/ to Tomcat on was01 and was02 (192.168.125.11, .12), whose Spring application reaches PostgreSQL 16 on db01 (192.168.126.11:5432) through the router rt-core01 with a Tomcat JDBC pool that keeps its connections open. A submission (PetitionRepository.create, one transaction) inserts the petition and then its first history row (INSERT INTO petition_history); a staff action (PetitionRepository.process, one transaction) locks the petition, updates its status and inserts a history row. No read path names petition_history. The operator account sysop logs in to db01 several times a day for read-only checks. This time it starts, by hand, the online backfill of an index for the staff's work history the way online schema tools do it, each step a 'sudo -u postgres psql -X -d petition -c' line: a shadow table built like the live one (CREATE TABLE _petition_history_new (LIKE petition_history INCLUDING ALL)), the new index on it (CREATE INDEX ON _petition_history_new (actor_id, created_at)) and a first batch of rows (INSERT INTO _petition_history_new SELECT * FROM petition_history ORDER BY 1 LIMIT 100000). Then it cancels, and the cleanup step moves the live table to the hold name instead of the shadow (ALTER TABLE petition_history RENAME TO _petition_history_old; reconstruction: why the step named the live table is stated neither by the source nor by the scenario). From the next statement on, every statement that names petition_history fails with 'ERROR: relation \"petition_history\" does not exist' (prepared statements are parsed again by name after the rename); the transaction is rolled back, ApiExceptionHandler logs 'database access failed' at ERROR and answers 503 within milliseconds. Every read and every login runs as before on the same connections, which stay open; no FATAL, no wait, no pool exhaustion. The rows stay under the hold name. The failing requests are the writes of the logged-in journeys (submission 8 % and staff process 11 % of those journeys); counted with the anonymous read-only load that runs alongside since 2026-12-09, that is about 5 to 6 % of the portal's HTTP requests. About ten minutes later the operator moves the table back (ALTER TABLE _petition_history_old RENAME TO petition_history), drops the shadow, and the next write succeeds.",
+   "cause": "A cancelled online backfill on db01 (operator session, sudo -u postgres psql): shadow table, index and first batch, then ALTER TABLE petition_history RENAME TO _petition_history_old → the live name is gone → the WAS pools' INSERT INTO petition_history fails with 'relation \"petition_history\" does not exist' (ERROR in the PostgreSQL log the log monitor tails) and the whole transaction rolls back → 'database access failed' ERROR on both WAS → POST /api/petitions and POST /api/staff/petitions/{id}/process answer 5xx → reads, logins and connections unaffected",
+   "injection_summary": "vmdb.lock mode backfill-cancel on db01 (operator path). The executor checks over its management connection that petition_history stands alone (no _petition_history_old, no _petition_history_new), that no transaction has been open for more than 30 s and that the portal inserts into petition_history at 60 rows a minute or more (n_tup_ins over 15 s); it arms the guard (move the table back from the hold name, drop the shadow). Then the runner opens a new ssh login as the operator sysop and types the four psql lines. Cleanup has the operator type ALTER TABLE _petition_history_old RENAME TO petition_history and DROP TABLE _petition_history_new; what is left is done by root, then the guard is disarmed. A rename still waiting for its lock counts as the change: root and the guard end it (pg_terminate_backend) before they repair the names, so it cannot land after the guard is gone. No row, account, setting, file of /etc, process or service is touched.",
+   "user_impact": "Citizens cannot submit petitions and staff cannot process them: every POST /petition/api/petitions and POST /petition/api/staff/petitions/{id}/process answers a 5xx at once until the table is moved back. Receipt lookups, my petitions, public search, the staff inbox, statistics and login keep working (no lasting 5xx). Open petitions accumulate because nothing can be processed; nothing is lost, the failed transactions are rolled back and the history rows stay under the hold name.",
+   "distinguishing_evidence": "While the live name is gone (moved by the operator's sudo psql line ALTER TABLE petition_history RENAME TO _petition_history_old, alongside the lines that built _petition_history_new; put back by the rename back), the PostgreSQL log monitor of db01 carries 'petition_app@petition ERROR:  relation \"petition_history\" does not exist'. Only write paths fail and they fail at once; reads on the same connections keep succeeding, the WAS-to-5432 connections stay in the connection sample, the postgres processes keep running and db01 neither saturates its CPU nor runs low on memory. An instance set read-only (F38-P) would say 'read-only transaction' after an ALTER SYSTEM line; a rewound key generator (F88-R) would say 'duplicate key'; a table lock (F86-R) would make writes wait and fill the pools; an account change (F89-R) would raise FATAL and drop connections.",
+   "domain": "civil-petition",
+   "class": "B",
+   "observation_domains": [
+    "SMS",
+    "NMS"
+   ],
+   "root_cause": {
+    "target_kind": "node",
+    "target_id": "73343434-0302-468f-b738-643aec7ab84b",
+    "trigger_target_id": null,
+    "mechanism": "결함 보유 대상은 DB 서버 db01 의 PostgreSQL 처리 이력 표(petition_history)를 치운 운영 작업이다: 운영자 sysop 이 담당자별 처리 이력 색인(actor_id, created_at)을 더하는 온라인 백필을 sudo -u postgres psql 로 손으로 시작해(그림자 표 _petition_history_new 를 LIKE petition_history INCLUDING ALL 로 만들고 색인을 더하고 첫 묶음 행을 복사) 취소하면서, 정리 단계가 그림자 표 대신 살아 있는 표를 보류 이름으로 옮겼다(ALTER TABLE petition_history RENAME TO _petition_history_old). 포털의 민원 신청과 담당자 처리는 한 트랜잭션 안에서 처리 이력 행을 넣으므로 그 문장이 'relation \"petition_history\" does not exist' 로 바로 실패하고 트랜잭션 전체가 되돌려져 앱이 'database access failed' ERROR 와 5xx 를 낸다. 처리 이력 표를 부르지 않는 읽기, 로그인, 연결, PostgreSQL 프로세스, 계정, 설정, 라우터, WAS 앱과 설정은 그대로이고 서버 자원은 포화되지 않으며 행은 보류 이름 아래 그대로 있다. 원칙 6: 문장을 거절한 PostgreSQL 은 카탈로그를 따랐을 뿐이고 오류를 낸 WAS 와 웹 서버는 피해자다. 고쳐야 재발이 막히는 곳은 살아 있는 표를 치운 백필 취소 정리(운영 작업의 대상 착오)다. 원본(GitHub 2026-07-24, PR 데이터 keyspace 로의 백필 워크플로를 취소하자 잘못 이해된 코드 경로가 대상 keyspace 의 기반 표를 지우고 없는 표를 가리키는 참조를 남겨 PR '생성' 만 실패, 지워진 표를 가리키던 vschema 참조를 지우는 명령으로 PR 생성 재개, 영향받은 데이터베이스 변경을 되돌림)과 같은 층위, 곧 '백필 취소가 살아 있는 표를 치움' 이 정답이다(정답 위치 DB 테이블(민원 이력)). 이 도메인에는 DB 대상(DPM)이 없고 관제 대상이 서버 단위라 F38-P, F89-R 과 같은 층위로 target_id 는 db01 SMS 서버 대상 번호, 입도 node 다(원인 줄이 남는 PostgreSQL 로그 감시 대상과 auth.log 감시 대상은 accept 에 둔다). 근본과 계기가 같은 곳이라 trigger_target_id 는 비운다. 관제 데이터로의 도달 경로: ① db01 auth.log 감시(WARN)와 119 syslog(db01)의 운영자 sudo 줄(USER=postgres) 가운데 그림자 표를 만드는 CREATE TABLE _petition_history_new 줄, 색인 줄, 복사 줄, 그리고 'ALTER TABLE petition_history RENAME TO _petition_history_old' 줄(빈칸 든 인자를 작은따옴표로 감싸는 꼴, 운영자 ssh 로그인 줄도 있음) ② PostgreSQL 로그 감시의 'petition_app@petition ERROR:  relation \"petition_history\" does not exist' 가 쓰기 시도를 따라 ③ was01, was02 앱 로그 'database access failed' ERROR(같은 문구), 접근 로그의 쓰기 경로 5xx ④ 읽기 경로 5xx 가 이어지지 않음, 연결 표본 이어짐, postgres 프로세스 이어짐, db01 자원 포화나 바닥 없음. 운영자가 왜 정리 단계에 살아 있는 표 이름을 적었는지는 데이터에 없어 요구하지 않는다.",
+    "code_anchor": [
+     "civil-petition/db/schema.sql:52-61 (petition_history — 보류 이름으로 옮겨지는 처리 이력 표)",
+     "civil-petition/petition-web/src/main/java/com/civilpetition/web/PetitionRepository.java:29-45 (create, @Transactional — 민원 신청이 같은 트랜잭션에서 INSERT INTO petition_history)",
+     "civil-petition/petition-web/src/main/java/com/civilpetition/web/PetitionRepository.java:79-94 (process, @Transactional — 담당자 처리가 같은 트랜잭션에서 INSERT INTO petition_history)",
+     "civil-petition/petition-web/src/main/java/com/civilpetition/web/ApiExceptionHandler.java:23-26 (DataAccessException, SERVICE_UNAVAILABLE — 없는 relation 오류도 'database access failed' ERROR 와 503)",
+     "civil-petition/deploy/monitoring/log-monitors.json:23-26 (auth-log warnPattern 'sudo:.*COMMAND' — 운영자 sudo 줄이 WARN 으로 119 에 간다)",
+     "civil-petition/deploy/monitoring/log-monitors.json:73-80 (postgresql errorPattern '.*ERROR.*' — 없는 relation ERROR 줄이 119 에 간다)",
+     "civil-petition/deploy/templates/db/logging.conf:39-43 (log_statement 'ddl' — CREATE, ALTER, DROP 은 LOG 수준 문장 기록이라 감시 패턴 밖)",
+     "scripts/scenarios/profiles/vmdb_lock_executor.py:125-133 (CONTRACTS, F97-R, backfill-cancel — 주입 계약)",
+     "scripts/scenarios/profiles/vmdb_executor_common.py:1190-1195 (op_apply_script, backfill-cancel — 운영자가 치는 sudo -u postgres psql 네 줄: 그림자 표, 색인, 첫 묶음 복사, 살아 있는 표를 보류 이름으로)",
+     "scripts/scenarios/profiles/vmdb_executor_common.py:1196-1201 (op_remove_script, backfill-cancel — cleanup 의 운영자 되돌리기와 그림자 표 지우기)",
+     "scripts/scenarios/profiles/vmdb_executor_common.py:1125-1141 (pending_sql, state, backfill-cancel — 잠금을 기다리는 이름 바꾸기 백엔드도 변경으로 센다)",
+     "scripts/scenarios/profiles/vmdb_executor_common.py:1165-1183 (repair_script, pg_terminate_backend — 가드와 root 의 되돌리기가 기다리는 이름 바꾸기를 먼저 끝내고 이름을 고친다)"
+    ],
+    "infra_anchor": "db01(4 vCPU, 8GB, PostgreSQL 16, petition DB): 두 WAS 의 풀 연결이 표본마다 WAS 주소별 약 5개(119 host_connections, 2026-12-10 05 ~ 11시 KST 시간별 5 ~ 5.2). 운영자 sudo 줄은 auth.log 감시와 syslog 로 119 에 간다(2026-12-06 ~ 12-10 syslog hostname db01 sudo 줄 하루 12 ~ 174). ALTER TABLE ... RENAME 은 ACCESS EXCLUSIVE 를 잠깐 잡는다(lock_timeout 없음, preflight 가 30초 넘게 열린 트랜잭션이 있으면 거절)."
+   },
+   "must_support": [
+    "db01 auth.log 감시(WARN)와 119 syslog(hostname db01)에 운영자 sysop 의 sudo 줄(USER=postgres)이 장애 시작 무렵에 있다: 그림자 표를 만드는 COMMAND=/usr/bin/psql -X -d petition -c 'CREATE TABLE _petition_history_new (LIKE petition_history INCLUDING ALL)' 줄과 색인, 복사 줄, 그리고 'ALTER TABLE petition_history RENAME TO _petition_history_old' 줄. 운영자 ssh 로그인 줄도 있다. 녹화 앞 구간(pre_window)의 db01 운영자 줄에는 표 이름을 바꾸는 꼴이 없다",
+    "PostgreSQL 로그 감시(postgresql-db01)의 줄 전달이 녹화에서 확인되면, 표 이름이 옮겨진 뒤 cleanup 까지 그 감시에 'petition_app@petition ERROR:  relation \"petition_history\" does not exist' 가 쓰기 시도를 따라 이어진다(줄 수는 쓰기 속도를 따른다). pre_window 에는 이 꼴이 없다. 전달이 없으면 같은 문구를 담은 WAS 앱 로그 ERROR(must_support 3)와 운영자 sudo 줄(must_support 1)이 원인까지 잇는다",
+    "was01, was02 앱 로그(petition.log) 감시 가운데 줄 전달이 녹화에서 확인되는 곳(app-log-was01 은 평시 줄이 드물어 전달을 첫 실행에서 확인한다)에 'database access failed' ERROR 가 나타나고, 그 줄이 'relation \"petition_history\" does not exist' 를 담는다",
+    "web01 접근 로그 감시와 두 WAS 의 Tomcat 접근 로그 감시의 5xx 줄이 쓰기 경로(POST /petition/api/petitions, POST /petition/api/staff/petitions/<번호>/process)에 몰린다. 접수번호 조회, 내 민원, 공개 검색, 담당자 함, 통계, 로그인 경로에는 5xx 가 이어지지 않는다",
+    "PostgreSQL 은 연결을 끊거나 거절하지 않는다: 장애 동안 PostgreSQL 로그 감시에 FATAL 이 없고, 연결 표본의 WAS java → 192.168.126.11:5432 ESTABLISHED 가 장애 동안 사라지지 않는다",
+    "PostgreSQL 과 db01 은 멀쩡하다: syslog(db01)에 postgresql@16-main 의 Stopping, Stopped, Started 줄이 없고, 프로세스 표본의 postgres 프로세스가 이어지며 db01 listen 수가 줄지 않는다. 장애 동안 db01 의 SMS 보고가 이어지고, ICMP 가 내려간 채로 있지 않으며(평시처럼 한 표본씩 0 이 날 수 있다), CPU 가 포화되지 않고 메모리가 바닥나지 않으며 /pgdata 사용률이 가득 참 근처로 가지 않는다(평시처럼 조금 늘 수 있다)",
+    "cleanup 의 표 이름 되돌리기(운영자 sudo 줄 ALTER TABLE _petition_history_old RENAME TO petition_history 와 DROP TABLE _petition_history_new. 운영자 세션이 실패했거나 가드가 되돌렸으면 sudo 줄 없는 되돌리기) 뒤 없는 relation ERROR 와 쓰기 경로 5xx 가 그친다"
+   ],
+   "must_rule_out": [
+    "인스턴스 읽기 전용이 아님(F38-P 꼴): 운영자 줄에 ALTER SYSTEM 이 없고, 오류 문구가 'read-only transaction' 이 아니라 없는 relation(petition_history)이다",
+    "키 생성기나 스키마 열 문제가 아님(F88-R, F90-R 꼴): 오류 문구가 기본 키 중복이나 없는 열이 아니라 없는 relation 이고, 처리 이력 표를 부르는 문장만 실패한다(민원 표를 읽는 조회는 정상)",
+    "표 잠금이나 잠금 대기가 아님(F86-R, F92-R 꼴): 쓰기가 기다리지 않고 바로 ERROR 로 끝나며, 앱 로그에 풀 기다림 끝의 연결 얻기 실패('Pool empty')가 없고, 느린 요청 WARN 은 평시처럼 드문드문 날 수 있지만 쓰기 경로(POST)에 몰리지 않으며, 읽기 경로도 풀이 차서 실패하지 않는다",
+    "DB 계정이나 접속 허용 문제가 아님(F89-R, F87-R 꼴): FATAL 로그인 거절이나 'no pg_hba.conf entry' 가 없고, 풀 연결이 그대로 남아 같은 연결로 읽기가 성공한다",
+    "PostgreSQL 멈춤, 재시작, 디스크 가득이 아님(F80-H, F85-R 꼴): systemd 줄, 'shutting down' FATAL, 'No space left on device' 가 없고 /pgdata 사용률이 가득 참 근처로 가지 않으며(평시처럼 조금 늘 수 있다) postgres 프로세스가 이어진다",
+    "망 경로나 라우터 접근 규칙이 아님(F72-P, F72-H 꼴): 같은 WAS → DB 경로의 읽기가 성공하고, 라우터 rt-core01 의 DB 쪽 포트 ens21 이 장애 동안 내려간 채로 있지 않으며 라우터 설정 명령(nft -f, tc) 줄이 없다",
+    "WAS 배포나 앱 설정 변경(WAR 교체, petition.xml, tomcat10 재시작)이 아님: 두 WAS 가 모두 쓰기만 실패하고 오류가 DB 쪽 없는 relation 문구이며, cleanup 의 DB 쪽 표 이름 되돌리기 줄 뒤에 회복한다"
+   ],
+   "beyond_data": {
+    "detail": "Why the cleanup step of the cancelled backfill named the live table instead of the shadow, and why the backfill was cancelled",
+    "missing_data": "the operator's intent, runbook and work ticket, the shell history beyond the sudo lines, the CREATE, ALTER and DROP statement lines (log_statement 'ddl', LOG level, db01's local server log only), the load generator's step results and request rates",
+    "confirmed_by": "the executor contract (vmdb_lock_executor.py CONTRACTS F97-R), the operator session the runner opened, and the runner's load summary"
+   },
+   "beyond_data_ko": {
+    "detail": "취소한 백필의 정리 단계가 왜 그림자 표 대신 살아 있는 표 이름을 적었는지, 왜 백필을 취소했는지",
+    "missing_data": "운영자의 의도, 절차서와 작업 기록, sudo 줄 밖의 셸 기록, CREATE, ALTER, DROP 문장 줄(log_statement 'ddl', LOG 수준, db01 로컬 서버 로그에만), 부하 생성기의 단계별 결과와 요청률",
+    "confirmed_by": "실행기 계약(vmdb_lock_executor.py CONTRACTS F97-R), 러너가 연 운영자 세션, 러너 부하 요약"
+   },
+   "difficulty": "easy",
+   "related_scenarios": {
+    "contrast_with": [
+     "F48-P (같은 원본 GitHub 2026-07-24, 같은 기전: 운영자가 food MySQL 주문 이벤트 outbox 표에 색인 백필을 시작했다 취소하자 정리가 살아 있는 표를 보류 이름으로 치워 주문 생성만 1146 으로 500. F97-R 은 SMS, NMS 데이터뿐인 VM 포털의 PostgreSQL 판이고 원인 흔적이 운영자 sudo psql 줄과 서버 로그 감시다)",
+     "F38-P (같은 db01, 같은 '신청과 처리만 즉시 5xx, 읽기 정상' 증상: 운영자 SQL 세션이 인스턴스를 읽기 전용으로 만듦. F97-R 은 오류 문구가 없는 relation 이고 운영자 줄이 ALTER SYSTEM 이 아니라 그림자 표와 표 이름 바꾸기다)",
+     "F88-R (같은 처리 이력 표, 같은 '신청과 처리만 503' 증상: SMS 전용 dbsvr01 에서 처리 이력 키 생성기를 되돌려 기본 키 중복. F97-R 은 표 이름이 사라져 문장이 없는 relation 으로 실패한다)",
+     "F96-R (같은 '운영 작업이 살아 있는 표를 치움' 묶음 P: SMS 전용 dbsvr01 에서 다른 DB 용 마이그레이션이 부서 표를 지워 조회와 통계가 실패. F97-R 은 백필 취소 정리가 표를 보류 이름으로 옮겨 쓰기만 실패하고 행이 그대로다)",
+     "F86-R (같은 db01, 같은 '쓰기만 막히고 읽기는 지나감': 감사 내보내기의 행 공유 잠금으로 쓰기가 기다리다 풀이 참. F97-R 은 기다림 없이 쓰기만 즉시 ERROR 이고 풀이 차지 않는다)"
+    ]
+   },
+   "scoring": {
+    "granularity": "node",
+    "accept": [
+     "db01",
+     "73343434-0302-468f-b738-643aec7ab84b",
+     "17a5d386-4f83-42c2-9e05-e7eecbafeb74",
+     "0f14cf70-f160-46e8-be14-f050ee3b4de9"
+    ],
+    "partial": [
+     "was01",
+     "bda0dfa8-d90c-455f-b4ae-d20fcb0ae7bd",
+     "was02",
+     "ebdf15e2-477d-4c8f-9afc-f4c4b1baf69b",
+     "web01",
+     "c5f7161d-74ea-431d-90a7-09a9d534098f"
+    ]
+   },
+   "title_ko": "민원 포털 DB 서버 db01 에서 운영자가 처리 이력 표에 색인을 더하는 온라인 백필을 sudo -u postgres psql 로 손으로 시작했다가(그림자 표 _petition_history_new, 색인, 첫 묶음 복사) 취소하며, 정리 단계가 그림자 표 대신 살아 있는 표를 보류 이름으로 옮김(ALTER TABLE petition_history RENAME TO _petition_history_old). 처리 이력 행을 넣는 민원 신청과 담당자 처리가 'relation \"petition_history\" does not exist' 로 몇 ms 안에 5xx 가 되고, 조회, 목록, 검색, 담당자 함, 통계, 로그인은 정상이며 PostgreSQL, db01, 망, WAS 는 멀쩡함",
+   "description_ko": "민원 포털은 SMS 와 NMS 로만 관제되는 VM 3계층 테스트베드다: web01(192.168.124.11)의 Apache httpd 가 /petition/ 을 was01, was02(192.168.125.11, .12)의 Tomcat 으로 넘기고, 그 Spring 앱이 라우터 rt-core01 너머 db01(192.168.126.11:5432)의 PostgreSQL 16 에 Tomcat JDBC 풀로 붙는다. 민원 신청(PetitionRepository.create, 한 트랜잭션)은 민원 행 뒤에 첫 처리 이력 행을 넣고(INSERT INTO petition_history), 담당자 처리(PetitionRepository.process, 한 트랜잭션)는 민원을 잠그고 상태를 바꾼 뒤 처리 이력 행을 넣는다. 읽기 경로는 처리 이력 표를 부르지 않는다. 운영자 계정 sysop 은 하루에도 여러 번 db01 에 들어와 읽기 점검을 한다. 이번에는 담당자 처리 이력용 색인을 더하는 온라인 백필을 온라인 스키마 도구가 하듯 손으로 시작한다(줄마다 'sudo -u postgres psql -X -d petition -c'): 살아 있는 표처럼 만든 그림자 표(CREATE TABLE _petition_history_new (LIKE petition_history INCLUDING ALL)), 그 위의 새 색인(CREATE INDEX ON _petition_history_new (actor_id, created_at)), 첫 묶음 행(INSERT INTO _petition_history_new SELECT * FROM petition_history ORDER BY 1 LIMIT 100000). 그리고 취소하는데, 정리 단계가 그림자 표 대신 살아 있는 표를 보류 이름으로 옮긴다(ALTER TABLE petition_history RENAME TO _petition_history_old, 재구성: 왜 정리 단계가 살아 있는 표를 적었는지는 원본도 시나리오도 말하지 않는다). 다음 문장부터 petition_history 를 부르는 문장은 모두 'ERROR: relation \"petition_history\" does not exist' 로 실패하고(준비된 문장도 이름이 바뀐 뒤 이름으로 다시 해석된다), 트랜잭션이 되돌려져 ApiExceptionHandler 가 'database access failed' ERROR 를 남기고 몇 ms 안에 503 을 낸다. 읽기와 로그인은 같은 연결로 그대로 성공하고 연결은 끊기지 않는다(FATAL, 기다림, 풀 고갈 없음). 행은 보류 이름 아래 그대로 있다. 실패하는 것은 로그인한 여정의 쓰기다(여정 몫 신청 8%, 담당자 처리 11%). 2026-12-09 부터 함께 도는 로그인 없는 조회 부하까지 세면 포털 HTTP 요청의 약 5~6% 다. 약 10분 뒤 운영자가 표를 되돌리고(ALTER TABLE _petition_history_old RENAME TO petition_history) 그림자 표를 지우면 다음 쓰기부터 성공한다.",
+   "cause_ko": "db01 에서 취소한 온라인 백필(운영자 세션, sudo -u postgres psql): 그림자 표, 색인, 첫 묶음 뒤 ALTER TABLE petition_history RENAME TO _petition_history_old → 살아 있는 표 이름이 사라짐 → WAS 풀의 INSERT INTO petition_history 가 'relation \"petition_history\" does not exist' 로 실패(로그 감시가 읽는 PostgreSQL 로그의 ERROR)하고 트랜잭션 전체가 되돌려짐 → 두 WAS 'database access failed' ERROR → POST /api/petitions 와 POST /api/staff/petitions/{id}/process 5xx → 읽기, 로그인, 연결은 영향 없음",
+   "injection_summary_ko": "db01 에 vmdb.lock 모드 backfill-cancel(운영자 경로). 실행기가 관리 연결로 petition_history 만 있고(_petition_history_old, _petition_history_new 없음) 30초 넘게 열린 트랜잭션이 없으며 포털이 처리 이력 표에 분당 60행 이상 넣고 있는지(15초 n_tup_ins) 확인한 뒤 가드(보류 이름에서 표를 되돌리고 그림자 표를 지움)를 건다. 그다음 러너가 운영자 sysop 의 새 ssh 로그인을 열어 psql 네 줄을 친다. cleanup 은 운영자가 ALTER TABLE _petition_history_old RENAME TO petition_history 와 DROP TABLE _petition_history_new 를 치고, 남은 것은 root 가 한 뒤 가드를 푼다. 잠금을 기다리는 이름 바꾸기가 남아 있으면 그것도 변경으로 보고, root 와 가드가 그 백엔드를 끝낸 뒤(pg_terminate_backend) 이름을 고쳐 가드가 풀린 뒤에 이름 바꾸기가 끼어들지 못하게 한다. 행, 계정, 설정, /etc 파일, 프로세스, 서비스는 건드리지 않는다.",
+   "user_impact_ko": "표를 되돌릴 때까지 시민은 민원을 신청하지 못하고 담당자는 처리하지 못한다: POST /petition/api/petitions 와 POST /petition/api/staff/petitions/{id}/process 가 바로 5xx 다. 접수번호 조회, 내 민원, 공개 검색, 담당자 함, 통계, 로그인은 계속 된다(5xx 가 이어지지 않음). 처리가 막혀 열린 민원이 쌓이며, 실패한 트랜잭션은 되돌려지고 처리 이력 행은 보류 이름 아래 그대로라 잃는 데이터는 없다.",
+   "distinguishing_evidence_ko": "살아 있는 표 이름이 사라진 동안(그림자 표 _petition_history_new 를 만든 줄들과 함께 있는 운영자 sudo psql 줄 ALTER TABLE petition_history RENAME TO _petition_history_old 로 사라지고 되돌림 줄로 돌아옴) db01 PostgreSQL 로그 감시에 'petition_app@petition ERROR:  relation \"petition_history\" does not exist' 가 이어진다. 쓰기 경로만 바로 실패하고, 같은 연결의 읽기는 계속 되며, 연결 표본의 WAS → 5432 연결이 이어지고, postgres 프로세스가 이어지며, db01 CPU 는 포화되지 않고 메모리는 바닥나지 않는다. 인스턴스 읽기 전용(F38-P)이면 ALTER SYSTEM 줄 뒤에 'read-only transaction' 문구가, 키 생성기 되돌림(F88-R)이면 기본 키 중복 문구가 나오고, 표 잠금(F86-R)이면 쓰기가 기다리다 풀이 차고, 계정 변경(F89-R)이면 FATAL 과 연결 끊김이 난다.",
+   "injected_fault": {
+    "profile": "vmdb.lock",
+    "companions": [],
+    "levels": [
+     {
+      "id": "approved-fixed-f97-r",
+      "parameters": {
+       "host": "192.168.127.41",
+       "node": "db01",
+       "mode": "backfill-cancel",
+       "table": "petition_history",
+       "index_columns": "actor_id, created_at",
+       "copy_rows": 100000,
+       "min_writes_per_min": 60
+      }
+     }
+    ]
+   },
+   "story_ko": {
+    "overview": "운영자가 DB 서버(PostgreSQL, db01, 192.168.126.11)에서 처리 이력 표 색인 백필을 손으로 시작했다 취소하며 살아 있는 표를 보류 이름으로 옮겨, 되돌릴 때까지 민원 포털의 신청과 담당자 처리만 모두 실패한다.",
+    "injected_fault": "운영자가 db01 에 로그인해 sudo -u postgres psql 로 그림자 표를 만들고 색인과 첫 묶음 행을 넣은 뒤, 취소 정리로 그림자 표가 아니라 살아 있는 처리 이력 표의 이름을 _petition_history_old 로 바꾸고, 약 10분 뒤 이름을 되돌리고 그림자 표를 지운다.",
+    "propagation": [
+     {
+      "stage": "초기",
+      "text": "db01 auth.log 감시(auth-log-db01)와 syslog 에 운영자의 그림자 표, 색인, 복사, 표 이름 바꾸기 sudo 줄이 남고, 곧이어 PostgreSQL 로그 감시(postgresql-db01)에 처리 이력 표가 없다는 ERROR 가 쓰기마다 들어온다."
+     },
+     {
+      "stage": "쓰기 장애",
+      "text": "WAS 두 대(Tomcat, was01, 192.168.125.11, was02, 192.168.125.12)가 신청과 처리 요청마다 'database access failed' ERROR 와 5xx 를 내고 웹 서버(Apache, web01, 192.168.124.11) 접근 로그의 5xx 가 쓰기 경로에 몰린다. 조회, 목록, 검색, 로그인은 같은 연결로 정상이고 연결, postgres 프로세스, db01 자원은 그대로 이어진다."
+     },
+     {
+      "stage": "회복",
+      "text": "운영자가 표 이름을 되돌리고 그림자 표를 지우면 다음 쓰기부터 성공하고 오류 줄이 그친다."
+     }
+    ],
+    "root_cause": "근본 원인은 db01 에서 운영자가 취소한 색인 백필의 정리 단계가 그림자 표 대신 살아 있는 처리 이력 표를 보류 이름으로 옮긴 운영 작업이다. 문장을 거절한 PostgreSQL 과 오류를 낸 WAS, 웹 서버는 피해자다.",
+    "design_notes": [
+     "주입: vmdb.lock 새 모드 backfill-cancel. 실행기 opsjob 이 가드(보류 이름만 있으면 표를 되돌리고, 그림자 표가 있으면 지움)를 먼저 건 뒤 러너가 운영자 sysop 의 새 ssh 로그인으로 sudo -u postgres psql 네 줄(CREATE TABLE _petition_history_new (LIKE petition_history INCLUDING ALL), CREATE INDEX ON _petition_history_new (actor_id, created_at), INSERT ... SELECT ... LIMIT 100000, ALTER TABLE petition_history RENAME TO _petition_history_old)을 친다. cleanup 은 운영자의 되돌리기와 그림자 표 지우기, 못 하면 root 가 같은 일을 한다. 앞선 트랜잭션 때문에 이름 바꾸기가 잠금을 기다린 채 세션이 끝나면 서버가 그 문장을 살려 두었다가 나중에 커밋하므로(평가 13a 로컬 시험), 상태가 그 백엔드를 변경으로 세고 되돌리기가 먼저 끝낸다(104 docker PostgreSQL 16 재시험: 클라이언트를 죽인 뒤 1|0|1|1, 끝내기 뒤 1|0|1|0, 앞 트랜잭션이 끝난 뒤에도 1|0|0|0)",
+     "강도: preflight 가 처리 이력 표만 있고(보류, 그림자 없음) 30초 넘게 열린 트랜잭션이 없으며 처리 이력 표 쓰기가 분당 60 이상일 때만 주입한다. 이름 바꾸기는 ACCESS EXCLUSIVE 를 잠깐 잡고(lock_timeout 없음), 복사는 ACCESS SHARE 만 잡아 포털 문장을 기다리게 하지 않는다",
+     "피해 꼴(설계 예상): 쓰기 경로만 몇 ms 안에 503(2026-12-09 새 평시 포털 HTTP 요청의 약 5~6%, 쓰기 실패 초당 저점 약 1 ~ 피크 약 6), 읽기와 로그인은 정상, 연결과 풀은 그대로. 기다림이 없어 부하기 10초 시간 초과(필수 중단)에 닿지 않는다. 판정은 로그인을 잃지 않아 장애 내내 실리는 민원 신청의 비정상 비율이다",
+     "관측 근거: db01 auth.log 감시와 syslog 의 운영자 sudo psql 줄, PostgreSQL 로그 감시의 없는 relation ERROR, 두 WAS 앱 로그 ERROR, 접근 로그의 쓰기 경로 503. FATAL 이 없고 연결, postgres 프로세스, db01 자원이 그대로인 것이 배제 근거다. 녹화 전이라 모두 설계 예상이다",
+     "로컬 시험(2026-12-10 KST 11:40, 104 docker postgres:16-alpine 16.15): 준비된 INSERT 를 일곱 번 돌린 세션에서 다른 세션이 RENAME 하자 다음 EXECUTE 가 'relation \"petition_history\" does not exist' 로 실패하고 같은 세션의 읽기는 성공, 이름을 되돌리자 같은 준비된 문장이 다시 성공. 서버 로그 줄은 'ERROR:  relation \"petition_history\" does not exist at character N' 과 STATEMENT 줄(STATEMENT 줄은 감시 패턴 밖)",
+     "원본 사례: GitHub 2026-07-24(PR 데이터 keyspace 로의 백필 워크플로를 취소하자 잘못 이해된 Vitess 코드 경로가 대상 keyspace 의 기반 표를 지우고 없는 표 참조를 남겨 57분 동안 PR 생성만 실패. 완화는 그 참조를 지우는 명령, 해결은 영향받은 데이터베이스 변경 되돌리기. 원본은 행이 남았는지 말하지 않고, 재구성은 F48 계열처럼 표를 보류 이름으로 옮기고 이름을 되돌린다)",
+     "대조: F48-P 는 같은 원본을 음식배달 MySQL outbox 표로 낸다. F38-P 는 같은 db01 에서 같은 증상(쓰기만 즉시 503)을 인스턴스 읽기 전용으로 낸다. F88-R 은 같은 처리 이력 표의 키 생성기를 되돌려 기본 키 중복이다",
+     "근거 칸 규칙(2026-12-09 사용자 결정)대로 처음부터 방향과 문턱으로 썼다. 설계 수치는 여기와 설계 시트에 둔다: 상태코드 설계 예상 503(쓰기)과 200(읽기), 실패 응답 몇 ms, 평시 연결 WAS 주소마다 표본당 5 ~ 5.2(119 host_connections 2026-12-10 05 ~ 11시 KST), db01 운영자 sudo 줄 syslog 하루 12 ~ 174(12-06 ~ 12-10, 12-08 은 시험이 섞인 날), 되돌릴 때까지 약 10분"
+    ]
+   }
   }
  }
 }

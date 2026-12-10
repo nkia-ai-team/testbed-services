@@ -215,6 +215,15 @@
       "attempts": 0,
       "status": "hold",
       "hold_reason": "잠금 대기 중 cleanup 결함, 실행기 수정 뒤 재평가"
+    },
+    {
+      "scenario_id": "F97-R",
+      "reason": "new",
+      "note": "새 시나리오 첫 검증. 녹화 시각: 장애 구간(주입 ~ cleanup, 약 15분)이 KST 01:00 ~ 05:00 밖에 들게 한다. 실행기 시작 시각 창이 강제한다: controller start_not_before_kst 05:00, start_not_after_kst 23:39(등록부 검사가 하한을 상한보다 앞에 두고 가장 긴 주입이 KST 하루 안에 끝나게 해 자정을 넘는 창을 쓰지 않는다. 23:39 + max_injection_duration 20분 + 원격 탐침 여유 1분 = 24:00 이라 01:00 전에 끝난다), 창 밖의 새 preflight, run 은 종료 3 으로 거절(01:10 통계 배치, 02:20 ~ 05:00 야간 보관 배치가 처리 이력 표를 옮기며 긴 트랜잭션을 쥐고, 03:30 백업. 표 이름 바꾸기에 lock_timeout 이 없어 앞선 긴 트랜잭션 뒤에 줄을 서면 처리 이력 표의 모든 문장이 함께 멈추고, 보관 배치가 표 이름 바뀜에 걸리면 원인 흔적이 섞인다). preflight 의 처리 이력 표 쓰기 분당 60 은 baseline 저점 KST 4시(약 58)에 거절될 수 있어 그 밖의 시각이면 된다. 피해가 비율(신청 거의 모두 5xx)이고 기다림이 없어 부하 크기와 무관하게 필수 중단(entry_status 0)에 닿지 않는다. 설계 조사는 119 조회와 로컬 PostgreSQL 16 시험만 했고 VM 에 접속하지 않았다. 첫 실행 확인: (1) db01 auth.log 감시와 syslog 의 운영자 sudo 네 줄 꼴(그림자 표, 색인, 복사, ALTER TABLE petition_history RENAME TO _petition_history_old 가 그대로 보이는지, 빈칸 든 인자를 작은따옴표로 감싸는지)과 cleanup 의 두 줄, (2) db01 PostgreSQL 로그 감시(17a5d386)의 'relation \"petition_history\" does not exist' ERROR 전달(12-08 뒤 이 감시 줄이 없어 전달을 다시 확인한다, STATEMENT 줄은 패턴 밖), (3) was01, was02 앱 로그 감시(5aad9fbb, e466fa3e)의 'database access failed' ERROR 와 예외 줄 문구(app-log-was01 5aad9fbb 은 12-08 뒤 줄이 없어 전달을 다시 확인, 같은 VM 의 auth-log-was01 은 전달 중. 전달이 없으면 must_support 3 은 전달되는 감시만으로 읽는다), 분당 전달 상한으로 밀리는지, (4) web01 접근 로그 감시(d510390b)의 5xx 가 쓰기 경로에 몰리고 읽기 경로에 이어지지 않는지, (5) 복사 10만 행이 몇 초 안에 끝나는지(서버 로컬 로그의 DDL LOG 줄 시각)와 이름 바꾸기 뒤 첫 ERROR 까지의 시차, (6) 신청 비정상 비율이 장애 중 1.0 근처인지, (7) cleanup 뒤 카탈로그가 설치 때 이름(처리 이력 표만)으로 돌아오고 다음 쓰기부터 200 인지 (8) 평가 13a 반영: 이름 바꾸기가 잠금을 기다린 채 운영자 세션이 끝나면(필수 중단, 세션 300초) cleanup 과 가드가 그 백엔드를 끝낸 뒤(pg_terminate_backend) 이름을 고치고, 끝나기 전에는 가드를 풀지 않는다. 그런 실행이 나오면 cleanup 기록에 기다리던 이름 바꾸기를 끝낸 흔적과 카탈로그가 설치 때 이름으로 돌아왔는지 본다.",
+      "requested_by": "testbed-scenario-create",
+      "requested_at": "2026-12-10",
+      "attempts": 0,
+      "status": "waiting"
     }
   ]
 }

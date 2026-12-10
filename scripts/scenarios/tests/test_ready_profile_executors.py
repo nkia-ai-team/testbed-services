@@ -4546,6 +4546,8 @@ else:
             "F95-R",
             # 2026-12-10: SMS 전용 민원 포털(civil-petition-sms) DB 서버 dbsvr01 에서 운영자가 다른 DB 에 돌리려던 마이그레이션의 첫 단계로 부서 표를 외래 키와 함께 지워(DROP TABLE department CASCADE) 부서 이름을 붙이는 접수번호 조회와 부서별 통계가 503(Resend 2024-02-21 재구성, F35-H 의 VM 판, vmdb.lock 새 모드 table-drop 과 계약). 새 후보, 설계 강도 1단 고정 evaluation.
             "F96-R",
+            # 2026-12-10: 민원 포털(civil-petition) DB 서버 db01 에서 운영자가 처리 이력 표에 색인을 더하는 온라인 백필을 손으로 시작했다가 취소하며 정리 단계에서 그림자 표 대신 살아 있는 표를 보류 이름으로 치워(sudo -u postgres psql, ALTER TABLE petition_history RENAME TO _petition_history_old) 민원 신청과 담당자 처리가 없는 relation 으로 503(GitHub 2026-07-24 재구성, F48-P 의 VM 판, vmdb.lock 새 모드 backfill-cancel 과 계약). 새 후보, 설계 강도 1단 고정 evaluation.
+            "F97-R",
         }
         catalog = json.loads((ROOT / "catalog.json").read_text())
         actual = {row["id"] for row in catalog["scenarios"] if compiler.compile_plan(row["slug"])["live_allowed"]}
@@ -10673,6 +10675,240 @@ class SmsVmExecutorTests(unittest.TestCase):
         for word in (b"F96", b"f96"):
             self.assertNotIn(word, stdin)
             self.assertNotIn(word.decode(), " ".join(argv))
+
+    # ---------------------------------------------------------------- F97-R (vmdb.lock backfill-cancel)
+
+    def test_backfill_cancel_goes_the_operator_way_and_moves_the_table_back(self) -> None:
+        """vmdb.lock mode backfill-cancel (F97-R): preflight refuses while the portal writes too little to the table or a
+        long transaction is open; the operator logs in and, with sudo -u postgres psql, builds the shadow table, its index
+        and a first batch of rows, then moves the live table to the hold name (the auth.log COMMAND lines are the cause
+        trace). Cleanup has the operator move the table back and drop the shadow, root does what is left, and the guard
+        does it when cleanup never comes."""
+        lock = self.module("vmdb.lock")
+        params = json.loads(json.dumps(lock.CONTRACTS["F97-R"]))
+        env = {**self.env, "BACKFILL_PROBE_SECONDS": "1", "FAKE_WRITE_STEP": "20"}
+        call = lambda action: vm_sandbox.runner_call(lock, "vmdb.lock", params, action, env)  # noqa: E731
+        names = lambda: (self.tmp / "bf-names").read_text().strip() if (self.tmp / "bf-names").exists() else "1|0|0"  # noqa: E731
+        logins = lambda: [l for l in vm_sandbox.logged(self.tmp, "ssh-log") if l.startswith("login ")]  # noqa: E731
+        prefix = f"sysop : TTY=pts/0 ; PWD={self.tmp / 'home'} ; USER=postgres ; COMMAND=psql -X -d petition -c "
+        # A quiet hour: the portal barely writes. Refused before anything changes.
+        env["FAKE_WRITE_STEP"] = "0"
+        rc, _, err = call("preflight")
+        self.assertEqual(rc, 1)
+        self.assertIn("the portal writes too little to petition_history now; try at a busier hour", err)
+        env["FAKE_WRITE_STEP"] = "20"
+        # A long transaction: the rename would queue behind it and stop every statement on the table. Refused.
+        env["FAKE_LONG_XACTS"] = "1"
+        rc, _, err = call("preflight")
+        self.assertEqual(rc, 1)
+        self.assertIn("1 sessions hold a transaction open longer than 30 s", err)
+        del env["FAKE_LONG_XACTS"]
+        rc, _, err = call("preflight")
+        self.assertEqual(rc, 0, err)
+        self.assertRegex(err, r"petition_history alone, writes to it 20 in \d+ ms, \d+/min \(needs 60/min\)")
+        self.assertFalse(logins())
+        # Run needs the control connection.
+        self.assertEqual(call("run")[0], 1)
+        vm_sandbox.master(self.tmp, "192.168.127.41")
+        rc, _, err = call("run")
+        self.assertEqual(rc, 0, err)
+        self.assertTrue(logins()[0].startswith("login sysop@192.168.127.41 bind=192.168.122.21 tty=yes "), logins()[0])
+        self.assertEqual(names(), "0|1|1")
+        self.assertEqual(vm_sandbox.logged(self.tmp, "sudo-syslog")[-4:], [
+            prefix + "CREATE TABLE _petition_history_new (LIKE petition_history INCLUDING ALL)",
+            prefix + "CREATE INDEX ON _petition_history_new (actor_id, created_at)",
+            prefix + "INSERT INTO _petition_history_new SELECT * FROM petition_history ORDER BY 1 LIMIT 100000",
+            prefix + "ALTER TABLE petition_history RENAME TO _petition_history_old"])
+        # The guard is armed before the change; it moves the table back only while the hold stands alone and never names
+        # the operator.
+        undo = (Path(self.env["OPSJOB_STATE_ROOT"]) / "bf-petition_history.undo").read_text()
+        self.assertIn("RENAME TO $table", undo)
+        self.assertIn("DROP TABLE $shadow", undo)
+        self.assertNotIn("sysop", undo)
+        self.assertEqual(call("recovery")[0], 1)
+        rc, _, err = call("preflight")  # the change is there: refused
+        self.assertEqual(rc, 1)
+        self.assertIn("the change is ours", err)
+        self.assertEqual(call("run")[0], 1)  # idempotent: moved already, the run refuses
+        self.assertEqual(len(logins()), 1)
+        rc, _, err = call("cleanup")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(vm_sandbox.logged(self.tmp, "sudo-syslog")[-2:], [
+            prefix + "ALTER TABLE _petition_history_old RENAME TO petition_history",
+            prefix + "DROP TABLE _petition_history_new"])
+        self.assertEqual(names(), "1|0|0")
+        self.assertEqual(call("recovery")[0], 0)
+        self.assertEqual(call("cleanup")[0], 0)  # nothing left: no operator login
+        self.assertEqual(len(logins()), 2)
+        # Cleanup without the operator: root moves it back and drops the shadow.
+        self.assertEqual(call("run")[0], 0)
+        (self.tmp / "operator-down").touch()
+        rc, _, err = call("cleanup")
+        self.assertEqual(rc, 0, err)
+        self.assertIn("the executor takes the change back", err)
+        self.assertEqual(names(), "1|0|0")
+        self.assertEqual(call("recovery")[0], 0)
+        (self.tmp / "operator-down").unlink()
+        # Self-recovery: moved, the connection lost, the guard (root) moves it back and drops the shadow.
+        self.assertEqual(call("run")[0], 0)
+        self.assertEqual(node_guard_fakes.fire(self.env, "bf-petition_history", extra_env=env).returncode, 0)
+        self.assertEqual(names(), "1|0|0")
+        self.assertEqual(call("recovery")[0], 0)
+        self.assertEqual(call("cleanup")[0], 0)
+
+    def test_backfill_cancel_is_taken_back_from_the_catalog(self) -> None:
+        """vmdb.lock mode backfill-cancel (F97-R), the cases the plain run and cleanup do not show: (1) a reboot of db01
+        during the run wipes the guard's files, yet the catalog keeps the hold name, so cleanup moves the table back and
+        the run recovers; (2) the guard firing after the operator already put it back issues no rename and no drop;
+        (3) guard files left over from an earlier run with the names as installed do not stop preflight from measuring,
+        and the next run arms anew; (4) a shadow left beside the live table (an operator session cut before the rename)
+        is not the change landing: preflight and recovery refuse it and cleanup drops it as root without an operator
+        login; (5) a catalog psql cannot read keeps the guard armed: cleanup fails and recovery waits; (6) a rename still
+        waiting for its lock (its client gone, review 13a) is the change on its way: preflight and recovery refuse it,
+        cleanup and the guard end it (pg_terminate_backend) before they read and repair the names, so it cannot land
+        after the guard is gone, and a waiting rename that will not end keeps the guard armed."""
+        lock = self.module("vmdb.lock")
+        params = json.loads(json.dumps(lock.CONTRACTS["F97-R"]))
+        env = {**self.env, "BACKFILL_PROBE_SECONDS": "1", "FAKE_WRITE_STEP": "20"}
+        call = lambda action: vm_sandbox.runner_call(lock, "vmdb.lock", params, action, env)  # noqa: E731
+        names = lambda: (self.tmp / "bf-names").read_text().strip() if (self.tmp / "bf-names").exists() else "1|0|0"  # noqa: E731
+        changes = lambda: [l for l in vm_sandbox.logged(self.tmp, "psql-log")  # noqa: E731
+                           if l.split("|", 1)[1].startswith(("ALTER TABLE", "DROP TABLE"))]
+        logins = lambda: [l for l in vm_sandbox.logged(self.tmp, "ssh-log") if l.startswith("login ")]  # noqa: E731
+        vm_sandbox.master(self.tmp, "192.168.127.41")
+        state = Path(self.env["OPSJOB_STATE_ROOT"])
+        job = "bf-petition_history"
+        # (1) The run lands, then a boot removes the guard's files; the catalog still holds the hold name.
+        self.assertEqual(call("run")[0], 0)
+        self.assertEqual(names(), "0|1|1")
+        for name in (f"{job}.undo", f"{job}.unit"):
+            (state / name).unlink(missing_ok=True)
+        self.assertEqual(call("recovery")[0], 1)
+        rc, _, err = call("cleanup")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(names(), "1|0|0")
+        self.assertEqual(call("recovery")[0], 0)
+        rc, _, err = call("preflight")
+        self.assertEqual(rc, 0, err)
+        # (2) Moved, then put back by hand before the guard fires: the guard reads the catalog and changes nothing.
+        self.assertEqual(call("run")[0], 0)
+        (self.tmp / "bf-names").write_text("1|0|0\n")
+        before = len(changes())
+        self.assertEqual(node_guard_fakes.fire(self.env, job, extra_env=env).returncode, 0)
+        self.assertEqual(changes()[before:], [])
+        self.assertEqual(call("recovery")[0], 0)
+        self.assertEqual(call("cleanup")[0], 0)
+        # (3) Guard files left over with the names as installed: preflight still measures and refuses a quiet hour.
+        (state / f"{job}.undo").write_text("#!/bin/bash\nexit 0\n")
+        env["FAKE_WRITE_STEP"] = "0"
+        rc, _, err = call("preflight")
+        self.assertEqual(rc, 1)
+        self.assertIn("try at a busier hour", err)
+        env["FAKE_WRITE_STEP"] = "20"
+        rc, _, err = call("preflight")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(call("run")[0], 0)
+        self.assertIn("RENAME TO $table", (state / f"{job}.undo").read_text())
+        self.assertEqual(names(), "0|1|1")
+        self.assertEqual(call("cleanup")[0], 0)
+        self.assertEqual(names(), "1|0|0")
+        # (4) A shadow left beside the live table: not as installed (preflight refuses) and not landed (recovery waits);
+        # cleanup has nothing for the operator and root drops the shadow.
+        (self.tmp / "bf-names").write_text("1|0|1\n")
+        rc, _, err = call("preflight")
+        self.assertEqual(rc, 1)
+        self.assertIn("the change is shadow-left", err)
+        self.assertEqual(call("recovery")[0], 1)
+        before = len(logins())
+        rc, _, err = call("cleanup")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(len(logins()), before)
+        self.assertEqual(names(), "1|0|0")
+        self.assertEqual(changes()[-1].split("|", 1)[1], "DROP TABLE _petition_history_new")
+        self.assertEqual(call("recovery")[0], 0)
+        # (5) The catalog cannot be read: cleanup keeps the guard armed and recovery waits; once readable it goes back.
+        self.assertEqual(call("run")[0], 0)
+        env["FAKE_BF_UNREADABLE"] = "1"
+        self.assertNotEqual(call("cleanup")[0], 0)
+        self.assertTrue((state / f"{job}.undo").exists())
+        self.assertEqual(call("recovery")[0], 1)
+        del env["FAKE_BF_UNREADABLE"]
+        rc, _, err = call("cleanup")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(names(), "1|0|0")
+        self.assertFalse((state / f"{job}.undo").exists())
+        self.assertEqual(call("recovery")[0], 0)
+        # (6) The operator's rename waits for its lock behind a long transaction and its session ends: the shadow stands
+        # beside the live table and one backend still waits to rename it.
+        pending = self.tmp / "bf-pending"
+        terminations = lambda: [l for l in vm_sandbox.logged(self.tmp, "psql-log") if "pg_terminate_backend" in l]  # noqa: E731
+        (self.tmp / "bf-names").write_text("1|0|1\n")
+        pending.write_text("1\n")
+        rc, _, err = call("preflight")
+        self.assertEqual(rc, 1)
+        self.assertIn("the change is ours", err)
+        self.assertEqual(call("recovery")[0], 1)
+        before = len(vm_sandbox.logged(self.tmp, "psql-log"))
+        rc, _, err = call("cleanup")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(pending.read_text().strip(), "0")
+        self.assertEqual(names(), "1|0|0")
+        after = vm_sandbox.logged(self.tmp, "psql-log")[before:]
+        # The operator drops the shadow (no lock on the live table); root ends the waiting rename before it disarms.
+        self.assertEqual(sum("pg_terminate_backend" in l for l in after), 1)
+        self.assertIn("|DROP TABLE _petition_history_new", after)
+        self.assertNotIn("|ALTER TABLE petition_history RENAME TO _petition_history_old", after)
+        self.assertEqual(call("recovery")[0], 0)
+        # The same with the guard: armed by a run, then the rename waits again; the guard ends it and repairs the names.
+        self.assertEqual(call("run")[0], 0)
+        (self.tmp / "bf-names").write_text("1|0|1\n")
+        pending.write_text("1\n")
+        before = len(terminations())
+        self.assertEqual(node_guard_fakes.fire(self.env, job, extra_env=env).returncode, 0)
+        self.assertEqual(len(terminations()), before + 1)
+        self.assertEqual((pending.read_text().strip(), names()), ("0", "1|0|0"))
+        self.assertEqual(call("recovery")[0], 0)
+        self.assertEqual(call("cleanup")[0], 0)
+        # A waiting rename that will not end: cleanup fails and keeps the guard armed, recovery waits.
+        self.assertEqual(call("run")[0], 0)
+        (self.tmp / "bf-names").write_text("1|0|1\n")
+        pending.write_text("1\n")
+        env["FAKE_BF_PENDING_STAYS"] = "1"
+        self.assertNotEqual(call("cleanup")[0], 0)
+        self.assertTrue((state / f"{job}.undo").exists())
+        self.assertEqual(call("recovery")[0], 1)
+        del env["FAKE_BF_PENDING_STAYS"]
+        rc, _, err = call("cleanup")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual((pending.read_text().strip(), names()), ("0", "1|0|0"))
+        self.assertFalse((state / f"{job}.undo").exists())
+        self.assertEqual(call("recovery")[0], 0)
+
+    def test_backfill_cancel_parameters(self) -> None:
+        lock = self.module("vmdb.lock")
+        contract = lock.CONTRACTS["F97-R"]
+        self.assertEqual(lock.check_parameters(contract), ["petition_history", "actor_id, created_at", "100000", "60", "15", "30"])
+        # The other modes keep their parameters and arguments.
+        self.assertEqual(lock.check_parameters(lock.CONTRACTS["F96-R"]), ["department", "petition_receipt_no_key", "60", "15", "30"])
+        self.assertEqual(lock.check_parameters(lock.CONTRACTS["F38-P"]), ["default_transaction_read_only", "petition_history", "60", "15"])
+        self.assertEqual(lock.check_parameters(lock.CONTRACTS["F90-R"]),
+                         ["petition", "category", "petition_type", "petition_receipt_no_key", "60", "15", "30"])
+        self.assertEqual(lock.check_parameters(lock.CONTRACTS["F88-R"]), ["petition_history", "history_id", "100000", "60", "15", "95"])
+        self.assertEqual(lock.check_parameters(lock.CONTRACTS["F89-R"]), ["petition_app", "2"])
+        for change in ({"mode": "backfill"}, {"table": "petition"}, {"table": "petition_history; DROP"},
+                       {"index_columns": "note"}, {"index_columns": "actor_id, created_at); DROP TABLE petition; --"},
+                       {"copy_rows": 999}, {"copy_rows": 500001}, {"copy_rows": "100000"}, {"min_writes_per_min": 5},
+                       {"min_writes_per_min": 3001}, {"host": "192.168.127.31", "node": "was01"}, {"runtime_seconds": 300}):
+            with self.subTest(change=change):
+                with self.assertRaises(ExecutorError):
+                    lock.check_parameters(dict(contract, **change))
+        # Nothing on the VM names the scenario (design principle 8): the run's stdin and arguments carry no scenario id.
+        argv, stdin = lock.build_invocation(vm_sandbox.plan("vmdb.lock", "F97-R", contract), "run")
+        for word in (b"F97", b"f97"):
+            self.assertNotIn(word, stdin)
+            self.assertNotIn(word.decode(), " ".join(argv))
+        self.assertIn(b"op_session", stdin)
+        self.assertIn(b"to_regclass", stdin)
 
     def test_s_migration_queue_goes_the_operator_way_and_drains_again(self) -> None:
         """vmdb.lock mode migration-queue (F92-R): preflight refuses while the portal scans the table too little, while a

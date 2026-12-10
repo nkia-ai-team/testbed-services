@@ -154,11 +154,16 @@ class TimingContracts(unittest.TestCase):
 # longest injection ends inside the interval: F81-R 07:00 - 20m, F92-R 07:20 - 20m. F86-R takes one more minute
 # (06:35 - 20m - 1m): its run re-probes for 30 s (PIN_PROBE_SECONDS) after the executor guard and before it arms, which
 # would end the longest interval at about 06:35:30; F92-R (15 s) and F81-R (6 s) keep wide margins to the 7 am load.
-EXPECTED_START_CAPS = {"F81-R": "06:40", "F86-R": "06:14", "F92-R": "07:00"}
+# F97-R (2026-12-10): the fault interval (inject ~ cleanup, max_injection_duration 20m) must stay out of KST 01:00-05:00
+# (01:10 statistics batch, 02:20-05:00 archive batch holding petition_history, 03:30 backup; the rename would queue
+# behind them). The registry keeps floor before cap and the longest injection inside the KST day, so the cap is
+# 24:00 - 20m - 1m (the run's remote probe, as F86-R): every injection ends before midnight, well before 01:00.
+EXPECTED_START_CAPS = {"F81-R": "06:40", "F86-R": "06:14", "F92-R": "07:00", "F97-R": "23:39"}
 # Start-time floor (2026-12-10): the start of each allowed fault interval (queue note, design sheet): F92-R 05:10 (sheet
 # §9-2, after the 02:20-05:00 archive batch), F81-R 05:40 (sheet §0, after the 4 am k6 iteration that ends about 05:37),
 # F86-R 05:40 (sheet §9 injection 05:40-06:15).
-EXPECTED_START_FLOORS = {"F81-R": "05:40", "F86-R": "05:40", "F92-R": "05:10"}
+# F97-R (2026-12-10): 05:00, the end of the night batches (window 05:00-23:39 with the cap above).
+EXPECTED_START_FLOORS = {"F81-R": "05:40", "F86-R": "05:40", "F92-R": "05:10", "F97-R": "05:00"}
 KST = timezone(timedelta(hours=9))
 
 

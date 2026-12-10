@@ -6183,7 +6183,8 @@
           "F90-R",
           "F38-P",
           "F92-R",
-          "F96-R"
+          "F96-R",
+          "F97-R"
         ]
       },
       "scenario_parameters": {
@@ -6267,6 +6268,15 @@
           "table": "department",
           "probe_index": "petition_receipt_no_key",
           "min_reads_per_min": 60
+        },
+        "F97-R": {
+          "host": "192.168.127.41",
+          "node": "db01",
+          "mode": "backfill-cancel",
+          "table": "petition_history",
+          "index_columns": "actor_id, created_at",
+          "copy_rows": 100000,
+          "min_writes_per_min": 60
         }
       },
       "scenario_levels": {}

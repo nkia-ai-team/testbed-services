@@ -1075,3 +1075,128 @@ op_remove_script() {
   if [[ "$(present)" == f && -s "$restore" ]]; then op_line sudo -u postgres psql -X -q -v ON_ERROR_STOP=1 -d "$db" -f "$restore"; fi
 }
 '''
+
+
+# vmdb.lock mode backfill-cancel (added for F97-R, the modes above stay as they were): an operator's online backfill,
+# run by hand and cancelled, through the operator path. The operator logs in to the database VM and, with
+# `sudo -u postgres psql`, starts the backfill of a new index the way online schema tools do it: a shadow table built
+# like the live one (CREATE TABLE _<table>_new (LIKE <table> INCLUDING ALL)), the new index on it, a first batch of rows
+# copied in key order. Then the operator cancels, and the cleanup step moves the live table to the hold name instead of
+# the shadow (ALTER TABLE <table> RENAME TO _<table>_old). Every statement of the running application that names the
+# table fails at once with 'relation "<table>" does not exist' (ERROR, in the server log the log monitor tails; a
+# prepared statement is parsed again by name after the rename, PostgreSQL 16 local trial); the statements that do not
+# name it run as before. The rows stay where they were, under the hold name. The sudo COMMAND= lines in auth.log are the
+# change's own trace; CREATE, ALTER and DROP are DDL lines of log_statement 'ddl' at LOG level, which stay in the server's
+# local log.
+#
+# No state file of its own: the change is three names in the catalog, which a reboot keeps, so state, cleanup and the
+# guard read the catalog (to_regclass of the live, hold and shadow names). Live alone is as installed; the hold name
+# without the live one is the change; a shadow left beside the live table (an operator session that stopped half way)
+# is neither and keeps recovery waiting until cleanup drops it. Cleanup has the operator move the table back and drop the
+# shadow; root does whatever is left. A catalog psql cannot read counts as the change still there: cleanup then keeps
+# the guard armed and recovery waits.
+#
+# A rename still waiting for its lock is the change too (review 13a, PostgreSQL 16 trial): the rename needs ACCESS
+# EXCLUSIVE, and when a transaction that holds the table outlives the operator session (its 300-second limit, or a run
+# the runner stops), the server keeps the rename waiting with its client gone and commits it once that transaction ends.
+# So the state counts the active backends whose statement is exactly that rename (pg_stat_activity), and the take-back
+# ends them (pg_terminate_backend) and waits until none is left before it reads and repairs the names. Otherwise cleanup
+# would see the live table, drop the shadow and disarm, and the rename would land afterwards with no guard.
+#
+# Preflight measures whether the change will hurt (principle 9): the portal has to write to the table at the contract's
+# rate now (the statistics collector's n_tup_ins over the probe window). Then, right before the guard and the operator,
+# it refuses while any session of the database holds a transaction open for more than 30 seconds: the rename would
+# queue behind it and stop every statement on the table (another failure, F60, F66). The copy reads the live table under
+# ACCESS SHARE only, which no statement of the portal waits for.
+BACKFILL_TABLES = {"petition_history": ("actor_id, created_at",)}
+BACKFILL_PROBE_SECONDS = 15
+
+
+# set -- <act> <table> <index columns> <copy rows> <min writes per minute> <probe seconds> <long transaction seconds>
+BACKFILL_BODY = vm.OPERATOR_FUNCTIONS + br'''act="$1"; table="$2"; columns="$3"; copy_rows="$4"; min_writes="$5"; probe="$6"; long_s="$7"
+job="bf-$table"
+db="${PETITION_DB:-petition}"
+pg_setpriv="${PG_SETPRIV:-setpriv}"
+probe="${BACKFILL_PROBE_SECONDS:-$probe}"
+shadow="_${table}_new"
+hold="_${table}_old"
+as_postgres() { "$pg_setpriv" --reuid=postgres --regid=postgres --init-groups --reset-env -- "$@"; }
+pq() { as_postgres psql -X -q -At -d "$db" -c "$1"; }
+rename_sql="ALTER TABLE $table RENAME TO $hold"
+pending_sql="SELECT count(*) FROM pg_stat_activity WHERE pid <> pg_backend_pid() AND state = 'active' AND query = '$rename_sql'"
+names_sql="SELECT (to_regclass('public.$table') IS NOT NULL)::int || '|' || (to_regclass('public.$hold') IS NOT NULL)::int || '|' || (to_regclass('public.$shadow') IS NOT NULL)::int || '|' || ($pending_sql)"
+# "<live>|<hold>|<shadow>|<renames waiting>": 1|0|0|0 as installed; 0|1|<0 or 1>|0 once the live table is under the hold
+# name; a rename still waiting for its lock (last field above 0) is the change on its way.
+names() { pq "$names_sql"; }
+state() {
+  local c
+  if ! c=$(names); then echo ours; return 0; fi
+  if [[ "${c##*|}" =~ ^[1-9][0-9]*$ ]]; then echo ours; return 0; fi
+  case "$c" in
+    "1|0|0|0") echo default ;;
+    "0|1|0|0"|"0|1|1|0") echo ours ;;
+    "1|0|1|0") echo shadow-left ;;
+    *) echo missing ;;
+  esac
+}
+written() { pq "SELECT coalesce(sum(n_tup_ins), 0) FROM pg_stat_user_tables WHERE relname = '$table' AND schemaname = 'public'"; }
+long_xacts() { pq "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() AND xact_start < now() - interval '$long_s seconds'"; }
+check() {
+  local c n a b t0 t1 per_min
+  command -v psql >/dev/null
+  [[ "$(pq 'SELECT 1')" == 1 ]] || { echo "psql cannot reach $db" >&2; exit 1; }
+  c=$(names) || { echo "cannot read the catalog for $table" >&2; exit 1; }
+  # Moved already, a rename waiting, or a shadow or hold left behind: not_default refuses next.
+  if [[ "$c" != "1|0|0|0" ]]; then return 0; fi
+  if [[ -z "$op_home" || ! -d "$op_home" ]]; then echo "no home for $operator" >&2; exit 1; fi
+  t0=$(date +%s%N); a=$(written)
+  sleep "$probe"
+  b=$(written); t1=$(date +%s%N)
+  per_min=$(( (b - a) * 60000000000 / (t1 - t0) ))
+  echo "$table alone, writes to it $(( b - a )) in $(( (t1 - t0) / 1000000 )) ms, ${per_min}/min (needs ${min_writes}/min)" >&2
+  if (( per_min < min_writes )); then echo "the portal writes too little to $table now; try at a busier hour" >&2; exit 1; fi
+  # Last, so that the window between this look and the operator's rename is as short as it can be.
+  n=$(long_xacts)
+  if (( n > 0 )); then echo "$n sessions hold a transaction open longer than $long_s s; the rename would queue behind them" >&2; exit 1; fi
+}
+# The take-back, as a script of its own (the guard's undo runs it as root; remove pipes it to bash): first the renames
+# still waiting for their lock are ended and gone (else one would land after the repair), then the live table back from
+# the hold name when only the hold stands, then the shadow dropped when the live table stands.
+repair_script() {
+  printf 'sp=%q; db=%q; table=%q; hold=%q; shadow=%q; pending_sql=%q\n' "$pg_setpriv" "$db" "$table" "$hold" "$shadow" "$pending_sql"
+  cat <<'BACKFILL_REPAIR'
+rq() { "$sp" --reuid=postgres --regid=postgres --init-groups --reset-env -- psql -X -q -At -d "$db" -c "$1" </dev/null; }
+if [[ "$(rq "$pending_sql")" != 0 ]]; then
+  rq "SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE pid <> pg_backend_pid() AND state = 'active' AND query = 'ALTER TABLE $table RENAME TO $hold'" >/dev/null
+  for _ in $(seq 1 20); do [[ "$(rq "$pending_sql")" == 0 ]] && break; sleep 0.5; done
+  [[ "$(rq "$pending_sql")" == 0 ]]
+fi
+live=$(rq "SELECT to_regclass('public.$table') IS NOT NULL")
+if [[ "$live" == f && "$(rq "SELECT to_regclass('public.$hold') IS NOT NULL")" == t ]]; then
+  rq "ALTER TABLE $hold RENAME TO $table" >/dev/null
+  live=t
+fi
+if [[ "$live" == t && "$(rq "SELECT to_regclass('public.$shadow') IS NOT NULL")" == t ]]; then
+  rq "DROP TABLE $shadow" >/dev/null
+fi
+BACKFILL_REPAIR
+}
+undo_body() { repair_script; }
+apply() { echo "an operator change goes through the operator session" >&2; exit 2; }
+# What is left after the operator's undo (or all of it when the operator session could not run): root moves the table
+# back and drops the shadow.
+remove() { if [[ "$(state)" != default ]]; then repair_script | bash -euo pipefail; fi; }
+# The operator's commands: psql as the database's own account, one statement each.
+op_apply_script() {
+  op_line sudo -u postgres psql -X -d "$db" -c "CREATE TABLE $shadow (LIKE $table INCLUDING ALL)"
+  op_line sudo -u postgres psql -X -d "$db" -c "CREATE INDEX ON $shadow ($columns)"
+  op_line sudo -u postgres psql -X -d "$db" -c "INSERT INTO $shadow SELECT * FROM $table ORDER BY 1 LIMIT $copy_rows"
+  op_line sudo -u postgres psql -X -d "$db" -c "ALTER TABLE $table RENAME TO $hold"
+}
+op_remove_script() {
+  local live held shadowed waiting
+  IFS='|' read -r live held shadowed waiting < <(names)
+  if [[ "$live" == 0 && "$held" == 1 ]]; then op_line sudo -u postgres psql -X -d "$db" -c "ALTER TABLE $hold RENAME TO $table"; fi
+  if [[ "$shadowed" == 1 ]]; then op_line sudo -u postgres psql -X -d "$db" -c "DROP TABLE $shadow"; fi
+}
+'''

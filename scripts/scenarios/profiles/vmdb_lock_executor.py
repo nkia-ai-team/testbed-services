@@ -122,6 +122,15 @@ CONTRACTS: dict[str, dict[str, Any]] = {
         "probe_index": "petition_receipt_no_key",
         "min_reads_per_min": 60,
     },
+    "F97-R": {
+        "host": "192.168.127.41",
+        "node": "db01",
+        "mode": "backfill-cancel",
+        "table": "petition_history",
+        "index_columns": "actor_id, created_at",
+        "copy_rows": 100000,
+        "min_writes_per_min": 60,
+    },
 }
 KEYS = {"host", "node", "unit", "description", "app_name", "table", "lock_mode", "runtime_seconds"}
 DROP_INDEX_KEYS = {"host", "node", "mode", "table", "index", "load_pct", "max_reads_per_min"}
@@ -136,8 +145,9 @@ QUEUE_KEYS = {"host", "node", "mode", "unit", "description", "app_name", "tables
 EXPORT_PIN_KEYS = {"host", "node", "mode", "unit", "description", "app_name", "pin", "tables", "out_dir",
                    "min_pinned_rows", "max_reads_per_min", "runtime_seconds"}
 TABLE_DROP_KEYS = {"host", "node", "mode", "table", "probe_index", "min_reads_per_min"}
+BACKFILL_KEYS = {"host", "node", "mode", "table", "index_columns", "copy_rows", "min_writes_per_min"}
 MODES = ("drop-index", "export", "sequence-rewind", "login-disable", "column-rename", "read-only-default",
-         "migration-queue", "export-pin", "table-drop")
+         "migration-queue", "export-pin", "table-drop", "backfill-cancel")
 
 
 def check_drop_index(p: dict[str, Any]) -> list[str]:
@@ -389,6 +399,34 @@ def check_table_drop(p: dict[str, Any]) -> list[str]:
     return [p["table"], p["probe_index"], str(reads), str(db.TABLE_PROBE_SECONDS), str(db.LONG_XACT_SECONDS)]
 
 
+# Mode backfill-cancel (added for F97-R, the modes above stay as they were): an operator's online backfill, started by
+# hand and then cancelled, through the operator path. The operator logs in to the database VM and, with
+# `sudo -u postgres psql`, builds a shadow copy of one application table with the new index (CREATE TABLE ... (LIKE ...
+# INCLUDING ALL), CREATE INDEX, a first batch of rows), then cancels; the cleanup step moves the live table to the hold
+# name instead of the shadow (ALTER TABLE <table> RENAME TO _<table>_old) (vmdb_executor_common BACKFILL_BODY). Preflight
+# refuses unless the live table stands alone (no hold, no shadow), no transaction has been open for long and the portal
+# writes to the table at the contract's rate now. Cleanup has the operator move the table back and drop the shadow, and
+# the executor does whatever is left as root.
+#
+# F97-R (GitHub 2026-07-24 rebuilt on the civil-petition testbed): the petition history table moves to the hold name.
+# Submissions and staff actions write a history row in their transaction, so both answer 503 within milliseconds
+# ('relation "petition_history" does not exist'); lookups, lists, searches, the staff inbox, statistics and logins run
+# as before, and the rows wait under the hold name.
+def check_backfill_cancel(p: dict[str, Any]) -> list[str]:
+    vm.exact_keys(p, BACKFILL_KEYS, PROFILE_ID)
+    node = vm.vm_named(p, ("db",))
+    if node != vm.testbed_of(p).role_vm("db"):
+        raise ExecutorError("vmdb executors run on the testbed's database VM")
+    if p["table"] not in db.BACKFILL_TABLES:
+        raise ExecutorError(f"table must be one of {tuple(db.BACKFILL_TABLES)}")
+    if p["index_columns"] not in db.BACKFILL_TABLES[p["table"]]:
+        raise ExecutorError(f"index_columns must be one of {db.BACKFILL_TABLES[p['table']]}")
+    rows = vm.integer(p["copy_rows"], "copy_rows", 1000, 500000)
+    writes = vm.integer(p["min_writes_per_min"], "min_writes_per_min", 10, 3000)
+    return [p["table"], p["index_columns"], str(rows), str(writes), str(db.BACKFILL_PROBE_SECONDS),
+            str(db.LONG_XACT_SECONDS)]
+
+
 def check_parameters(p: dict[str, Any]) -> list[str]:
     if isinstance(p, dict) and "mode" in p:
         if p["mode"] not in MODES:
@@ -409,6 +447,8 @@ def check_parameters(p: dict[str, Any]) -> list[str]:
             return check_export_pin(p)
         if p["mode"] == "table-drop":
             return check_table_drop(p)
+        if p["mode"] == "backfill-cancel":
+            return check_backfill_cancel(p)
         return check_drop_index(p)
     vm.exact_keys(p, KEYS, PROFILE_ID)
     head = db.common_args(p)
@@ -450,6 +490,8 @@ def build_invocation(plan: dict[str, Any], action: str) -> tuple[list[str], byte
         return vm.vm_invocation(plan, action, p, db.EXPORT_PIN_BODY, args)
     if p.get("mode") == "table-drop":
         return vm.vm_invocation(plan, action, p, db.TABLE_DROP_BODY, args, vm.operator_dispatch())
+    if p.get("mode") == "backfill-cancel":
+        return vm.vm_invocation(plan, action, p, db.BACKFILL_BODY, args, vm.operator_dispatch())
     return vm.vm_invocation(plan, action, p, db.NODE_BODY, args)
 
 

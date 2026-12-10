@@ -199,6 +199,37 @@ while (( $# )); do case "$1" in -c) sql="$2"; shift 2 ;; -d) shift 2 ;; -f) sql=
 if [[ -z "$sql" && ! -t 0 ]]; then sql=$(cat); sql="${sql//$'\n'/ }"; fi
 printf '%s|%s\n' "${PGAPPNAME:-}" "$sql" >>"$VM_SANDBOX/psql-log"
 case "$sql" in
+  # vmdb.lock mode backfill-cancel: the names of petition_history are the file bf-names "<live>|<hold>|<shadow>"
+  # (absent = 1|0|0, as installed); FAKE_BF_UNREADABLE for a catalog psql cannot read. The operator's CREATE TABLE of the
+  # shadow, RENAME of the live table to the hold name and back, DROP of the shadow move the three fields; CREATE INDEX and
+  # the copy answer as psql does. These come before table-drop's to_regclass line, which they would match.
+  # A rename still waiting for its lock is the file bf-pending (absent = 0, the backends whose statement is the rename);
+  # pg_terminate_backend of them empties it, unless FAKE_BF_PENDING_STAYS (a backend that will not go).
+  "SELECT count(*) FROM pg_stat_activity WHERE pid <> pg_backend_pid() AND state = 'active' AND query = 'ALTER TABLE petition_history RENAME TO _petition_history_old'")
+    if [[ -n "${FAKE_BF_UNREADABLE:-}" ]]; then exit 2; fi
+    cat "$VM_SANDBOX/bf-pending" 2>/dev/null || echo 0 ;;
+  *"pg_terminate_backend(pid)"*"query = 'ALTER TABLE petition_history RENAME TO _petition_history_old'"*)
+    n=$(cat "$VM_SANDBOX/bf-pending" 2>/dev/null || echo 0)
+    if [[ -z "${FAKE_BF_PENDING_STAYS:-}" ]]; then echo 0 >"$VM_SANDBOX/bf-pending"; fi
+    echo "$n" ;;
+  *"SELECT (to_regclass('public.petition_history') IS NOT NULL)::int"*) if [[ -n "${FAKE_BF_UNREADABLE:-}" ]]; then exit 2; fi
+    printf '%s|%s\n' "$(cat "$VM_SANDBOX/bf-names" 2>/dev/null || echo "1|0|0")" "$(cat "$VM_SANDBOX/bf-pending" 2>/dev/null || echo 0)" ;;
+  "SELECT to_regclass('public.petition_history') IS NOT NULL"|"SELECT to_regclass('public._petition_history_old') IS NOT NULL"|"SELECT to_regclass('public._petition_history_new') IS NOT NULL")
+    if [[ -n "${FAKE_BF_UNREADABLE:-}" ]]; then exit 2; fi
+    IFS='|' read -r bl bh bs < <(cat "$VM_SANDBOX/bf-names" 2>/dev/null || echo "1|0|0")
+    case "$sql" in *"_old')"*) v=$bh ;; *"_new')"*) v=$bs ;; *) v=$bl ;; esac
+    if [[ "$v" == 1 ]]; then echo t; else echo f; fi ;;
+  "CREATE TABLE _petition_history_new (LIKE petition_history INCLUDING ALL)"|"INSERT INTO _petition_history_new SELECT "*|"CREATE INDEX ON _petition_history_new "*|"ALTER TABLE petition_history RENAME TO _petition_history_old"|"ALTER TABLE _petition_history_old RENAME TO petition_history"|"DROP TABLE _petition_history_new")
+    IFS='|' read -r bl bh bs < <(cat "$VM_SANDBOX/bf-names" 2>/dev/null || echo "1|0|0")
+    case "$sql" in
+      "CREATE TABLE "*) if [[ "$bs" == 1 ]]; then echo 'ERROR:  relation "_petition_history_new" already exists' >&2; exit 3; fi; bs=1; echo "CREATE TABLE" ;;
+      "CREATE INDEX "*) echo "CREATE INDEX" ;;
+      "INSERT INTO "*) echo "INSERT 0 ${FAKE_BF_COPIED:-100000}" ;;
+      "ALTER TABLE petition_history RENAME"*) if [[ "$bl" != 1 ]]; then echo 'ERROR:  relation "petition_history" does not exist' >&2; exit 3; fi; bl=0; bh=1; echo "ALTER TABLE" ;;
+      "ALTER TABLE _petition_history_old RENAME"*) if [[ "$bh" != 1 || "$bl" == 1 ]]; then echo 'ERROR:  cannot rename' >&2; exit 3; fi; bl=1; bh=0; echo "ALTER TABLE" ;;
+      "DROP TABLE "*) if [[ "$bs" != 1 ]]; then echo 'ERROR:  table "_petition_history_new" does not exist' >&2; exit 3; fi; bs=0; echo "DROP TABLE" ;;
+    esac
+    printf '%s|%s|%s\n' "$bl" "$bh" "$bs" >"$VM_SANDBOX/bf-names" ;;
   # vmdb.lock mode table-drop: the table is there while the file tbl-present says t (absent = t); the foreign keys that
   # point at it are validated while tbl-valid says 3 (absent = 3, the three keys of department), gone at 0.
   # FAKE_TBL_UNREADABLE for a catalog psql cannot read. psql -f of the copy (pg_dump's CREATE TABLE) brings both back and
