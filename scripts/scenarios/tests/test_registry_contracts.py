@@ -173,7 +173,8 @@ class RegistryContractTests(unittest.TestCase):
         # 2026-12-09: 160 → 161. F55-P(후보) 추가. vm.service 에 새 동작 rollout-add 와 계약(프로파일 수는 그대로).
         # 2026-12-09: 161 → 162. F94-R(후보) 추가. vm.service 기존 동작 config 에 websvr01 계약(프로파일 수는 그대로).
         # 2026-12-09: 162 → 163. F95-R(후보) 추가. router.config 에 선택 키 links 와 첫 계약(프로파일 수는 그대로).
-        self.assertEqual(len(self.catalog["scenarios"]), 163)
+        # 2026-12-10: 163 → 164. F96-R(후보) 추가. vmdb.lock 에 새 모드 table-drop 과 계약(프로파일 수는 그대로).
+        self.assertEqual(len(self.catalog["scenarios"]), 164)
         # 2026-11-19: 시나리오 수는 그대로. 프로파일 36 → 48(civil-petition VM 실행기 12개 신설, v4 T4S. 계약 0개라 시나리오가 아직 쓰지 않는다).
         self.assertEqual(len(self.profiles["profiles"]), 48)
         known = set(self.profiles["profiles"])
@@ -423,6 +424,8 @@ class RegistryContractTests(unittest.TestCase):
             "F94-R",
             # 2026-12-09: 민원 포털(civil-petition) 라우터 rt-core01 에서 운영자가 점검 작업 중 WAS 쪽 인터페이스 ens20 을 관리상 내려(sudo ip link set dev ens20 down) WAS 망 경로가 사라지고 web01 Apache 균형기가 두 WAS 에 닿지 못해 포털 요청 대부분이 5xx, 두 WAS 는 관제에서도 사라짐(Meta 2021-10-04 재구성, router.config 에 선택 키 links 와 첫 계약). 새 후보, 설계 강도 1단 고정 evaluation.
             "F95-R",
+            # 2026-12-10: SMS 전용 민원 포털(civil-petition-sms) DB 서버 dbsvr01 에서 운영자가 다른 DB 에 돌리려던 마이그레이션의 첫 단계로 부서 표를 외래 키와 함께 지워(DROP TABLE department CASCADE) 부서 이름을 붙이는 접수번호 조회와 부서별 통계가 503(Resend 2024-02-21 재구성, F35-H 의 VM 판, vmdb.lock 새 모드 table-drop 과 계약). 새 후보, 설계 강도 1단 고정 evaluation.
+            "F96-R",
         }
         for scenario in self.catalog["scenarios"]:
             plan = compile_plan_module.compile_plan(scenario["slug"])
@@ -1027,6 +1030,8 @@ class RegistryContractTests(unittest.TestCase):
             "F94-R",
             # 2026-12-09: 민원 포털(civil-petition) 라우터 rt-core01 에서 운영자가 점검 작업 중 WAS 쪽 인터페이스 ens20 을 관리상 내려(sudo ip link set dev ens20 down) WAS 망 경로가 사라지고 web01 Apache 균형기가 두 WAS 에 닿지 못해 포털 요청 대부분이 5xx, 두 WAS 는 관제에서도 사라짐(Meta 2021-10-04 재구성, router.config 에 선택 키 links 와 첫 계약). 새 후보, 설계 강도 1단 고정 evaluation.
             "F95-R",
+            # 2026-12-10: SMS 전용 민원 포털(civil-petition-sms) DB 서버 dbsvr01 에서 운영자가 다른 DB 에 돌리려던 마이그레이션의 첫 단계로 부서 표를 외래 키와 함께 지워(DROP TABLE department CASCADE) 부서 이름을 붙이는 접수번호 조회와 부서별 통계가 503(Resend 2024-02-21 재구성, F35-H 의 VM 판, vmdb.lock 새 모드 table-drop 과 계약). 새 후보, 설계 강도 1단 고정 evaluation.
+            "F96-R",
             },
         )
         self.assertEqual(
@@ -1275,6 +1280,8 @@ class RegistryContractTests(unittest.TestCase):
             "F94-R",
             # 2026-12-09: 민원 포털(civil-petition) 라우터 rt-core01 에서 운영자가 점검 작업 중 WAS 쪽 인터페이스 ens20 을 관리상 내려(sudo ip link set dev ens20 down) WAS 망 경로가 사라지고 web01 Apache 균형기가 두 WAS 에 닿지 못해 포털 요청 대부분이 5xx, 두 WAS 는 관제에서도 사라짐(Meta 2021-10-04 재구성, router.config 에 선택 키 links 와 첫 계약). 새 후보, 설계 강도 1단 고정 evaluation.
             "F95-R",
+            # 2026-12-10: SMS 전용 민원 포털(civil-petition-sms) DB 서버 dbsvr01 에서 운영자가 다른 DB 에 돌리려던 마이그레이션의 첫 단계로 부서 표를 외래 키와 함께 지워(DROP TABLE department CASCADE) 부서 이름을 붙이는 접수번호 조회와 부서별 통계가 503(Resend 2024-02-21 재구성, F35-H 의 VM 판, vmdb.lock 새 모드 table-drop 과 계약). 새 후보, 설계 강도 1단 고정 evaluation.
+            "F96-R",
             ],
         )
         for scenario in self.catalog["scenarios"]:
@@ -1512,8 +1519,9 @@ class RegistryContractTests(unittest.TestCase):
         # 2026-12-09: F55-P(후보, 고정 evaluation, 민원 포털 운영자 WAS 요청 한도 필터)가 끝에 붙어 F88-R 이 끝 5개에서 빠졌다.
         # 2026-12-09: F94-R(후보, 고정 evaluation, SMS 전용 민원 포털 운영자 웹 서버 균형기 차단 조건)이 끝에 붙어 F89-R 이 끝 5개에서 빠졌다.
         # 2026-12-09: F95-R(후보, 고정 evaluation, 민원 포털 운영자 라우터 WAS 쪽 인터페이스 내림)이 끝에 붙어 F90-R 이 끝 5개에서 빠졌다.
+        # 2026-12-10: F96-R(후보, 고정 evaluation, SMS 전용 민원 포털 운영자 부서 표 삭제)이 끝에 붙어 F38-P 가 끝 5개에서 빠졌다.
         self.assertEqual(self.controllers["live_scenario_ids"][-5:],
-                         ["F38-P", "F92-R", "F55-P", "F94-R", "F95-R"])
+                         ["F92-R", "F55-P", "F94-R", "F95-R", "F96-R"])
 
     def test_every_live_primary_plan_binds_controller_levels_for_runtime_apply(self) -> None:
         catalog_by_id = {item["id"]: item for item in self.catalog["scenarios"]}

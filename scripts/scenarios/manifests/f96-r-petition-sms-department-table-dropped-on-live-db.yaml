@@ -1,0 +1,269 @@
+{
+  "schema_version": "1.0",
+  "id": "F96-R",
+  "slug": "f96-r-petition-sms-department-table-dropped-on-live-db",
+  "readiness": "ready",
+  "stage": "candidate",
+  "authoritative_sources": {
+    "catalog": "scripts/scenarios/catalog.json",
+    "execution_matrix": "docs/spec-scenario-execution-matrix.md"
+  },
+  "injection": {
+    "location": "civil-petition-sms dbsvr01",
+    "matrix_location_transport": "V/ssh vmdb.lock(civil-petition-sms dbsvr01, 실행기 opsjob 이 상시 관리 연결로 preflight 의 표 상태와 행 수, 30초 넘게 열린 트랜잭션 없음, 접수번호 조회(petition_receipt_no_key idx_scan) 분당 60 이상 확인, 사본(pg_dump 와 외래 키 셋, /var/lib/postgresql/department.sql, postgres 만 읽음, 행 수 대조)과 외래 키 목록을 쓰고 가드(표가 없으면 사본으로 되살림)를 먼저 건 뒤 운영자 sysop 이 운영자 단말에서 새 ssh 로그인으로 sudo -u postgres psql, 새 모드 table-drop)",
+    "transport": "ssh",
+    "profile_refs": [
+      "injector-profiles/vmdb.lock"
+    ]
+  },
+  "execution": {
+    "preflight_ids": [
+      "catalog-integrity",
+      "canonical-kubeconfig",
+      "global-dirty-lease",
+      "baseline-clean-window",
+      "target-health",
+      "profile-prerequisites",
+      "transport-ssh-access",
+      "db-inverse-ddl-ready"
+    ],
+    "controller": {
+      "dispatcher_mode": "trusted",
+      "live_enabled": true,
+      "binding": {
+        "primary_ref": "vmdb.lock",
+        "companion_refs": [],
+        "approved_profile_id": "vmdb.lock"
+      },
+      "runtime": {
+        "mode": "evaluation",
+        "tick_interval": "15s",
+        "settle_after_change": "30s",
+        "max_injection_duration": "20m",
+        "preflight": [
+          "coordinator-clean",
+          "clean-window",
+          "baseline-traffic",
+          "target-health",
+          "vm-sms-entry-health"
+        ],
+        "baseline": {
+          "clean_window": "30m",
+          "required": [
+            {
+              "check": "coordinator-clean"
+            },
+            {
+              "check": "clean-window"
+            },
+            {
+              "check": "baseline-traffic"
+            },
+            {
+              "check": "target-health"
+            },
+            {
+              "check": "vm-sms-entry-health"
+            }
+          ]
+        },
+        "profile": {
+          "kind": "fixed",
+          "levels": [
+            {
+              "id": "approved-fixed-f96-r",
+              "parameters": {
+                "host": "192.168.133.31",
+                "node": "dbsvr01",
+                "mode": "table-drop",
+                "table": "department",
+                "probe_index": "petition_receipt_no_key",
+                "min_reads_per_min": 60
+              },
+              "min_hold": "10m",
+              "settle": "60s",
+              "timeout": "15m"
+            }
+          ]
+        },
+        "observations": [
+          {
+            "id": "entry_status",
+            "adapter": "http_probe",
+            "query_id": "http.entry_health",
+            "parameters": {
+              "domain": "civil-petition-sms"
+            },
+            "_note": "SMS 전용 민원 포털 상주 부하기(loadgen VM)의 마지막 민원 신청 상태. 신청은 부서 표를 부르지 않고(INSERT 에 부서 번호만 넣으며 그것을 확인하던 외래 키도 함께 지워진다) 장애 내내 평시처럼 200 이다. 기다리는 꼴이 없어 0(10초 안에 응답 없음)은 웹 서버나 진입 경로가 죽었을 때만 나온다",
+            "freshness": "15s"
+          },
+          {
+            "id": "target_health",
+            "adapter": "http_probe",
+            "query_id": "http.target_health",
+            "freshness": "15s",
+            "_note": "전역 회복 조건(다른 테스트베드 진입). 이 시나리오는 건드리지 않는다"
+          },
+          {
+            "id": "submit_nonok_rate",
+            "adapter": "loadgen_summary",
+            "query_id": "loadgen.write_step_status_rate",
+            "parameters": {
+              "domain": "civil-petition-sms"
+            },
+            "_note": "상주 부하의 민원 신청(쓰기 단계 submit, 여정 8%) 비정상 비율. 판정에 쓰지 않고 회복 조건과 기록에만 쓴다. 신청은 부서 표를 부르지 않아 평시 약 0, 장애 중에도 약 0 이다(설계 예상, 첫 실행 확인)",
+            "freshness": "30s"
+          },
+          {
+            "id": "lookup_nonok_rate",
+            "adapter": "loadgen_summary",
+            "query_id": "loadgen.read_step_status_rate",
+            "parameters": {
+              "domain": "civil-petition-sms"
+            },
+            "_note": "상주 부하의 접수번호 조회(읽기 단계 lookup, baseline 여정 30% 와 2026-12-09 부터 더한 browse 여정 45%, 로그인 없음: SELECT 가 department 를 JOIN 해 부서 이름을 붙임) 비정상 비율. 로그인이 필요 없어 장애 중에도 가상 사용자가 조회를 계속 보낸다. 평시 창별 값은 없는 번호 1% 의 404 때문인데, 새 평시는 저점(KST 4시)에도 30초 창 조회가 약 170~180건이라 창별 최대가 약 0.04~0.05 다(이항 계산, F90-R 과 같은 관측). 부서 표가 없는 동안 1.0(없는 번호도 SELECT 가 먼저 거절되어 503)",
+            "freshness": "30s"
+          },
+          {
+            "id": "achieved_rps",
+            "adapter": "loadgen_summary",
+            "query_id": "loadgen.achieved_rps",
+            "parameters": {
+              "domain": "civil-petition-sms"
+            },
+            "freshness": "30s"
+          }
+        ],
+        "success": {
+          "all": [
+            {
+              "id": "lookups-failing",
+              "observation": "lookup_nonok_rate",
+              "op": "gte",
+              "value": 0.5,
+              "_note": "접수번호 조회가 없는 relation department 로 503"
+            }
+          ],
+          "consecutive_ticks": 3,
+          "_note": "조회 SELECT 가 JOIN 하는 부서 표가 없으므로 조회는 모두 실패한다(설계 예상 1.0, 문턱 0.5 는 평시 창별 최대와 멀다). 조회는 로그인이 필요 없어 새 평시(2026-12-09) 저점 KST 4시에도 30초 창에 약 170~180건, 피크 16시에 약 1,080건이 들어온다. min_hold 10m 은 피해와 원인 흔적(dbsvr01 auth.log 감시의 운영자 sudo psql DROP TABLE 줄, websvr01 접근 로그의 조회와 부서 통계 경로 503, wassvr02 앱 로그 ERROR, 전달되면 PostgreSQL 로그 감시의 없는 relation ERROR)이 쌓일 길이다"
+        },
+        "must_rule_out": {
+          "any": [
+            {
+              "id": "load-not-delivered",
+              "observation": "achieved_rps",
+              "op": "lt",
+              "value": 2.0,
+              "_note": "상주 부하 저점(KST 4시) 목표 5rps 의 40%. 부하가 실제로 끊겼을 때만 발화한다(빠른 503 은 도착률을 바꾸지 않는다)"
+            }
+          ],
+          "consecutive_ticks": 2
+        },
+        "abort": {
+          "any": [
+            {
+              "id": "entry-unreachable",
+              "observation": "entry_status",
+              "op": "eq",
+              "value": 0
+            }
+          ],
+          "consecutive_ticks": 2
+        },
+        "recovery": {
+          "all": [
+            {
+              "id": "target-recovered",
+              "observation": "target_health",
+              "op": "eq",
+              "value": 200
+            },
+            {
+              "id": "entry-recovered",
+              "observation": "entry_status",
+              "op": "eq",
+              "value": 200
+            },
+            {
+              "id": "submissions-recovered",
+              "observation": "submit_nonok_rate",
+              "op": "lt",
+              "value": 0.1,
+              "_note": "평시 신청 비정상은 약 0. 장애 중에도 약 0 이라(신청은 부서 표를 부르지 않음) 회복을 늦추지 않는다"
+            },
+            {
+              "id": "lookups-recovered",
+              "observation": "lookup_nonok_rate",
+              "op": "lt",
+              "value": 0.1,
+              "_note": "평시 창별 비정상 비율은 없는 번호 1% 때문에 새 평시(2026-12-09) 저점 30초 창에서 최대 약 0.04~0.05 라 0.1 과 멀다. 장애 중 값은 1.0"
+            }
+          ],
+          "consecutive_ticks": 2,
+          "timeout": "10m",
+          "_note": "cleanup 은 운영자가 다시 로그인해 변경 전에 떠 둔 사본으로 표를 되살린다(psql -f: 표, 300행, 기본 키를 한 트랜잭션에, 외래 키 셋을 NOT VALID 로 더한 뒤 검증. 로컬 PostgreSQL 16 시험 0.15초). 못 하면 root 가 같은 사본으로. 다음 문장부터 표가 있어 조회와 통계가 바로 200 이다(PgJDBC 의 서버 쪽 준비된 문장도 다시 계획된다, 로컬 시험). entry_status 200 은 그 뒤의 첫 신청이다"
+        },
+        "cleanup": {
+          "required": true,
+          "order": "reverse",
+          "timeout": "15m"
+        },
+        "capture": {
+          "enabled": true,
+          "pre_window": "10m",
+          "post_window": "20m",
+          "model_snapshot": "/var/lib/lucida/ai-models/stream-anomaly/global/v1/model.json",
+          "create_golden_anomaly": false
+        }
+      }
+    }
+  },
+  "actions": {
+    "plan": {
+      "mode": "dry-run",
+      "mutation": false,
+      "adapter_refs": [
+        "vmdb.lock"
+      ]
+    },
+    "run": {
+      "mode": "dry-run",
+      "mutation": false,
+      "requires_preflight": true,
+      "adapter_refs": [
+        "vmdb.lock"
+      ]
+    },
+    "cleanup": {
+      "mode": "dry-run",
+      "mutation": false,
+      "required": true,
+      "order": "reverse",
+      "recovery_gate": true,
+      "adapter_refs": [
+        "vmdb.lock"
+      ]
+    }
+  },
+  "prerequisite_gate": {
+    "state": "satisfied",
+    "required": false,
+    "description": "none",
+    "live_allowed": true
+  },
+  "capture_policy": {
+    "policy_ref": "focused-window-v1",
+    "time_basis": "UTC",
+    "t1": "earliest-actual-effect-start",
+    "t2": "latest-load-end-or-fault-release",
+    "query_window": "[t1-10m,t2+20m]",
+    "export_not_before": "t2+20m",
+    "model_snapshot": "/var/lib/lucida/ai-models/stream-anomaly/global/v1/model.json@t2+20m",
+    "create_golden_anomaly": false,
+    "allowed_case_labels": [
+      "calibration",
+      "evaluation",
+      "failed"
+    ]
+  }
+}

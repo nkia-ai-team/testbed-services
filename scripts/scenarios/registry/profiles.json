@@ -6182,7 +6182,8 @@
           "F89-R",
           "F90-R",
           "F38-P",
-          "F92-R"
+          "F92-R",
+          "F96-R"
         ]
       },
       "scenario_parameters": {
@@ -6258,6 +6259,14 @@
           "migration_unit": "petition-schema-update",
           "min_reads_per_min": 300,
           "runtime_seconds": 1500
+        },
+        "F96-R": {
+          "host": "192.168.133.31",
+          "node": "dbsvr01",
+          "mode": "table-drop",
+          "table": "department",
+          "probe_index": "petition_receipt_no_key",
+          "min_reads_per_min": 60
         }
       },
       "scenario_levels": {}

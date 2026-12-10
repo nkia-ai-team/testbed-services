@@ -203,6 +203,15 @@
       "requested_at": "2026-12-09",
       "attempts": 0,
       "status": "waiting"
+    },
+    {
+      "scenario_id": "F96-R",
+      "reason": "new",
+      "note": "새 시나리오 첫 검증. 녹화 시각: 장애 구간(주입 ~ cleanup, 약 14분)이 KST 01:05 ~ 01:20 과 02:00 ~ 05:00 밖에 들게 한다(01:10 통계 배치의 약 5초 문장, 02:20 ~ 05:00 야간 보관 배치의 긴 트랜잭션, 03:30 백업. DROP 에 lock_timeout 이 없어 앞선 트랜잭션을 기다리는 동안 신청을 포함한 petition 경로가 함께 멈춘다). preflight 의 분당 조회 60 은 새 평시 저점에도 통과하므로 이 시각 조건이 지킨다. 피해가 비율(조회 거의 모두 5xx)이라 그 밖의 시각은 어디든 된다. 설계 조사는 119 조회와 로컬 PostgreSQL 16 시험만 했고 VM 에 접속하지 않았다. 첫 실행 확인: (1) dbsvr01 auth.log 감시의 운영자 sudo 줄 꼴(DROP TABLE department CASCADE 가 그대로 보이는지, cleanup 의 psql -f 줄), (2) dbsvr01 에 사본(/var/lib/postgresql/department.sql)이 써지는지(postgres 홈이 있는지)와 cleanup 뒤 지워지는지, (3) websvr01 접근 로그 감시(d4394f56)의 5xx 가 조회와 부서 통계 경로에 몰리고 신청 경로에 없는지, 분당 전달 상한(약 1,450줄)으로 밀리는지, (4) wassvr02 앱 로그 감시(c97d51e4)의 'database access failed' ERROR 와 예외 줄 문구, (5) 11-30 뒤 0줄인 감시의 전달: dbsvr01 PostgreSQL 로그(0fb375aa), wassvr01 앱 로그(d2063720). 0fb375aa 가 줄을 안 보내면 정답지 accept 의 0fb375aa 와 must_support 4번을 사람이 다시 본다, (6) DROP 이 바로 끝났는지(서버 로컬 로그의 DDL LOG 줄과 첫 ERROR 시각 차이), (7) 신청 비정상 비율이 장애 중 약 0 인지, (8) cleanup 뒤 외래 키 셋이 검증된 채 돌아오고(state default) 다음 조회부터 200 인지",
+      "requested_by": "testbed-scenario-create",
+      "requested_at": "2026-12-10",
+      "attempts": 0,
+      "status": "waiting"
     }
   ]
 }

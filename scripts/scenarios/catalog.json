@@ -2048,6 +2048,18 @@
       "load_mode": "fixed",
       "injection_location": "civil-petition rt-core01",
       "prerequisite": ""
+    },
+    {
+      "id": "F96-R",
+      "slug": "f96-r-petition-sms-department-table-dropped-on-live-db",
+      "profiles": [
+        "vmdb.lock"
+      ],
+      "readiness": "ready",
+      "stage": "candidate",
+      "load_mode": "fixed",
+      "injection_location": "civil-petition-sms dbsvr01",
+      "prerequisite": ""
     }
   ]
 }

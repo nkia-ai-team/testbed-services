@@ -194,11 +194,32 @@ esac
 
 PSQL = r'''#!/usr/bin/env bash
 sql=""
-while (( $# )); do case "$1" in -c) sql="$2"; shift 2 ;; -d) shift 2 ;; *) shift ;; esac; done
+while (( $# )); do case "$1" in -c) sql="$2"; shift 2 ;; -d) shift 2 ;; -f) sql=$(cat "$2"); sql="${sql//$'\n'/ }"; shift 2 ;; *) shift ;; esac; done
 # vmdb.lock mode export: the job's script comes on stdin (psql reads a file of statements); every other call uses -c.
 if [[ -z "$sql" && ! -t 0 ]]; then sql=$(cat); sql="${sql//$'\n'/ }"; fi
 printf '%s|%s\n' "${PGAPPNAME:-}" "$sql" >>"$VM_SANDBOX/psql-log"
 case "$sql" in
+  # vmdb.lock mode table-drop: the table is there while the file tbl-present says t (absent = t); the foreign keys that
+  # point at it are validated while tbl-valid says 3 (absent = 3, the three keys of department), gone at 0.
+  # FAKE_TBL_UNREADABLE for a catalog psql cannot read. psql -f of the copy (pg_dump's CREATE TABLE) brings both back and
+  # fails while the table is there; VALIDATE CONSTRAINT brings the keys back; FAKE_DEPT_ROWS rows (default 300).
+  *"SELECT to_regclass('public."*"IS NOT NULL"*) if [[ -n "${FAKE_TBL_UNREADABLE:-}" ]]; then exit 2; fi
+    cat "$VM_SANDBOX/tbl-present" 2>/dev/null || echo t ;;
+  *"pg_get_constraintdef(c.oid) FROM pg_constraint c WHERE c.contype = 'f'"*)
+    if [[ "$(cat "$VM_SANDBOX/tbl-present" 2>/dev/null || echo t)" == t && "$(cat "$VM_SANDBOX/tbl-valid" 2>/dev/null || echo 3)" == 3 ]]; then
+      printf '%s\n' "app_user|app_user_dept_id_fkey|FOREIGN KEY (dept_id) REFERENCES department(dept_id)" \
+        "petition|petition_dept_id_fkey|FOREIGN KEY (dept_id) REFERENCES department(dept_id)" \
+        "stats_dept_monthly|stats_dept_monthly_dept_id_fkey|FOREIGN KEY (dept_id) REFERENCES department(dept_id)"
+    fi ;;
+  *"SELECT convalidated FROM pg_constraint WHERE conname"*) if [[ -n "${FAKE_TBL_UNREADABLE:-}" ]]; then exit 2; fi
+    if [[ "$(cat "$VM_SANDBOX/tbl-valid" 2>/dev/null || echo 3)" == 3 ]]; then echo t; fi ;;
+  "SELECT count(*) FROM department") echo "${FAKE_DEPT_ROWS:-300}" ;;
+  "DROP TABLE "*" CASCADE") echo f >"$VM_SANDBOX/tbl-present"; echo 0 >"$VM_SANDBOX/tbl-valid"; echo "DROP TABLE" ;;
+  *"CREATE TABLE public.department "*)
+    if [[ "$(cat "$VM_SANDBOX/tbl-present" 2>/dev/null || echo t)" == t ]]; then echo 'ERROR:  relation "department" already exists' >&2; exit 3; fi
+    echo t >"$VM_SANDBOX/tbl-present"; echo 3 >"$VM_SANDBOX/tbl-valid" ;;
+  "ALTER TABLE "*" ADD CONSTRAINT "*" FOREIGN KEY "*" NOT VALID") echo "ALTER TABLE" ;;
+  "ALTER TABLE "*" VALIDATE CONSTRAINT "*) echo 3 >"$VM_SANDBOX/tbl-valid"; echo "ALTER TABLE" ;;
   # vmdb.lock mode migration-queue: the export's snapshot copy holds a session and the table's read lock (backends 1)
   # for FAKE_EXPORT_SECONDS. The operator's ALTER ... ADD COLUMN waits (mig-waiting) while that read lock is held and
   # ends with an error once cancelled (the cancel ends the waiting at once: mig-waiting goes, mig-cancel tells the client),
@@ -292,6 +313,20 @@ case "$sql" in
 esac
 '''
 
+# pg_dump -t public.department: the shape of the plain format (settings, table, owner, COPY rows, \., key); FAKE_DUMP_ROWS
+# data rows (default FAKE_DEPT_ROWS, 300); FAKE_DUMP_FAILS makes it fail.
+PG_DUMP = r'''#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$VM_SANDBOX/pg-dump-log"
+if [[ -n "${FAKE_DUMP_FAILS:-}" ]]; then echo "pg_dump: error: connection failed" >&2; exit 1; fi
+printf '%s\n' "SET statement_timeout = 0;" "SELECT pg_catalog.set_config('search_path', '', false);" \
+  "CREATE TABLE public.department (" "    dept_id integer NOT NULL," "    name character varying(80) NOT NULL," \
+  "    parent_id integer" ");" "ALTER TABLE public.department OWNER TO petition_app;" \
+  "COPY public.department (dept_id, name, parent_id) FROM stdin;"
+n="${FAKE_DUMP_ROWS:-${FAKE_DEPT_ROWS:-300}}"
+for i in $(seq 1 "$n"); do printf '%s\t%s\t\\N\n' "$i" "dept $i"; done
+printf '%s\n' '\.' "ALTER TABLE ONLY public.department" "    ADD CONSTRAINT department_pkey PRIMARY KEY (dept_id);"
+'''
+
 CONNTRACK = r'''#!/usr/bin/env bash
 f="$VM_SANDBOX/conntrack"; touch "$f"
 case "$1" in
@@ -366,7 +401,7 @@ def install(root: Path) -> dict[str, str]:
     bindir.mkdir(parents=True, exist_ok=True)
     for name, body in (("ssh", SSH), ("setpriv", SETPRIV), ("sudo", SUDO), ("unit-run", UNIT_RUN),
                        ("unit-ctl", UNIT_CTL), ("psql", PSQL), ("conntrack", CONNTRACK), ("sysctl", SYSCTL),
-                       ("pty-remote", PTY_REMOTE), ("curl", CURL)):
+                       ("pty-remote", PTY_REMOTE), ("curl", CURL), ("pg_dump", PG_DUMP)):
         path = bindir / name
         path.write_text(body)
         path.chmod(0o755)

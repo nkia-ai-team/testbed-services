@@ -21118,6 +21118,147 @@
      "근거 칸 쓰기(2026-12-09 사용자 결정): 근거 칸에는 숫자, 상태코드 글자, 순서, 시각을 방향과 조건으로만 적었다. 설계 수치(연결 상한 3초, retry 30초, 균형기 기다림 30초, 읽기 상한 300초, 상태코드 503, 502, Apache 오류 코드 AH00957, AH00959, AH01170, AH01102)는 이 칸과 설계 시트에 둔다"
     ]
    }
+  },
+  "F96-R": {
+   "title": "On the SMS testbed's database server dbsvr01 an operator runs, on the live portal database, the first step of a migration meant for another database: with sudo -u postgres psql the department table is dropped together with the foreign keys that point at it, so every receipt lookup and every department statistics request fails at once with a 5xx ('relation \"department\" does not exist') until the table is restored; submissions, lists, searches, staff work and login keep working",
+   "description": "The SMS-only civil-petition portal runs on four VMs that only report to SMS: Apache httpd on websvr01 (192.168.131.11) proxies /petition/ to Tomcat on wassvr01 and wassvr02 (192.168.131.21, .22), whose Spring application reaches PostgreSQL 16 on dbsvr01 (192.168.131.31:5432) through a Tomcat JDBC pool per WAS. The department table (300 rows) holds the names of the departments; three foreign keys point at it (from the petition table, the login table and the monthly department statistics). The running WAR reads it in two statements only: the receipt lookup (GET /petition/api/petitions/{receiptNo}, no login, SELECT ... d.name AS department FROM petition p JOIN department d ...) and the department statistics (GET /petition/api/stats/departments, JOIN department). An operator logs in to dbsvr01 and, as the first step of a department reorganisation migration that was meant for another database, runs as the postgres account sudo -u postgres psql -X -d petition -c \"DROP TABLE department CASCADE\" on the live portal database. The table and the three foreign keys are gone at once. From that statement on, PostgreSQL refuses every lookup and every statistics read with 'relation \"department\" does not exist'; the application turns each into an ERROR 'database access failed' and a 5xx within milliseconds. Submissions still go in (the foreign key that checked their department is gone), and lists, searches, staff work and login do not name the table. About 10 minutes later the operator restores the table from the copy taken before the change (psql -f: the table, its rows and its key, then the three foreign keys added and validated) and the next requests succeed.",
+   "cause": "An operator on dbsvr01 runs the first step of a migration meant for another database on the live portal database (sudo -u postgres psql, DROP TABLE department CASCADE) → the department table and the three foreign keys that point at it are gone → the running WAR still joins department in the receipt lookup and the department statistics → PostgreSQL refuses each of those statements ('relation \"department\" does not exist') → both WAS answer a 5xx for every lookup and statistics read → websvr01 returns those 5xx to the citizens; the paths that do not name the table are unaffected.",
+   "injection_summary": "The vmdb.lock executor runs in the runner with the new mode table-drop. Preflight, over the executor's always-open management connection to dbsvr01 (192.168.133.31), checks that psql and pg_dump are there, that the department table is there and holds rows, that the operator has a home and the postgres home is there for the copy, that no session of the database has held a transaction open for more than 30 seconds (the drop takes ACCESS EXCLUSIVE on the referencing tables for an instant and would otherwise queue behind it and stop them), and that the portal reads through petition_receipt_no_key (the receipt lookup) at least 60 times a minute now (idx_scan over 15 seconds); it refuses only when the resident load has nearly stopped. Run then writes the copy before anything changes: pg_dump of the table into one transaction with the three foreign keys added NOT VALID, then validated after it, readable only by the postgres account, refused unless it carries as many rows as the table; the list of the foreign keys goes to the executor's state directory. It arms the server's self-undo guard (restore from the copy while the table is gone, then add or validate each listed key), then the operator sysop logs in with ssh from the operator terminal address (a new login with a pty) and types sudo -u postgres psql -X -d petition -c \"DROP TABLE department CASCADE\". The change is held for 10 minutes. Cleanup has the operator log in again and restore the copy (sudo -u postgres psql -X -q -v ON_ERROR_STOP=1 -d petition -f <copy>); whatever is still missing the executor restores as root, removes the copy and the list once the table and every key are back, and disarms the guard. The state is read from the catalog (the table, and each listed key and whether it is validated), so a reboot keeps neither more nor less than the database does.",
+   "user_impact": "From the operator's command until the table is restored, nobody can look up a petition by its receipt number and nobody can read the department statistics: each attempt fails at once with a 5xx (apart from a brief moment while the DROP waits for its locks). Submissions, lists of one's own petitions, public search, staff inbox and processing and login keep working throughout; submissions made meanwhile are kept and pass the department check again when the keys are validated after the restore.",
+   "distinguishing_evidence": "The change is recorded on dbsvr01: its auth.log watch gets the operator's sudo COMMAND line (WARN, run as postgres, with a terminal) that carries DROP TABLE department CASCADE; in the window before, no line of the watch shows a statement with DROP. The websvr01 access log watch gets 5xx lines whose paths are nearly all GET /petition/api/petitions/<receipt number> and GET /petition/api/stats/departments; the submission path (POST /petition/api/petitions) and the list, search and staff paths do not carry a lasting run of 5xx. The WAS application log watch of wassvr02 gets ERROR lines 'database access failed' naming the missing relation department (wassvr01's application log watch has sent no line to 119 since 11-30, so its delivery is checked on the first run), and dbsvr01's PostgreSQL log watch gets ERROR lines 'relation \"department\" does not exist' once its delivery is checked on the first run (it has sent no line to 119 since 11-30; once it delivers, the window before has no such line). Nothing else on dbsvr01 points at a fault: its CPU and load do not saturate, its memory does not run low, /pgdata does not come near full (it can grow a little as on ordinary days), the postgres processes keep the same postmaster pid and the inbound 5432 connections per WAS do not climb toward the pool limit (apart from a brief moment while the DROP waits for its locks); the errors that arrive name the missing relation, not a missing column, 'Pool empty', refused connections or refused logins. Both WAS fail the same way, so the cause is not one WAS's WAR or setting; the missing relation's name and the operator's line point at the same table.",
+   "domain": "civil-petition-sms",
+   "class": "B",
+   "observation_domains": [
+    "SMS"
+   ],
+   "root_cause": {
+    "target_kind": "node",
+    "target_id": "ef2e9ef9-936c-4a8e-afc8-b4e1a19b715d",
+    "trigger_target_id": null,
+    "mechanism": "결함 보유 대상은 DB 서버 dbsvr01 의 PostgreSQL 부서 표(department)다. 운영자가 다른 DB 에 돌리려던 부서 개편 마이그레이션의 첫 단계를 운영 포털 DB(petition)에 sudo -u postgres psql 로 실행해(DROP TABLE department CASCADE), 부서 표와 그것을 가리키던 외래 키 세 개(민원 표, 로그인 표, 부서별 월간 통계 표에서)가 사라졌다. 지금 도는 WAR 가 그 표를 부르는 문장은 접수번호 조회(로그인 없음, 부서 이름을 JOIN)와 부서별 통계(JOIN) 둘이라, 그 둘이 PostgreSQL 에서 'relation \"department\" does not exist' 로 바로 거절되고 앱이 'database access failed' ERROR 와 5xx 를 낸다. 표를 부르지 않는 경로(민원 신청, 내 목록, 공개 검색, 담당자 함과 처리, 로그인)는 그대로 되고, 신청은 부서를 확인하던 외래 키가 함께 사라져 계속 들어간다. 원본 사후 보고(Resend 2024-02-21, 기능을 만들던 엔지니어가 로컬에서 돌린 데이터베이스 마이그레이션 명령이 운영 환경을 가리켜 운영의 표를 지움)처럼, 의도한 변경 내용은 맞았는데 적용 대상(DB)이 틀린 운영 작업이 살아 있는 표를 지운 것이 원인이고 그 층위가 정답이다. 원칙 6: 앱의 문장과 요청은 늘 하던 그대로라 정당하고, 거절한 PostgreSQL 과 오류를 낸 WAS, 웹 서버는 피해자다. 근본과 계기가 같은 곳(dbsvr01 의 그 표에 대한 DDL)이라 trigger_target_id 는 비운다. S 에는 DB 대상이 없어 서버 대상으로 적는다(F81-R, F88-R, F90-R 과 같음). 관제 데이터로의 도달 경로: ① dbsvr01 auth.log 감시에 운영자 sudo 줄(문장 DROP TABLE department CASCADE 가 그대로 보임) ② wassvr02 앱 로그 감시의 'database access failed' ERROR(없는 relation department 를 직접 말함) ③ websvr01 접근 로그 감시의 5xx 가 조회와 부서 통계 경로에 몰리고 신청 경로는 이어지지 않음 ④ DB 자원 포화나 바닥 없음, 연결이 풀 상한 쪽으로 늘지 않음(DROP 이 잠금을 기다린 짧은 순간은 뺌), postmaster 그대로. dbsvr01 PostgreSQL 로그 감시와 wassvr01 앱 로그 감시는 11-30 뒤 119 에 줄을 보낸 적이 없어 첫 실행에서 전달을 확인한다. DROP TABLE 문장 기록(log_statement 'ddl')은 LOG 수준이라 감시 패턴 밖이다. 어느 DB 를 뜻했는지는 요구하지 않는다(beyond_data).",
+    "code_anchor": [
+     "civil-petition/db/schema.sql:7-11 (department — 지워지는 부서 표)",
+     "civil-petition/db/schema.sql:19 (app_user.dept_id REFERENCES department — CASCADE 로 함께 지워지는 외래 키)",
+     "civil-petition/db/schema.sql:29 (petition.dept_id REFERENCES department — CASCADE 로 함께 지워지는 외래 키)",
+     "civil-petition/db/schema.sql:71 (stats_dept_monthly.dept_id REFERENCES department — CASCADE 로 함께 지워지는 외래 키)",
+     "civil-petition/petition-web/src/main/java/com/civilpetition/web/PetitionRepository.java:48-52 (findByReceipt — 접수번호 조회가 JOIN department d 로 부서 이름을 붙인다)",
+     "civil-petition/petition-web/src/main/java/com/civilpetition/web/PetitionRepository.java:103-108 (departmentStats — 부서별 통계가 JOIN department d)",
+     "civil-petition/petition-web/src/main/java/com/civilpetition/web/ApiExceptionHandler.java:23-26 (DataAccessException, SERVICE_UNAVAILABLE — 없는 relation 오류도 'database access failed' ERROR 와 503)",
+     "civil-petition/loadgen/script.js:186-192 (lookup — 접수번호 조회, 기대 200, 404, step lookup)",
+     "civil-petition/deploy/monitoring/log-monitors.json:23-26 (auth-log warnPattern 'sudo:.*COMMAND' — 운영자 sudo 줄이 WARN 으로 119 에 간다)",
+     "civil-petition/deploy/monitoring/log-monitors.json:73-80 (postgresql errorPattern '.*ERROR.*' — 없는 relation ERROR 줄이 119 에 간다, 전달 첫 실행 확인)",
+     "civil-petition/deploy/templates/db/logging.conf:39-43 (log_statement 'ddl' — DROP TABLE 은 LOG 수준 문장 기록이라 감시 패턴 밖)",
+     "scripts/scenarios/profiles/vmdb_lock_executor.py:117-124 (CONTRACTS, F96-R, table-drop — 주입 계약)",
+     "scripts/scenarios/profiles/vmdb_executor_common.py:1071-1073 (op_apply_script, table-drop — 운영자가 치는 sudo -u postgres psql 의 DROP TABLE ... CASCADE 한 줄)"
+    ],
+    "infra_anchor": "DB 서버 dbsvr01(업무 192.168.131.31, 관리 192.168.133.31, 4 vCPU, 메모리 8GB). PostgreSQL 16 Ubuntu 패키지, DB petition(소유 petition_app), 부서 표 department(300행, 시드 seed.sql:17-22, 앱은 쓰지 않고 읽기만), 그것을 가리키는 외래 키 세 개(app_user, petition, stats_dept_monthly 의 dept_id). DROP TABLE ... CASCADE 는 표와 그 외래 키를 지우며 참조하는 표들에 순간 ACCESS EXCLUSIVE 를 잡는다. 운영자 계정 sysop(운영자 단말 192.168.133.5 에서 ssh), auth.log 와 PostgreSQL 서버 로그를 SMS 로그 감시가 tail(syslog 는 119 로 보내지 않음). 평시(2026-12-10 KST 119 조회, 119 자료는 11-30 부터): dbsvr01 auth.log 감시의 sudo COMMAND 줄은 KST 날짜별(하루 전부인 12-01~12-09) 10~25, 그 가운데 psql 줄은 12-08 의 5, 12-09 의 11 이고 보이는 문장에 DROP 이나 department 가 없다(11일), websvr01 접근 로그 감시 5xx 줄은 11일에 14(12-08 한 묶음 12, 그 밖에 앞선 줄 건너뜀 알림 WARN 1), wassvr02 앱 로그 감시는 WARN 만 날마다 1~3(야간 배치 느린 요청), ERROR 0, dbsvr01 PostgreSQL 로그 감시, wassvr01 앱 로그 감시, 두 Tomcat 접근 로그 감시 줄 0(전달 실측 없음), dbsvr01 이 받은 5432 연결은 192.168.131.21 과 .22 에서 표본마다 5(피크 시간대 6~8). 로컬 PostgreSQL 16 시험(설계 시트 §4-1)에서 같은 문장과 복원이 확인됐다. 날마다 흔들리는 수치는 정답지에 고정하지 않고 녹화 앞 구간 대비로 적는다."
+   },
+   "must_support": [
+    "dbsvr01 auth.log 감시에 운영자 sysop 이 postgres 계정으로 친 DROP TABLE department CASCADE 를 담은 sudo COMMAND 줄(WARN, TTY 있음)이 장애 시작 무렵에 있다. 녹화 앞 구간의 이 감시 줄 가운데 보이는 문장에 DROP 을 담은 줄이 없다",
+    "websvr01 접근 로그 감시에 5xx 줄이 cleanup 무렵까지 이어지고, 그 5xx 의 대부분이 접수번호 조회(GET /petition/api/petitions/<접수번호>)와 부서별 통계(GET /petition/api/stats/departments) 두 경로다. 민원 신청(POST /petition/api/petitions), 내 목록, 검색, 담당자 경로에는 5xx 가 이어지지 않는다",
+    "wassvr02 앱 로그(petition.log) 감시에 없는 relation department 를 말하는 'database access failed' ERROR 가 장애 동안 쌓인다(문구의 정확한 꼴은 첫 실행에서 확인. wassvr01 앱 로그 감시는 11-30 뒤 119 에 줄을 보낸 적이 없어 첫 실행에서 전달을 확인하고, 전달되면 같은 꼴이다)",
+    "dbsvr01 PostgreSQL 로그 감시에 'relation \"department\" does not exist' ERROR 줄이 장애 동안 쌓인다. 이 감시는 11-30 뒤 119 에 줄을 보낸 적이 없어 첫 실행에서 전달을 확인한다. 전달이 확인되면 녹화 앞 구간에는 이 꼴이 없다",
+    "장애 동안 dbsvr01 의 CPU 와 부하 평균이 포화되지 않고, 메모리가 바닥나지 않으며, /pgdata 사용률이 가득 참 근처로 가지 않고(평시처럼 조금 늘 수 있다), postgres 프로세스의 postmaster pid 가 그대로이며, 연결 표본의 WAS 별 5432 연결 수가 풀 상한 쪽으로 늘지 않는다(DROP 이 잠금을 기다린 짧은 순간은 뺀다). 앱 로그 ERROR 는 없는 relation 꼴이고 'Pool empty' 나 연결 거부 꼴이 아니다"
+   ],
+   "must_rule_out": [
+    "DB 다운, 연결 거부, 인증 거부가 아님: 같은 DB 를 쓰는 다른 경로(민원 신청, 내 목록, 공개 검색, 담당자 함과 처리, 로그인)가 그대로 되어 접근 로그 5xx 가 부서 표를 부르는 두 경로에 몰리고, postmaster pid 가 그대로이며 앱 오류가 연결 거부나 로그인 거절이 아니라 없는 relation 이다",
+    "열 이름 변경(스키마 단계 선적용)이 아님: 오류가 없는 열이 아니라 없는 relation department 이고, 민원 신청 경로가 5xx 로 이어지지 않으며 부서별 통계 경로가 실패하고, 운영자 줄의 문장이 ALTER TABLE ... RENAME 이 아니라 DROP TABLE 이다",
+    "색인 삭제나 느린 질의, 표 잠금 대기가 아님: 실패가 풀 기다림 끝의 'Pool empty' 가 아니라 없는 relation 거절로 바로 나고, DB CPU 와 부하가 포화되지 않으며 연결 수가 풀 상한 쪽으로 늘지 않는다(DROP 이 잠금을 기다린 짧은 순간은 뺀다). 같은 민원 표를 읽고 쓰는 다른 경로(신청, 내 목록, 검색, 담당자 처리)는 된다",
+    "키 생성기 어긋남이나 읽기 전용(쓰기 실패)이 아님: 실패는 쓰기가 아니라 읽기인 조회와 통계이고 신청과 담당자 처리 쓰기는 된다. 오류가 기본 키 중복이나 read-only transaction 이 아니라 없는 relation 이다",
+    "WAS 배포나 앱 설정 변경(미끼 WAR 재배포 포함)이 아님: 두 WAS 가 같은 꼴로 실패하고(전달되는 앱 로그 감시 기준), 오류는 앱이 아니라 PostgreSQL 이 낸 없는 relation 거절이며, 장애 구간의 운영자 줄은 dbsvr01 에서 그 표를 지운 문장이다",
+    "부하 급증이 아님: 실패는 부서 표를 부르는 두 경로에 몰리고(접근 로그 5xx 경로) DB CPU 가 포화되지 않으며 연결 수가 풀 상한 쪽으로 늘지 않는다(DROP 이 잠금을 기다린 짧은 순간은 뺀다)"
+   ],
+   "beyond_data": {
+    "detail": "Which database the migration was meant for and why it ran on the live one (the operator's intent and the session's target), and which application statements name the department table (only the running WAR's source says that the receipt lookup and the department statistics are the two)",
+    "missing_data": "The migration plan and the operator's intent, the WAR's source (not collected), the database's schema and its foreign keys (no DPM), the load generator's step results",
+    "confirmed_by": "the executor contract (vmdb_lock_executor.py CONTRACTS F96-R) and its preflight output, the copy the executor wrote before the change, the PostgreSQL server log on dbsvr01 during the run (the LOG line of the DDL statement), and the runner's load summary"
+   },
+   "beyond_data_ko": {
+    "detail": "마이그레이션이 어느 DB 를 뜻했고 왜 운영 DB 에서 돌았는지(운영자의 의도와 세션의 대상), 그리고 앱의 어느 문장이 부서 표를 부르는지(접수번호 조회와 부서별 통계 둘이라는 것은 지금 WAR 의 소스만 말한다)",
+    "missing_data": "마이그레이션 계획과 운영자의 의도, WAR 소스(수집하지 않음), DB 스키마와 외래 키(DPM 없음), 부하 생성기의 단계별 결과",
+    "confirmed_by": "실행기 계약(vmdb_lock_executor.py CONTRACTS F96-R)과 preflight 출력, 실행기가 변경 전에 쓴 사본, 실행 중 dbsvr01 PostgreSQL 서버 로그(DDL 문장의 LOG 줄), 러너 부하 요약"
+   },
+   "difficulty": "easy",
+   "related_scenarios": {
+    "contrast_with": [
+     "F35-H (같은 원본 Resend 2024-02-21, 같은 묶음 P: banking 개발자가 자기 PC 에서 돌린 마이그레이션의 연결이 운영 Oracle 을 가리켜 BANKING.TRANSFERS 를 지움. 그 DROP 은 119 에 남지 않고 오류 문구와 APM, DPM 으로 서고, F96-R 은 SMS 데이터뿐인 VM 포털에서 운영자 sudo 줄이 DROP 문장을 그대로 보이며 지운 표가 앱이 쓰지 않고 읽기만 하는 부서 표라 실패가 읽기 두 경로에 몰린다. F35 의 R, H, P 칸이 차 있어 새 사례군 F96 으로 두었다(F88-R, F89-R, F90-R 선례). 같은 원본의 정식은 F23-P, F32-P, F35-H, F35-P, F53-R, F53-P 여섯이고 모두 쿠버네티스 도메인 db.ddl 로 서로 다른 표를 지우며 묶음 P+L 이다. F96-R 은 일곱째 재사용이자 첫 VM 판이고 지운 표(부서 표)가 겹치지 않는다)",
+     "F90-R (같은 SMS 전용 포털 dbsvr01 운영자 psql DDL 과 같은 접수번호 조회 경로: 민원 표 열 category 이름을 바꿔 조회와 신청이 없는 열로 5xx. F96-R 은 오류가 없는 relation 이고 신청은 되며 부서별 통계가 실패한다)",
+     "F81-R (같은 SMS 전용 포털, 같은 접수번호 조회 경로: 운영자가 접수번호 유일 제약을 지워 조회마다 표 전체 읽기, DB CPU 포화, 풀 고갈로 전면 5xx. F96-R 은 DB 자원이 포화되지 않고 조회가 기다림 없이 즉시 실패하며 다른 경로는 된다)",
+     "F88-R (같은 SMS 전용 포털 dbsvr01 운영자 psql: 처리 이력 키 생성기를 되돌려 신청과 담당자 처리가 기본 키 위반으로 5xx, 읽기 정상. F96-R 은 실패가 읽기인 조회와 통계이고 쓰기는 된다)",
+     "F84-R (같은 SMS 전용 포털, 운영자가 두 WAS 의 앱 데이터소스를 낡은 판으로 바꿔 DB 를 쓰는 모든 요청이 연결 거부로 5xx. F96-R 은 운영자 줄이 dbsvr01 에 있고 실패가 부서 표를 부르는 두 경로뿐이다)"
+    ]
+   },
+   "scoring": {
+    "granularity": "node",
+    "accept": [
+     "dbsvr01",
+     "ef2e9ef9-936c-4a8e-afc8-b4e1a19b715d",
+     "0fb375aa-e758-4101-a680-6cfb43b719a1",
+     "fb2b26aa-3056-4c45-a0c9-eea0d766271e"
+    ],
+    "partial": [
+     "wassvr01",
+     "ad2f807f-49ec-4527-bb88-9325bdeb4a9b",
+     "d2063720-6a36-4452-b3d5-64a2d2167207",
+     "wassvr02",
+     "ae050ba5-a15b-45d9-a346-f947ffe1a764",
+     "c97d51e4-d004-407c-bc55-31b3aaf45c92",
+     "websvr01",
+     "dc676773-1fe4-4aae-899f-966f6677d37a"
+    ]
+   },
+   "title_ko": "SMS 전용 민원 포털 DB 서버 dbsvr01 에서 운영자가 다른 DB 에 돌리려던 마이그레이션의 첫 단계를 운영 포털 DB 에 실행: sudo -u postgres psql 로 부서 표를 그것을 가리키는 외래 키와 함께 지우자(DROP TABLE department CASCADE) 부서 이름을 붙이는 접수번호 조회와 부서별 통계가 표를 되살릴 때까지 모두 5xx('relation \"department\" does not exist'), 신청, 목록, 검색, 담당자 처리, 로그인은 정상",
+   "description_ko": "SMS 전용 민원 포털은 SMS 로만 보고하는 VM 네 대 위에 있다. websvr01(192.168.131.11)의 Apache httpd 가 /petition/ 을 wassvr01, wassvr02(192.168.131.21, .22)의 Tomcat 으로 넘기고, Spring 앱은 WAS 마다 Tomcat JDBC 풀로 dbsvr01 의 PostgreSQL 16(192.168.131.31:5432)에 붙는다. 부서 표 department(300행)는 부서 이름을 담고, 그것을 가리키는 외래 키가 셋(민원 표, 로그인 표, 부서별 월간 통계 표) 있다. 지금 도는 WAR 가 이 표를 부르는 문장은 둘뿐이다: 접수번호 조회(GET /petition/api/petitions/{receiptNo}, 로그인 없음, SELECT ... d.name AS department FROM petition p JOIN department d ...)와 부서별 통계(GET /petition/api/stats/departments, JOIN department). 운영자가 dbsvr01 에 로그인해 다른 DB 에 돌리려던 부서 개편 마이그레이션의 첫 단계로 postgres 계정으로 sudo -u postgres psql -X -d petition -c \"DROP TABLE department CASCADE\" 를 운영 포털 DB 에 친다. 표와 외래 키 셋이 한 번에 사라진다. 그 문장부터 PostgreSQL 이 조회와 통계 읽기마다 'relation \"department\" does not exist' 로 거절하고, 앱은 그때마다 'database access failed' ERROR 와 5xx 를 몇 ms 안에 낸다. 신청은 부서를 확인하던 외래 키가 사라져 계속 들어가고, 목록, 검색, 담당자 처리, 로그인은 그 표를 부르지 않는다. 약 10분 뒤 운영자가 변경 전에 떠 둔 사본으로 표를 되살리면(psql -f: 표, 행, 기본 키, 그리고 외래 키 셋을 더하고 검증) 다음 요청부터 된다.",
+   "cause_ko": "운영자가 dbsvr01 에서 다른 DB 에 돌리려던 마이그레이션의 첫 단계를 운영 포털 DB 에 실행(sudo -u postgres psql, DROP TABLE department CASCADE) → 부서 표와 그것을 가리키는 외래 키 셋이 사라짐 → 지금 도는 WAR 는 접수번호 조회와 부서별 통계에서 아직 department 를 JOIN → PostgreSQL 이 그 문장마다 거절('relation \"department\" does not exist') → 두 WAS 가 조회와 통계 읽기마다 5xx → websvr01 이 민원인에게 5xx 를 돌려줌. 그 표를 부르지 않는 경로는 영향 없음.",
+   "injection_summary_ko": "vmdb.lock 실행기가 새 모드 table-drop 으로 러너에서 돈다. preflight 는 dbsvr01(192.168.133.31)의 실행기 상시 관리 연결로 psql 과 pg_dump 가 있는지, 부서 표가 있고 행이 있는지, 운영자 홈과 사본을 둘 postgres 홈이 있는지, DB 에 30초 넘게 열린 트랜잭션이 없는지(있으면 DROP 이 참조하는 표들의 순간 ACCESS EXCLUSIVE 를 그 뒤에서 기다리며 그 표들을 멈추므로), 그리고 지금 포털이 petition_receipt_no_key 로(접수번호 조회) 분당 60번 이상 읽는지(15초 동안의 idx_scan) 본다. 부하가 거의 끊겼을 때만 거절한다. run 은 바꾸기 전에 사본부터 쓴다: 표의 pg_dump 를 한 트랜잭션에 담고 외래 키 셋을 NOT VALID 로 더한 뒤 트랜잭션 밖에서 검증하는 파일(postgres 계정만 읽음, 행 수가 표와 다르면 거절)과, 외래 키 목록(실행기 상태 디렉터리). 그다음 서버 자기 되돌림 가드(표가 없으면 사본으로 되살리고 목록의 키를 더하거나 검증)를 건 뒤, 운영자 sysop 이 운영자 단말 주소에서 ssh 로 새로 로그인해(pty) sudo -u postgres psql -X -d petition -c \"DROP TABLE department CASCADE\" 를 친다. 10분 둔다. cleanup 은 운영자가 다시 로그인해 사본을 되살리고(sudo -u postgres psql -X -q -v ON_ERROR_STOP=1 -d petition -f <사본>), 남은 것은 실행기가 root 로 되살린 뒤 표와 키가 모두 돌아오면 사본과 목록을 지우고 가드를 푼다. 상태는 카탈로그(표, 목록의 키와 검증 여부)에서 읽어 재부팅이 DB 보다 더 남기거나 덜 남기지 않는다.",
+   "user_impact_ko": "운영자의 명령부터 표를 되살릴 때까지 누구도 접수번호로 민원을 조회할 수 없고 부서별 통계를 볼 수 없다: 시도마다 바로 5xx 다(DROP 이 잠금을 기다린 짧은 순간은 뺀다). 민원 신청, 내 민원 목록, 공개 검색, 담당자 함과 처리, 로그인은 내내 된다. 그동안 들어온 신청은 남고, 되살린 뒤 외래 키 검증을 다시 통과한다.",
+   "distinguishing_evidence_ko": "변경이 dbsvr01 에 남는다: auth.log 감시에 운영자가 postgres 계정으로(터미널 있음) 친 DROP TABLE department CASCADE 를 담은 sudo COMMAND 줄(WARN)이 들어온다. 녹화 앞 구간의 이 감시 줄 가운데 보이는 문장에 DROP 을 담은 줄이 없다. websvr01 접근 로그 감시에는 5xx 줄이 들어오는데 그 대부분의 경로가 GET /petition/api/petitions/<접수번호> 와 GET /petition/api/stats/departments 이고, 민원 신청(POST /petition/api/petitions), 목록, 검색, 담당자 경로에는 5xx 가 이어지지 않는다. wassvr02 앱 로그 감시에 없는 relation department 를 말하는 'database access failed' ERROR 가 들어오고(wassvr01 앱 로그 감시는 11-30 뒤 119 에 줄을 보낸 적이 없어 첫 실행에서 전달을 확인한다), dbsvr01 PostgreSQL 로그 감시에는 전달이 확인되면 'relation \"department\" does not exist' ERROR 가 쌓인다(이 감시는 11-30 뒤 119 에 줄을 보낸 적이 없어 첫 실행에서 전달을 확인한다. 전달이 확인되면 녹화 앞 구간에는 이 꼴이 없다). dbsvr01 의 다른 것은 장애를 가리키지 않는다: CPU 와 부하가 포화되지 않고, 메모리가 바닥나지 않으며, /pgdata 사용률이 가득 참 근처로 가지 않고(평시처럼 조금 늘 수 있다), postgres 프로세스의 postmaster pid 가 그대로이며, WAS 별 5432 연결 수가 풀 상한 쪽으로 늘지 않는다(DROP 이 잠금을 기다린 짧은 순간은 뺀다). 들어오는 오류는 없는 relation 을 말하고 없는 열, 'Pool empty', 연결 거부, 로그인 거절 꼴이 아니다. 두 WAS 가 같은 꼴로 실패하므로 한 WAS 의 WAR 나 설정이 원인이 아니고, 없는 relation 의 이름과 운영자 줄이 같은 표를 가리킨다.",
+   "injected_fault": {
+    "profile": "vmdb.lock",
+    "companions": [],
+    "levels": [
+     {
+      "id": "approved-fixed-f96-r",
+      "parameters": {
+       "host": "192.168.133.31",
+       "node": "dbsvr01",
+       "mode": "table-drop",
+       "table": "department",
+       "probe_index": "petition_receipt_no_key",
+       "min_reads_per_min": 60
+      }
+     }
+    ]
+   },
+   "story_ko": {
+    "overview": "운영자가 DB 서버(PostgreSQL, dbsvr01, 192.168.131.31)에서 다른 DB 에 돌리려던 마이그레이션의 첫 단계를 운영 포털 DB 에 실행해 부서 표를 지우자, 부서 이름을 붙이는 접수번호 조회와 부서별 통계가 모두 실패한다.",
+    "injected_fault": "운영자 계정으로 DB 서버에 로그인해 부서 표를 그것을 가리키는 외래 키와 함께 지우고(DROP TABLE department CASCADE) 약 10분 둔다.",
+    "propagation": [
+     {
+      "stage": "초기",
+      "text": "표를 지운 줄이 DB 서버 auth.log 감시(auth-log-dbsvr01)에 남고, PostgreSQL 이 부서 표를 부르는 문장마다 없는 relation 으로 거절한다."
+     },
+     {
+      "stage": "조회와 통계 장애",
+      "text": "WAS 두 대(Tomcat, wassvr01, 192.168.131.21, wassvr02, 192.168.131.22)가 접수번호 조회와 부서별 통계마다 바로 5xx 를 내고, 웹 서버(Apache, websvr01, 192.168.131.11) 접근 로그에 그 두 경로의 5xx 가 쌓인다. 신청, 목록, 검색, 담당자 처리, 로그인은 평시처럼 된다."
+     },
+     {
+      "stage": "회복",
+      "text": "운영자가 변경 전에 떠 둔 사본으로 표와 외래 키를 되살리면 다음 요청부터 조회와 통계가 된다."
+     }
+    ],
+    "root_cause": "근본 원인은 DB 서버 dbsvr01 에서 운영자가 다른 DB 에 돌리려던 마이그레이션 단계로 운영 포털 DB 의 부서 표를 지운 것이다. 거절한 PostgreSQL 과 오류를 낸 WAS, 웹 서버는 피해자다.",
+    "design_notes": [
+     "주입: vmdb.lock 새 모드 table-drop. 실행기 opsjob 이 먼저 사본(표의 pg_dump 와 외래 키 셋을 한 파일로, postgres 계정만 읽음, 행 수가 표와 같아야 함)과 외래 키 목록을 쓰고 가드(표가 없으면 사본으로 되살림)를 건 뒤 운영자 sysop 이 새 ssh 로그인으로 sudo -u postgres psql 로 DROP TABLE department CASCADE 를 친다. cleanup 도 운영자가 사본으로 되살리고(psql -f), 남으면 실행기가 root 로 되살린다",
+     "강도: preflight 가 부서 표에 행이 있고 접수번호 조회(petition_receipt_no_key 로 읽기)가 분당 60 이상이며 30초 넘게 열린 트랜잭션이 없을 때만 주입한다. 10분 둔다",
+     "피해 꼴(설계 예상, 2026-12-09 새 평시 기준): 접수번호 조회(baseline 여정 30% + browse 45%)와 부서별 통계(baseline 6% + browse 5%)가 몇 ms 안에 503(ApiExceptionHandler). 상주 부하 기준 조회 초당 저점 약 6, 피크 약 36, 통계 저점 약 0.8, 피크 약 4.8. 기다림이 없어 부하기 10초 시간 초과(필수 중단)에 닿지 않고, 진입 관측인 민원 신청은 부서 표를 부르지 않아 장애 내내 200 이다",
+     "로컬 PostgreSQL 16 시험(2026-12-10, postgres:16-alpine, 설계 시트 §4-1): DROP TABLE department CASCADE 0.11초, 외래 키 셋이 함께 지워짐(NOTICE drop cascades to 3 other objects), 미리 준비된 조회 문장이 DROP 뒤 'relation \"department\" does not exist', 그동안 신청 INSERT 성공, 사본 psql -f 0.15초로 표 300행, 소유자 petition_app, 외래 키 셋 검증 t, 같은 연결의 준비된 조회가 되살린 뒤 다시 됨, 표가 있는데 사본을 다시 돌리면 'already exists' 로 아무것도 바꾸지 않음",
+     "관측 근거: dbsvr01 auth.log 감시의 운영자 sudo psql 줄, websvr01 접근 로그의 조회와 통계 경로 5xx, wassvr02 앱 로그의 'database access failed' ERROR. DB 자원 지표는 평시라 배제 근거다. PostgreSQL 로그 감시와 wassvr01 앱 로그 감시는 11-30 뒤 줄이 0 이라 첫 실행에서 전달을 확인한다. 녹화 전이라 모두 설계 예상이다",
+     "원본 사례: Resend 2024-02-21(기능을 만들던 엔지니어가 로컬에서 돌린 데이터베이스 마이그레이션 명령이 운영 환경을 가리켜 운영의 모든 표를 지움, 약 12시간 중단, 백업에서 복원). 재구성은 표 하나(부서 표)만 지우고 변경 전에 떠 둔 사본으로 되살린다",
+     "대조: F35-H 는 같은 원본을 은행 Oracle 이체 표로 내고 DDL 이 관측에 남지 않는다(같은 원본 정식 여섯: F23-P, F32-P, F35-H, F35-P, F53-R, F53-P, 모두 쿠버네티스 db.ddl, 묶음 P+L). F90-R 은 같은 포털 같은 조회 경로를 열 이름 변경으로 깨 신청도 실패한다",
+     "근거 칸 쓰기(2026-12-09 사용자 결정): 근거 칸에는 숫자, 상태코드 글자, 순서, 시각을 방향과 조건으로만 적었다. 설계 수치(상태코드 503, 실패 응답 몇 ms, 운영자 명령부터 cleanup 까지 약 10분, 부서 300행, 외래 키 셋)는 이 칸과 설계 시트에 둔다"
+    ]
+   }
   }
  }
 }

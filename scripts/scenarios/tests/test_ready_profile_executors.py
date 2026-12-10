@@ -4544,6 +4544,8 @@ else:
             "F94-R",
             # 2026-12-09: 민원 포털(civil-petition) 라우터 rt-core01 에서 운영자가 점검 작업 중 WAS 쪽 인터페이스 ens20 을 관리상 내려(sudo ip link set dev ens20 down) WAS 망 경로가 사라지고 web01 Apache 균형기가 두 WAS 에 닿지 못해 포털 요청 대부분이 5xx, 두 WAS 는 관제에서도 사라짐(Meta 2021-10-04 재구성, router.config 에 선택 키 links 와 첫 계약). 새 후보, 설계 강도 1단 고정 evaluation.
             "F95-R",
+            # 2026-12-10: SMS 전용 민원 포털(civil-petition-sms) DB 서버 dbsvr01 에서 운영자가 다른 DB 에 돌리려던 마이그레이션의 첫 단계로 부서 표를 외래 키와 함께 지워(DROP TABLE department CASCADE) 부서 이름을 붙이는 접수번호 조회와 부서별 통계가 503(Resend 2024-02-21 재구성, F35-H 의 VM 판, vmdb.lock 새 모드 table-drop 과 계약). 새 후보, 설계 강도 1단 고정 evaluation.
+            "F96-R",
         }
         catalog = json.loads((ROOT / "catalog.json").read_text())
         actual = {row["id"] for row in catalog["scenarios"] if compiler.compile_plan(row["slug"])["live_allowed"]}
@@ -10440,6 +10442,237 @@ class SmsVmExecutorTests(unittest.TestCase):
         self.assertIn(b"op_session", stdin)
         self.assertIn(b"pg_attribute", stdin)
         self.assertNotIn(b"F90", stdin)
+
+    # ---------------------------------------------------------------- F96-R (vmdb.lock table-drop)
+
+    def _table_drop_env(self) -> dict:
+        restore_dir = self.tmp / "pg-home"
+        restore_dir.mkdir(exist_ok=True)
+        return {**self.env, "TABLE_PROBE_SECONDS": "1", "FAKE_IDX_STEP": "50", "TABLE_RESTORE_DIR": str(restore_dir),
+                "TABLE_RESTORE_OWNER": str(os.getuid())}
+
+    def test_s_table_drop_goes_the_operator_way_and_is_restored_from_the_copy(self) -> None:
+        """vmdb.lock mode table-drop (F96-R): preflight refuses while the portal reads too little through the probe index,
+        while a long transaction is open, or when the table is empty; run writes the copy (the table's rows and the
+        foreign keys that point at it) before anything changes and refuses when the copy is short; the operator logs in
+        and drops the table with sudo -u postgres psql (the auth.log COMMAND line is the cause trace); cleanup has the
+        operator restore the copy with psql -f, root restores what is left, and the guard restores it when cleanup never
+        comes."""
+        lock = self.module("vmdb.lock")
+        params = json.loads(json.dumps(lock.CONTRACTS["F96-R"]))
+        env = self._table_drop_env()
+        restore = Path(env["TABLE_RESTORE_DIR"]) / "department.sql"
+        state = Path(self.env["OPSJOB_STATE_ROOT"])
+        call = lambda action: vm_sandbox.runner_call(lock, "vmdb.lock", params, action, env)  # noqa: E731
+        present = lambda: (self.tmp / "tbl-present").read_text().strip() if (self.tmp / "tbl-present").exists() else "t"  # noqa: E731
+        valid = lambda: (self.tmp / "tbl-valid").read_text().strip() if (self.tmp / "tbl-valid").exists() else "3"  # noqa: E731
+        logins = lambda: [l for l in vm_sandbox.logged(self.tmp, "ssh-log") if l.startswith("login ")]  # noqa: E731
+        vm_sandbox.master(self.tmp, "192.168.133.31")
+        # A quiet hour: the lookups barely read through the index. Refused before anything changes.
+        env["FAKE_IDX_STEP"] = "0"
+        rc, _, err = call("preflight")
+        self.assertEqual(rc, 1)
+        self.assertIn("too little now; try at a busier hour", err)
+        env["FAKE_IDX_STEP"] = "50"
+        # A long transaction: the drop would queue behind it. Refused.
+        env["FAKE_LONG_XACTS"] = "1"
+        rc, _, err = call("preflight")
+        self.assertEqual(rc, 1)
+        self.assertIn("1 sessions hold a transaction open longer than 30 s", err)
+        del env["FAKE_LONG_XACTS"]
+        # An empty table: nothing would be lost, nothing would fail. Refused.
+        env["FAKE_DEPT_ROWS"] = "0"
+        rc, _, err = call("preflight")
+        self.assertEqual(rc, 1)
+        self.assertIn("department is empty", err)
+        del env["FAKE_DEPT_ROWS"]
+        rc, _, err = call("preflight")
+        self.assertEqual(rc, 0, err)
+        self.assertIn("department holds 300 rows; 3 foreign keys point at it", err)
+        self.assertRegex(err, r"reads through petition_receipt_no_key 50 in \d+ ms, \d+/min \(needs 60/min\)")
+        self.assertFalse(logins())
+        self.assertFalse(restore.exists())
+        # A copy that is short of rows (or a dump that fails): the run refuses before the guard and before any login.
+        for bad in ({"FAKE_DUMP_ROWS": "299"}, {"FAKE_DUMP_FAILS": "1"}):
+            env.update(bad)
+            rc, _, err = call("run")
+            self.assertEqual(rc, 1)
+            for key in bad:
+                del env[key]
+            self.assertFalse(logins())
+            self.assertEqual(present(), "t")
+            self.assertFalse(restore.exists())
+            self.assertFalse((state / "tbl-department.fks").exists())
+            self.assertFalse((state / "tbl-department.undo").exists())
+        rc, _, err = call("run")
+        self.assertEqual(rc, 0, err)
+        self.assertTrue(logins()[0].startswith("login sysop@192.168.133.31 bind=192.168.122.21 tty=yes "), logins()[0])
+        self.assertEqual((present(), valid()), ("f", "0"))
+        self.assertEqual(vm_sandbox.logged(self.tmp, "sudo-syslog")[-1],
+                         f"sysop : TTY=pts/0 ; PWD={self.tmp / 'home'} ; USER=postgres ; COMMAND=psql -X -d petition -c "
+                         "DROP TABLE department CASCADE")
+        # The copy: the dump inside one transaction with the three keys added NOT VALID, then validated after it.
+        text = restore.read_text()
+        self.assertEqual(oct(restore.stat().st_mode & 0o777), "0o600")
+        self.assertTrue(text.startswith("BEGIN;\nSET statement_timeout = 0;\n"))
+        self.assertIn("COPY public.department (dept_id, name, parent_id) FROM stdin;", text)
+        self.assertEqual(text.splitlines()[-7:], [
+            "ALTER TABLE app_user ADD CONSTRAINT app_user_dept_id_fkey FOREIGN KEY (dept_id) REFERENCES department(dept_id) NOT VALID;",
+            "ALTER TABLE petition ADD CONSTRAINT petition_dept_id_fkey FOREIGN KEY (dept_id) REFERENCES department(dept_id) NOT VALID;",
+            "ALTER TABLE stats_dept_monthly ADD CONSTRAINT stats_dept_monthly_dept_id_fkey FOREIGN KEY (dept_id) REFERENCES department(dept_id) NOT VALID;",
+            "COMMIT;",
+            "ALTER TABLE app_user VALIDATE CONSTRAINT app_user_dept_id_fkey;",
+            "ALTER TABLE petition VALIDATE CONSTRAINT petition_dept_id_fkey;",
+            "ALTER TABLE stats_dept_monthly VALIDATE CONSTRAINT stats_dept_monthly_dept_id_fkey;"])
+        self.assertIn("SELECT pg_catalog.set_config('search_path', 'public', false);", text)
+        # The guard is armed before the change; it restores from the copy only while the table is gone and never names
+        # the operator.
+        undo = (state / "tbl-department.undo").read_text()
+        self.assertIn(str(restore), undo)
+        self.assertNotIn("sysop", undo)
+        self.assertEqual(call("recovery")[0], 1)
+        rc, _, err = call("preflight")  # the change is there: refused
+        self.assertEqual(rc, 1)
+        self.assertIn("the change is ours", err)
+        self.assertEqual(call("run")[0], 1)  # idempotent: dropped already, the run refuses
+        self.assertEqual(len(logins()), 1)
+        rc, _, err = call("cleanup")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(vm_sandbox.logged(self.tmp, "sudo-syslog")[-1],
+                         f"sysop : TTY=pts/0 ; PWD={self.tmp / 'home'} ; USER=postgres ; COMMAND=psql -X -q -v ON_ERROR_STOP=1 "
+                         f"-d petition -f {restore}")
+        self.assertEqual((present(), valid()), ("t", "3"))
+        self.assertFalse(restore.exists())
+        self.assertFalse((state / "tbl-department.fks").exists())
+        self.assertEqual(call("recovery")[0], 0)
+        self.assertEqual(call("cleanup")[0], 0)  # nothing left: no operator login
+        self.assertEqual(len(logins()), 2)
+        # Cleanup without the operator: root restores it from the copy.
+        self.assertEqual(call("run")[0], 0)
+        (self.tmp / "operator-down").touch()
+        rc, _, err = call("cleanup")
+        self.assertEqual(rc, 0, err)
+        self.assertIn("the executor takes the change back", err)
+        self.assertEqual((present(), valid()), ("t", "3"))
+        self.assertEqual(call("recovery")[0], 0)
+        (self.tmp / "operator-down").unlink()
+        # Self-recovery: dropped, the connection lost, the guard (root) restores it.
+        self.assertEqual(call("run")[0], 0)
+        self.assertEqual(node_guard_fakes.fire(self.env, "tbl-department", extra_env=env).returncode, 0)
+        self.assertEqual((present(), valid()), ("t", "3"))
+        self.assertEqual(call("recovery")[0], 0)
+        self.assertEqual(call("cleanup")[0], 0)
+        self.assertFalse(restore.exists())
+
+    def test_s_table_drop_is_taken_back_from_the_catalog_and_the_copy(self) -> None:
+        """vmdb.lock mode table-drop (F96-R), the cases the plain run and cleanup do not show: (1) a reboot of dbsvr01 during
+        the run wipes the guard's files, yet the table stays gone (the catalog keeps it) and the copy and key list stay,
+        so cleanup restores it and the run recovers; (2) the guard firing after the operator already restored it issues
+        no restore; (3) a table back but its keys gone (a restore cut half way) counts as the change still there and root
+        adds and validates them; (4) a copy and key list left over from an earlier run with the table there do not stop
+        preflight from measuring, and the next run writes them anew; (5) a catalog psql cannot read keeps the guard armed:
+        cleanup fails, recovery waits and the copy stays."""
+        lock = self.module("vmdb.lock")
+        params = json.loads(json.dumps(lock.CONTRACTS["F96-R"]))
+        env = self._table_drop_env()
+        restore = Path(env["TABLE_RESTORE_DIR"]) / "department.sql"
+        call = lambda action: vm_sandbox.runner_call(lock, "vmdb.lock", params, action, env)  # noqa: E731
+        present = lambda: (self.tmp / "tbl-present").read_text().strip() if (self.tmp / "tbl-present").exists() else "t"  # noqa: E731
+        valid = lambda: (self.tmp / "tbl-valid").read_text().strip() if (self.tmp / "tbl-valid").exists() else "3"  # noqa: E731
+        restores = lambda: [l for l in vm_sandbox.logged(self.tmp, "psql-log") if "CREATE TABLE public.department" in l]  # noqa: E731
+        vm_sandbox.master(self.tmp, "192.168.133.31")
+        state = Path(self.env["OPSJOB_STATE_ROOT"])
+        # (1) The run lands, then a boot removes the guard's files; cleanup still restores the table from the copy.
+        self.assertEqual(call("run")[0], 0)
+        self.assertEqual(present(), "f")
+        for name in ("tbl-department.undo", "tbl-department.unit"):
+            (state / name).unlink(missing_ok=True)
+        self.assertTrue(restore.exists() and (state / "tbl-department.fks").exists())
+        self.assertEqual(call("recovery")[0], 1)
+        rc, _, err = call("cleanup")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual((present(), valid()), ("t", "3"))
+        self.assertEqual(call("recovery")[0], 0)
+        rc, _, err = call("preflight")
+        self.assertEqual(rc, 0, err)
+        # (2) Dropped, then restored by hand before the guard fires: the guard reads the catalog and restores nothing.
+        self.assertEqual(call("run")[0], 0)
+        (self.tmp / "tbl-present").write_text("t\n")
+        (self.tmp / "tbl-valid").write_text("3\n")
+        before = len(restores())
+        self.assertEqual(node_guard_fakes.fire(self.env, "tbl-department", extra_env=env).returncode, 0)
+        self.assertEqual(restores()[before:], [])
+        self.assertEqual(call("recovery")[0], 0)
+        self.assertEqual(call("cleanup")[0], 0)
+        # (3) The table is back but its keys are gone: still ours; root adds them NOT VALID and validates them.
+        self.assertEqual(call("run")[0], 0)
+        (self.tmp / "tbl-present").write_text("t\n")
+        self.assertEqual(call("recovery")[0], 1)
+        (self.tmp / "operator-down").touch()
+        before = len(vm_sandbox.logged(self.tmp, "psql-log"))
+        rc, _, err = call("cleanup")
+        self.assertEqual(rc, 0, err)
+        (self.tmp / "operator-down").unlink()
+        added = [l for l in vm_sandbox.logged(self.tmp, "psql-log")[before:] if "ADD CONSTRAINT" in l or "VALIDATE" in l]
+        # (The fake keeps one count for the three keys: the first VALIDATE brings them all back.)
+        self.assertTrue(added and added[0].endswith("NOT VALID") and "VALIDATE CONSTRAINT" in added[1], added)
+        self.assertEqual([l for l in vm_sandbox.logged(self.tmp, "psql-log")[before:]
+                          if "CREATE TABLE public.department" in l], [])
+        self.assertEqual(valid(), "3")
+        self.assertEqual(call("recovery")[0], 0)
+        # (4) A copy and key list left over with the table there: preflight still measures and refuses a quiet hour.
+        restore.write_text("stale\n")
+        (state / "tbl-department.fks").write_text("petition|petition_dept_id_fkey|FOREIGN KEY (dept_id) REFERENCES department(dept_id)\n")
+        env["FAKE_IDX_STEP"] = "0"
+        rc, _, err = call("preflight")
+        self.assertEqual(rc, 1)
+        self.assertIn("try at a busier hour", err)
+        env["FAKE_IDX_STEP"] = "50"
+        rc, _, err = call("preflight")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(call("run")[0], 0)
+        self.assertIn("COPY public.department", restore.read_text())
+        self.assertEqual(len((state / "tbl-department.fks").read_text().splitlines()), 3)
+        self.assertEqual(present(), "f")
+        # (5) The catalog cannot be read: cleanup keeps the guard armed, recovery waits, the copy stays; once readable it
+        # comes back.
+        env["FAKE_TBL_UNREADABLE"] = "1"
+        self.assertNotEqual(call("cleanup")[0], 0)
+        self.assertTrue((state / "tbl-department.undo").exists())
+        self.assertTrue(restore.exists())
+        self.assertEqual(call("recovery")[0], 1)
+        del env["FAKE_TBL_UNREADABLE"]
+        rc, _, err = call("cleanup")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual((present(), valid()), ("t", "3"))
+        self.assertFalse((state / "tbl-department.undo").exists())
+        self.assertFalse(restore.exists())
+        self.assertEqual(call("recovery")[0], 0)
+
+    def test_s_table_drop_parameters(self) -> None:
+        lock = self.module("vmdb.lock")
+        contract = lock.CONTRACTS["F96-R"]
+        self.assertEqual(lock.check_parameters(contract), ["department", "petition_receipt_no_key", "60", "15", "30"])
+        # The other modes keep their parameters and arguments.
+        self.assertEqual(lock.check_parameters(lock.CONTRACTS["F90-R"]),
+                         ["petition", "category", "petition_type", "petition_receipt_no_key", "60", "15", "30"])
+        self.assertEqual(lock.check_parameters(lock.CONTRACTS["F88-R"]), ["petition_history", "history_id", "100000", "60", "15", "95"])
+        self.assertEqual(lock.check_parameters(lock.CONTRACTS["F89-R"]), ["petition_app", "2"])
+        self.assertEqual(lock.check_parameters(lock.CONTRACTS["F81-R"]), ["petition", "petition_receipt_no_key", "120", "6", "560"])
+        drop = lambda **c: {**contract, **c}  # noqa: E731
+        self.refused_because("vmdb.lock", drop(mode="table-truncate"), "mode must be one of")
+        self.refused_because("vmdb.lock", drop(table="petition"), "table must be one of")
+        self.refused_because("vmdb.lock", drop(table="department; DROP"), "table must be one of")
+        self.refused_because("vmdb.lock", drop(probe_index="petition_created_idx"), "probe_index must be one of")
+        self.refused_because("vmdb.lock", drop(min_reads_per_min=5), "min_reads_per_min must be an integer between 10")
+        self.refused_because("vmdb.lock", drop(host="192.168.133.21", node="wassvr01"), "not a db VM")
+        self.refused_because("vmdb.lock", {**drop(), "runtime_seconds": 300}, "parameters must be exactly")
+        _, stdin = self.invocation("vmdb.lock", contract)
+        self.assertIn(b"op_session", stdin)
+        argv, stdin = lock.build_invocation(vm_sandbox.plan("vmdb.lock", "F96-R", contract), "run")
+        for word in (b"F96", b"f96"):
+            self.assertNotIn(word, stdin)
+            self.assertNotIn(word.decode(), " ".join(argv))
 
     def test_s_migration_queue_goes_the_operator_way_and_drains_again(self) -> None:
         """vmdb.lock mode migration-queue (F92-R): preflight refuses while the portal scans the table too little, while a

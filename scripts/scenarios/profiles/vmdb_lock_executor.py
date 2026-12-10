@@ -114,6 +114,14 @@ CONTRACTS: dict[str, dict[str, Any]] = {
         "min_reads_per_min": 300,
         "runtime_seconds": 1500,
     },
+    "F96-R": {
+        "host": "192.168.133.31",
+        "node": "dbsvr01",
+        "mode": "table-drop",
+        "table": "department",
+        "probe_index": "petition_receipt_no_key",
+        "min_reads_per_min": 60,
+    },
 }
 KEYS = {"host", "node", "unit", "description", "app_name", "table", "lock_mode", "runtime_seconds"}
 DROP_INDEX_KEYS = {"host", "node", "mode", "table", "index", "load_pct", "max_reads_per_min"}
@@ -127,8 +135,9 @@ QUEUE_KEYS = {"host", "node", "mode", "unit", "description", "app_name", "tables
               "add_column_type", "migration_unit", "min_reads_per_min", "runtime_seconds"}
 EXPORT_PIN_KEYS = {"host", "node", "mode", "unit", "description", "app_name", "pin", "tables", "out_dir",
                    "min_pinned_rows", "max_reads_per_min", "runtime_seconds"}
+TABLE_DROP_KEYS = {"host", "node", "mode", "table", "probe_index", "min_reads_per_min"}
 MODES = ("drop-index", "export", "sequence-rewind", "login-disable", "column-rename", "read-only-default",
-         "migration-queue", "export-pin")
+         "migration-queue", "export-pin", "table-drop")
 
 
 def check_drop_index(p: dict[str, Any]) -> list[str]:
@@ -356,6 +365,30 @@ def check_export_pin(p: dict[str, Any]) -> list[str]:
             rowset["traffic_index"], str(reads), str(db.PIN_PROBE_SECONDS), str(db.EXPORT_MIN_FREE_MIB), str(runtime)]
 
 
+# Mode table-drop (added for F96-R, the modes above stay as they were): an operator runs, on the live database, the first
+# step of a migration meant for another database, through the operator path. The operator logs in to the database VM and,
+# with `sudo -u postgres psql`, runs DROP TABLE <table> CASCADE (vmdb_executor_common TABLE_DROP_BODY). Preflight refuses
+# unless the table holds rows, no transaction has been open for long and the portal reads through the probe index (the
+# path whose statement names the table) at the contract's rate now. Before the guard is armed the node writes a copy of
+# the table and of the foreign keys that point at it; cleanup has the operator restore the copy, and the executor brings
+# back whatever is still missing as root.
+#
+# F96-R (Resend 2024-02-21 rebuilt on the SMS testbed): the department table (300 rows) is dropped with the three foreign
+# keys that point at it. The receipt lookup (no login) and the department statistics join it, so both answer 503 within
+# milliseconds ('relation "department" does not exist'); submissions, lists, searches, staff work and logins run as before.
+def check_table_drop(p: dict[str, Any]) -> list[str]:
+    vm.exact_keys(p, TABLE_DROP_KEYS, PROFILE_ID)
+    node = vm.vm_named(p, ("db",))
+    if node != vm.testbed_of(p).role_vm("db"):
+        raise ExecutorError("vmdb executors run on the testbed's database VM")
+    if p["table"] not in db.TABLE_DROP_TABLES:
+        raise ExecutorError(f"table must be one of {db.TABLE_DROP_TABLES}")
+    if p["probe_index"] not in db.TABLE_DROP_INDEXES:
+        raise ExecutorError(f"probe_index must be one of {db.TABLE_DROP_INDEXES}")
+    reads = vm.integer(p["min_reads_per_min"], "min_reads_per_min", 10, 3000)
+    return [p["table"], p["probe_index"], str(reads), str(db.TABLE_PROBE_SECONDS), str(db.LONG_XACT_SECONDS)]
+
+
 def check_parameters(p: dict[str, Any]) -> list[str]:
     if isinstance(p, dict) and "mode" in p:
         if p["mode"] not in MODES:
@@ -374,6 +407,8 @@ def check_parameters(p: dict[str, Any]) -> list[str]:
             return check_migration_queue(p)
         if p["mode"] == "export-pin":
             return check_export_pin(p)
+        if p["mode"] == "table-drop":
+            return check_table_drop(p)
         return check_drop_index(p)
     vm.exact_keys(p, KEYS, PROFILE_ID)
     head = db.common_args(p)
@@ -413,6 +448,8 @@ def build_invocation(plan: dict[str, Any], action: str) -> tuple[list[str], byte
         return vm.vm_invocation(plan, action, p, db.QUEUE_BODY, args, vm.operator_dispatch())
     if p.get("mode") == "export-pin":
         return vm.vm_invocation(plan, action, p, db.EXPORT_PIN_BODY, args)
+    if p.get("mode") == "table-drop":
+        return vm.vm_invocation(plan, action, p, db.TABLE_DROP_BODY, args, vm.operator_dispatch())
     return vm.vm_invocation(plan, action, p, db.NODE_BODY, args)
 
 

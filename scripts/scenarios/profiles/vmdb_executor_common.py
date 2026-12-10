@@ -930,3 +930,148 @@ apply() {
 }
 remove() { unit_stop; end_backends; rm -f "$out"; }
 '''
+
+
+# vmdb.lock mode table-drop (added for F96-R, the modes above stay as they were): an operator runs, on the live database,
+# the first step of a migration meant for another database, through the operator path. The operator logs in to the
+# database VM and, with `sudo -u postgres psql`, drops one application table with the foreign keys that point at it
+# (DROP TABLE <table> CASCADE). Every statement of the running application that names the table fails at once with
+# 'relation "<table>" does not exist' (ERROR, in the server log the log monitor tails); the statements that do not name it
+# run as before (the foreign keys that pointed at it are gone with it, so writes that carry its key still go in). The sudo
+# COMMAND= line in auth.log is the change's own trace; DROP TABLE is a DDL line of log_statement 'ddl' at LOG level, which
+# stays in the server's local log.
+#
+# Taking it back needs the table's rows, so before anything changes (prepare, then the guard is armed) the node writes a
+# copy the database's own account can read: pg_dump of the table, then the foreign keys that point at it added NOT VALID
+# in the same transaction and validated after it (validation reads the referencing table under SHARE UPDATE EXCLUSIVE,
+# which does not stop its reads and writes). The copy refuses unless it carries as many rows as the table. The foreign
+# keys are also listed in the job's state directory, so state, cleanup and the guard read the catalog for the table and
+# for each listed key (gone or not yet validated counts as the change still there). Cleanup has the operator restore the
+# copy with psql -f; root brings back whatever is still missing from the same copy and list, then removes them. A
+# catalog psql cannot read counts as the change still there: cleanup then keeps the guard armed and recovery waits.
+#
+# Preflight measures whether the change will hurt (principle 9): the portal has to read through the probe index (the
+# path whose statement names the table) at the contract's rate now, from the index's idx_scan over the probe window. It
+# also refuses while any session of the database holds a transaction open for more than 30 seconds: DROP TABLE ...
+# CASCADE takes ACCESS EXCLUSIVE on the referencing tables for an instant and would otherwise queue behind that
+# transaction and stop every statement on them (another failure, F60, F66).
+TABLE_DROP_TABLES = ("department",)
+TABLE_DROP_INDEXES = ("petition_receipt_no_key",)
+TABLE_PROBE_SECONDS = 15
+
+
+# set -- <act> <table> <index> <min reads per minute> <probe seconds> <long transaction seconds>
+TABLE_DROP_BODY = vm.OPERATOR_FUNCTIONS + br'''act="$1"; table="$2"; index="$3"; min_reads="$4"; probe="$5"; long_s="$6"
+job="tbl-$table"
+db="${PETITION_DB:-petition}"
+pg_setpriv="${PG_SETPRIV:-setpriv}"
+probe="${TABLE_PROBE_SECONDS:-$probe}"
+fks="${OPSJOB_STATE_ROOT:-/var/lib/opsjobs}/$job.fks"
+restore="${TABLE_RESTORE_DIR:-/var/lib/postgresql}/$table.sql"
+as_postgres() { "$pg_setpriv" --reuid=postgres --regid=postgres --init-groups --reset-env -- "$@"; }
+pq() { as_postgres psql -X -q -At -d "$db" -c "$1" </dev/null; }
+present_sql="SELECT to_regclass('public.$table') IS NOT NULL"
+# t while the table is there, f once it is gone.
+present() { pq "$present_sql"; }
+# Every foreign key that points at the table, one "<referencing table>|<name>|<definition>" per line.
+fk_list() { pq "SELECT c.conrelid::regclass || '|' || c.conname || '|' || pg_get_constraintdef(c.oid) FROM pg_constraint c WHERE c.contype = 'f' AND c.confrelid = to_regclass('public.$table') ORDER BY 1"; }
+# t when the key is there and validated, f when it is there unvalidated, nothing when it is gone.
+fk_valid() { pq "SELECT convalidated FROM pg_constraint WHERE conname = '$2' AND conrelid = to_regclass('public.$1')"; }
+state() {
+  local p t n d v
+  if ! p=$(present); then echo ours; return 0; fi
+  if [[ "$p" != t ]]; then echo ours; return 0; fi
+  if [[ -s "$fks" ]]; then
+    while IFS='|' read -r t n d; do
+      if ! v=$(fk_valid "$t" "$n"); then echo ours; return 0; fi
+      if [[ "$v" != t ]]; then echo ours; return 0; fi
+    done <"$fks"
+  fi
+  echo default
+}
+reads() { pq "SELECT coalesce(sum(idx_scan), 0) FROM pg_stat_user_indexes WHERE indexrelname = '$index'"; }
+long_xacts() { pq "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() AND xact_start < now() - interval '$long_s seconds'"; }
+rows=0
+check() {
+  local p n a b t0 t1 rate
+  command -v psql >/dev/null
+  command -v pg_dump >/dev/null || { echo "pg_dump is not installed" >&2; exit 1; }
+  [[ "$(pq 'SELECT 1')" == 1 ]] || { echo "psql cannot reach $db" >&2; exit 1; }
+  p=$(present) || { echo "cannot read the catalog for $table" >&2; exit 1; }
+  # Gone already: not_default refuses next.
+  if [[ "$p" != t ]]; then return 0; fi
+  if [[ -z "$op_home" || ! -d "$op_home" ]]; then echo "no home for $operator" >&2; exit 1; fi
+  [[ -d "${restore%/*}" ]] || { echo "no directory ${restore%/*} for the copy of $table" >&2; exit 1; }
+  rows=$(pq "SELECT count(*) FROM $table")
+  n=$(fk_list | grep -c . || true)
+  echo "$table holds $rows rows; $n foreign keys point at it" >&2
+  if (( rows < 1 )); then echo "$table is empty; there is nothing to lose" >&2; exit 1; fi
+  n=$(long_xacts)
+  if (( n > 0 )); then echo "$n sessions hold a transaction open longer than $long_s s; the drop would queue behind them" >&2; exit 1; fi
+  t0=$(date +%s%N); a=$(reads)
+  sleep "$probe"
+  b=$(reads); t1=$(date +%s%N)
+  rate=$(( (b - a) * 60000000000 / (t1 - t0) ))
+  echo "reads through $index $(( b - a )) in $(( (t1 - t0) / 1000000 )) ms, ${rate}/min (needs ${min_reads}/min)" >&2
+  if (( rate < min_reads )); then echo "the portal reads through $index too little now; try at a busier hour" >&2; exit 1; fi
+}
+# Before the guard is armed: the copy the database's own account restores from, and the list of foreign keys.
+prepare() {
+  local t n d copied
+  mkdir -p "${fks%/*}"; chmod 700 "${fks%/*}"
+  fk_list >"$fks.tmp"
+  if ! as_postgres pg_dump --no-password -d "$db" -t "public.$table" </dev/null >"$restore.dump"; then
+    echo "pg_dump of $table failed" >&2; rm -f "$restore.dump" "$fks.tmp"; exit 1
+  fi
+  {
+    printf 'BEGIN;\n'
+    cat "$restore.dump"
+    printf "SELECT pg_catalog.set_config('search_path', 'public', false);\n"
+    while IFS='|' read -r t n d; do printf 'ALTER TABLE %s ADD CONSTRAINT %s %s NOT VALID;\n' "$t" "$n" "$d"; done <"$fks.tmp"
+    printf 'COMMIT;\n'
+    while IFS='|' read -r t n d; do printf 'ALTER TABLE %s VALIDATE CONSTRAINT %s;\n' "$t" "$n"; done <"$fks.tmp"
+  } >"$restore.tmp"
+  rm -f "$restore.dump"
+  grep -q "^CREATE TABLE public\.$table " "$restore.tmp" || { echo "the copy of $table has no table definition" >&2; rm -f "$restore.tmp" "$fks.tmp"; exit 1; }
+  copied=$(awk -v t="public.$table" '$1 == "COPY" && $2 == t {f = 1; next} $0 == "\\." {f = 0} f {c++} END {print c + 0}' "$restore.tmp")
+  if [[ "$copied" != "$rows" ]]; then
+    echo "the copy of $table holds $copied rows, the table $rows" >&2; rm -f "$restore.tmp" "$fks.tmp"; exit 1
+  fi
+  chown "${TABLE_RESTORE_OWNER:-postgres}" "$restore.tmp"; chmod 600 "$restore.tmp"
+  mv -T "$restore.tmp" "$restore"
+  mv -T "$fks.tmp" "$fks"
+}
+# The take-back, as a script of its own (the guard's undo runs it as root; remove pipes it to bash): the copy when the
+# table is gone, then each listed key that is gone (added NOT VALID) or not validated (validated).
+repair_script() {
+  printf 'sp=%q; db=%q; table=%q; restore=%q; fks=%q\n' "$pg_setpriv" "$db" "$table" "$restore" "$fks"
+  cat <<'TABLE_REPAIR'
+rq() { "$sp" --reuid=postgres --regid=postgres --init-groups --reset-env -- psql -X -q -At -d "$db" -c "$1" </dev/null; }
+if [[ "$(rq "SELECT to_regclass('public.$table') IS NOT NULL")" == f ]]; then
+  "$sp" --reuid=postgres --regid=postgres --init-groups --reset-env -- psql -X -q -v ON_ERROR_STOP=1 -d "$db" -f "$restore" </dev/null >/dev/null
+fi
+if [[ -s "$fks" ]]; then
+  while IFS='|' read -r t n d; do
+    v=$(rq "SELECT convalidated FROM pg_constraint WHERE conname = '$n' AND conrelid = to_regclass('public.$t')")
+    if [[ -z "$v" ]]; then rq "ALTER TABLE $t ADD CONSTRAINT $n $d NOT VALID" >/dev/null; v=f; fi
+    if [[ "$v" == f ]]; then rq "ALTER TABLE $t VALIDATE CONSTRAINT $n" >/dev/null; fi
+  done <"$fks"
+fi
+TABLE_REPAIR
+}
+undo_body() { repair_script; }
+apply() { echo "an operator change goes through the operator session" >&2; exit 2; }
+# What is left after the operator's restore (or all of it when the operator session could not run): root brings it back
+# from the same copy and list; the copy and the list go once the table and every listed key are back.
+remove() {
+  if [[ "$(state)" != default ]]; then repair_script | bash -euo pipefail; fi
+  if [[ "$(state)" == default ]]; then rm -f "$restore" "$restore.tmp" "$fks" "$fks.tmp"; fi
+}
+# The operator's commands: psql as the database's own account, one statement; the restore is psql -f of the copy.
+op_apply_script() {
+  op_line sudo -u postgres psql -X -d "$db" -c "DROP TABLE $table CASCADE"
+}
+op_remove_script() {
+  if [[ "$(present)" == f && -s "$restore" ]]; then op_line sudo -u postgres psql -X -q -v ON_ERROR_STOP=1 -d "$db" -f "$restore"; fi
+}
+'''
