@@ -3,15 +3,6 @@
   "_doc": "docs/spec-scenario-lifecycle.md §3. 운영 하네스가 앞에서부터 waiting 인 첫 항목을 돌린다.",
   "entries": [
     {
-      "scenario_id": "F80-H",
-      "reason": "recapture",
-      "note": "정식 시나리오 재녹화(tb-master 요청, 2026-12-09 지휘 세션 전달). 새 평시(평시 부하 상향 77bb1be 와 민원 후보, F80-H 강도, 문턱, 근거 문장 정정 a8b4273) 기준으로 다시 녹화한다. 이전 녹화본 case-f80-h-v4-103a4cc3 은 지우거나 바꾸지 않고 그대로 둔다. 녹화 재개(12-10 14:40 KST 이후) 뒤 가장 먼저 녹화하도록 큐 맨 앞에 둔다. 민원 도메인은 운영 하네스의 hold_domains 로 막혀 있어 재개 전에는 돌지 않는다. 녹화 시각: 장애 구간이 KST 01:00 ~ 05:00 에 걸치지 않게 한다",
-      "requested_by": "tb-master",
-      "requested_at": "2026-12-09",
-      "attempts": 0,
-      "status": "waiting"
-    },
-    {
       "scenario_id": "F42-P",
       "reason": "new",
       "note": "새 시나리오 첫 검증",
