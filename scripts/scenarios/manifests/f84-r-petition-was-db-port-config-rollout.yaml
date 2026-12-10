@@ -3,7 +3,7 @@
   "id": "F84-R",
   "slug": "f84-r-petition-was-db-port-config-rollout",
   "readiness": "ready",
-  "stage": "candidate",
+  "stage": "official",
   "authoritative_sources": {
     "catalog": "scripts/scenarios/catalog.json",
     "execution_matrix": "docs/spec-scenario-execution-matrix.md"

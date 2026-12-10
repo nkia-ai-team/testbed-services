@@ -167,7 +167,7 @@ SELECT host_name, toDate(ts) d, uniqExact(pid) FROM lucida.process_snapshot WHER
 ### 8-2. 정답지 감별
 
 - must_support(정답지 5개): 두 WAS auth.log 감시의 cp, sed, restart 줄(두 서버 차례로), java 새 pid, 앱 로그의 5433 연결 거부 ERROR, 접근 로그 5xx 와 WAS 마다 그 재시작 뒤 사라지는 DB 연결(녹화 앞 구간에 있던 WAS 출발 연결, 일반 규칙 ⑩), dbsvr01 이 멈추지도 바뀌지도 않음(postmaster pid, listen 수 그대로, CPU 포화되지 않음, 2026-12-09 정정 §9-6).
-- must_rule_out(정답지 5개): DB 서버나 PostgreSQL 장애(F80-P, F81-R), DB 쪽 접속 규칙이나 계정 변경, 망 경로(연결 표본의 websvr01 → 8080 ESTABLISHED 와 Tomcat 접근 로그의 503 줄로), WAS 자원 고갈이나 프로세스 다운, WAR 배포.
+- must_rule_out(정답지 5개): DB 서버나 PostgreSQL 장애(F80-P, F81-R), DB 쪽 접속 규칙이나 계정 변경, 망 경로(두 WAS Tomcat 접근 로그 감시에 websvr01 발 요청 줄이 장애 동안 이어지는 것과 앱 ERROR 로. 연결 표본의 websvr01 → 8080 ESTABLISHED 는 실패 응답 뒤 연결이 닫혀 장애 동안 띄엄띄엄 잡힐 수 있어 단독 근거로 쓰지 않는다, 2026-12-10 첫 녹화 보정 §9-5), WAS 자원 고갈이나 프로세스 다운, WAR 배포.
 - contrast_with: F80-P, F81-R, F65-R, F65-P(같은 원본), F80-H.
 - 절대 문장 피하기(공통 일반 규칙 ③): WAS 에는 평시에도 운영자 sudo 줄(status, journalctl)이 날마다 있어 가르는 말은 "녹화 앞 구간(pre_window)의 WAS sudo 줄은 status, journalctl 이고 설정 파일을 바꾸거나 tomcat10 을 재시작한 줄은 없다" 로 썼다. java pid 는 "재시작 순간을 빼면 같은 pid 로 이어짐", 자원은 "OutOfMemoryError 줄과 3초 넘는 느린 요청 WARN 이 녹화 앞 구간보다 늘지 않음" 으로 썼다(1회차 평가 권고 2). PgJDBC 문구는 즉시 거부라 'Connection to ... refused' 하나로 정해진다(3초 상한과 무관, docker 재현).
 
@@ -236,6 +236,7 @@ SELECT host_name, toDate(ts) d, uniqExact(pid) FROM lucida.process_snapshot WHER
 - entry_status 0 틱이 있는지(기대 0), 성공 판정 시각.
 - cleanup 의 운영자 되돌림 줄과 앱 회복, 회복 시간.
 - 새 평시: 앱 로그 감시가 밀려 건너뛰는 일('bytes of this log were skipped')이 있는지, 11-28 뒤 줄이 없던 감시(wassvr01 앱 로그, 두 Tomcat 접근 로그, dbsvr01 PostgreSQL 로그)가 줄을 보내는지, 장애 동안 dbsvr01 CPU 가 녹화 앞 구간보다 얼마나 내려가는지.
+- **2026-12-10 첫 녹화 관측(정답지 문구 보정 근거)**: 녹화 case-f84-r-v4-5a1a3cc2(실행 F84-R-run-5a1a3cc2, 주입 21:14:19 KST, 검증 testbed-ops/verifications/2026-12-10-2210-F84-R-run-5a1a3cc2.md). 연결 표본(host_name 192.168.131.11, remote_port 8080)에 websvr01 → WAS 연결이 잡힌 표본 비율이 평시 260/260, 주입 동안 .21 6/22, .22 7/22, 식힘 60/59 였다. 같은 때 두 WAS Tomcat 접근 로그 감시에는 websvr01(192.168.131.11) 발 요청 줄이 합 41,269줄 이어져 망은 살아 있었다(Tomcat 이 500, 503 응답 뒤 연결을 닫아 짧은 연결이 30초 표본에 잘 안 잡히는 것으로 추정). 그래서 must_rule_out 3 의 '연결 표본에 websvr01 → 두 WAS 8080 연결이 이어지고' 를 'Tomcat 접근 로그 감시에 websvr01 발 요청 줄이 이어지고(연결 표본은 띄엄띄엄일 수 있다)' 로 고쳤다. 그 밖의 첫 실행 확인 결과(3초 설정은 가를 수 없음, websvr01 오류 로그 AH00957 은 wassvr01 재시작에만, 앱 로그 감시 건너뜀)는 검증 보고서 4절에 있다
 
 ### 9-6. 새 평시(2026-12-09, testbed-services 77bb1be) 다시 계산과 정답지 근거 칸 정정
 
