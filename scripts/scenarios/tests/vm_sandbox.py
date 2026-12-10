@@ -20,7 +20,8 @@ state as files and log every call:
 - psql, conntrack, sysctl: just enough to answer the executors' queries (vmdb.lock drop-index: index-present, idx-scans;
   vmdb.lock export: the script on stdin, tup-ins; vmdb.lock login-disable: role-login, role-terminated;
   vmdb.lock column-rename: col-state; vmdb.lock read-only-default: ro-live, ro-file; vmdb.lock migration-queue:
-  mig-waiting, mig-cancel, mig-column, the export's backends).
+  mig-waiting, mig-cancel, mig-column, the export's backends; the operator's DDL waiting for its lock behind a
+  transaction, in a backend that outlives its client: ddl-blocker, ddl-waiting, ddl-terminate, ddl-stuck, ddl-done).
 The U8 guard keeps its own fake systemd (node_guard_fakes).
 """
 from __future__ import annotations
@@ -136,9 +137,10 @@ printf 'start %s|%s|%s|%s\n' "$unit" "$desc" "${props[*]}" "$*" >>"$VM_SANDBOX/u
 # it holds none of its starter's other descriptors (here the runner's operator lock would otherwise stay held).
 # One difference stays: the ignored HUP carries over the exec, so the command ignores HUP for its whole life, while a
 # real unit simply never gets the terminal's HUP and keeps the default handling. The fakes stop units with TERM, so no
-# test depends on it.
-( trap '' HUP
-  for f in /proc/$BASHPID/fd/*; do n=${f##*/}; if (( n > 2 )); then eval "exec $n>&-" 2>/dev/null || true; fi; done
+# test depends on it. The hangup is ignored here, before the fork (2026-12-10): ignored in the child only, a hangup that
+# came between the fork and the child's trap (a loaded host) killed the command before it ran.
+trap '' HUP
+( for f in /proc/$BASHPID/fd/*; do n=${f##*/}; if (( n > 2 )); then eval "exec $n>&-" 2>/dev/null || true; fi; done
   exec setsid "$@" ) >"$d/$unit.out" 2>&1 </dev/null &
 echo $! >"$d/$unit.pid"
 '''
@@ -198,6 +200,30 @@ while (( $# )); do case "$1" in -c) sql="$2"; shift 2 ;; -d) shift 2 ;; -f) sql=
 # vmdb.lock mode export: the job's script comes on stdin (psql reads a file of statements); every other call uses -c.
 if [[ -z "$sql" && ! -t 0 ]]; then sql=$(cat); sql="${sql//$'\n'/ }"; fi
 printf '%s|%s\n' "${PGAPPNAME:-}" "$sql" >>"$VM_SANDBOX/psql-log"
+# The operator's DDL (drop-index, column-rename, table-drop) behind a transaction that holds its table (the file
+# ddl-blocker): the statement waits for its lock in a server backend of its own (setsid) that outlives the client, as a
+# real backend does when the operator's session ends (client_connection_check_interval 0). ddl-waiting holds 1 while it
+# waits; it commits (runs the statement) once ddl-blocker is gone, unless pg_terminate_backend ended it first (the file
+# ddl-terminate; the file ddl-stuck makes it outlive that). The client waits for the backend and reports what happened.
+if [[ -z "${FAKE_DDL_BACKEND:-}" && -e "$VM_SANDBOX/ddl-blocker" ]]; then
+  case "$sql" in
+    "ALTER TABLE "*" RENAME COLUMN "*" TO "*|"ALTER TABLE "*" DROP CONSTRAINT "*|"DROP INDEX "*|"DROP TABLE "*" CASCADE")
+      rm -f "$VM_SANDBOX/ddl-done" "$VM_SANDBOX/ddl-terminate"
+      # The backend names itself and only then counts as waiting, so a client killed at any point leaves either both or
+      # neither.
+      FAKE_DDL_BACKEND=1 setsid bash -c '
+        b="$VM_SANDBOX"
+        echo $$ >"$b/ddl-backend.pid"; echo 1 >"$b/ddl-waiting"
+        while [[ -e "$b/ddl-blocker" ]]; do
+          if [[ -e "$b/ddl-terminate" && ! -e "$b/ddl-stuck" ]]; then rm -f "$b/ddl-waiting"; echo terminated >"$b/ddl-done"; exit 0; fi
+          sleep 0.1
+        done
+        "$0" -c "$1" >/dev/null 2>&1; rm -f "$b/ddl-waiting"; echo committed >"$b/ddl-done"' "$0" "$sql" </dev/null >/dev/null 2>&1 &
+      while [[ ! -e "$VM_SANDBOX/ddl-done" ]]; do sleep 0.1; done
+      if [[ "$(cat "$VM_SANDBOX/ddl-done")" == terminated ]]; then echo "FATAL:  terminating connection due to administrator command" >&2; exit 2; fi
+      echo "ALTER TABLE"; exit 0 ;;
+  esac
+fi
 case "$sql" in
   # vmdb.lock mode backfill-cancel: the names of petition_history are the file bf-names "<live>|<hold>|<shadow>"
   # (absent = 1|0|0, as installed); FAKE_BF_UNREADABLE for a catalog psql cannot read. The operator's CREATE TABLE of the
@@ -230,6 +256,17 @@ case "$sql" in
       "DROP TABLE "*) if [[ "$bs" != 1 ]]; then echo 'ERROR:  table "_petition_history_new" does not exist' >&2; exit 3; fi; bs=0; echo "DROP TABLE" ;;
     esac
     printf '%s|%s|%s\n' "$bl" "$bh" "$bs" >"$VM_SANDBOX/bf-names" ;;
+  # The operator's DDL in pg_stat_activity (op_ddl_where: active client backends whose statement is one of op_ddls): the
+  # count is ddl-waiting (absent = 0), FAKE_DDL_ACTIVITY_UNREADABLE for a view psql cannot read; a terminate sets
+  # ddl-terminate and counts in ddl-terminated.
+  *"FROM pg_stat_activity WHERE backend_type = 'client backend' AND state = 'active'"*"query IN ("*)
+    if [[ -n "${FAKE_DDL_ACTIVITY_UNREADABLE:-}" ]]; then exit 2; fi
+    n=$(cat "$VM_SANDBOX/ddl-waiting" 2>/dev/null || echo 0)
+    if [[ "$sql" == *pg_terminate_backend* ]]; then
+      echo $(( $(cat "$VM_SANDBOX/ddl-terminated" 2>/dev/null || echo 0) + 1 )) >"$VM_SANDBOX/ddl-terminated"
+      if (( n > 0 )); then touch "$VM_SANDBOX/ddl-terminate"; fi
+    fi
+    echo "$n" ;;
   # vmdb.lock mode table-drop: the table is there while the file tbl-present says t (absent = t); the foreign keys that
   # point at it are validated while tbl-valid says 3 (absent = 3, the three keys of department), gone at 0.
   # FAKE_TBL_UNREADABLE for a catalog psql cannot read. psql -f of the copy (pg_dump's CREATE TABLE) brings both back and
@@ -297,7 +334,11 @@ case "$sql" in
     cat "$VM_SANDBOX/col-state" 2>/dev/null || echo "1|0" ;;
   *"RENAME COLUMN category TO "*) echo "0|1" >"$VM_SANDBOX/col-state"; echo "ALTER TABLE" ;;
   *"RENAME COLUMN "*" TO category") echo "1|0" >"$VM_SANDBOX/col-state"; echo "ALTER TABLE" ;;
-  *"xact_start < now()"*) echo "${FAKE_LONG_XACTS:-0}" ;;
+  # FAKE_AUTOVACUUM_XACTS autovacuum workers with an old transaction: only a query that does not keep to client
+  # backends counts them.
+  *"xact_start < now()"*) n="${FAKE_LONG_XACTS:-0}"
+    if [[ "$sql" != *"backend_type = 'client backend'"* ]]; then n=$(( n + ${FAKE_AUTOVACUUM_XACTS:-0} )); fi
+    echo "$n" ;;
   # vmdb.lock mode read-only-default: the setting in force is the file ro-live (absent = off), its lines in
   # postgresql.auto.conf the file ro-file (absent = 0); ALTER SYSTEM writes the file, pg_reload_conf() makes it the
   # setting in force. FAKE_SETTING_UNREADABLE for settings psql cannot read, FAKE_SETTING_OVERRIDES database or role

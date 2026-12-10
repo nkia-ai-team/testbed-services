@@ -114,9 +114,9 @@ def index_name(value: Any) -> str:
     return value
 
 
-# set -- <act> <table> <index> <load percent> <probe seconds> <max reads per minute>
-DDL_BODY = vm.OPERATOR_FUNCTIONS + br'''act="$1"; table="$2"; index="$3"; load_pct="$4"; probe="$5"; max_reads="$6"
-job="ddl-$index"
+# set -- <act> <table> <index> <load percent> <probe seconds> <max reads per minute> <long transaction seconds>
+DDL_BODY = vm.OPERATOR_FUNCTIONS + br'''act="$1"; table="$2"; index="$3"; load_pct="$4"; probe="$5"; max_reads="$6"; long_s="$7"
+job="ddl-$index"; op_ddls=("ALTER TABLE $table DROP CONSTRAINT $index" "DROP INDEX $index")
 db="${PETITION_DB:-petition}"
 pg_setpriv="${PG_SETPRIV:-setpriv}"
 state_root="${OPSJOB_STATE_ROOT:-/var/lib/opsjobs}"
@@ -135,8 +135,8 @@ owned_by_constraint() {
   [[ "$(pq "SELECT count(*) FROM pg_constraint WHERE conname = '$index' AND conrelid = '$table'::regclass")" == 1 ]]
 }
 state() {
-  if present; then echo default; return 0; fi
-  if [[ -s "$deffile" ]]; then echo ours; return 0; fi
+  if present && op_ddl_settled; then echo default; return 0; fi
+  if [[ -s "$deffile" ]] || ! op_ddl_settled; then echo ours; return 0; fi
   echo missing
 }
 # One serial full read of the table comparing the index's first column, the way a read that lost the index runs.
@@ -171,17 +171,17 @@ check() {
   per_min=$(( (b - a) * 60000000000 / (t1 - t0) ))
   echo "reads ${per_min} a minute, at most ${max_reads}" >&2
   if (( per_min > max_reads )); then echo "the portal reads through $index too often now; try at a quieter hour" >&2; exit 1; fi
-}
+  op_ddl_refuse_long_xacts "$long_s"; }
 prepare() {
   mkdir -p "$state_root"; chmod 700 "$state_root"
   definition >"$deffile.tmp"
   [[ -s "$deffile.tmp" ]] || { echo "cannot read the definition of $index" >&2; exit 1; }
   mv -T "$deffile.tmp" "$deffile"
-  boot_files+=("$deffile")
+  # Not a boot file: a drop that landed stays in the catalog through a reboot, and cleanup needs this to build it again.
 }
 undo_body() {
   local def
-  def=$(cat "$deffile")
+  op_ddl_end_script; def=$(cat "$deffile")
   printf 'if [[ "$(%q --reuid=postgres --regid=postgres --init-groups --reset-env -- psql -X -q -At -d %q -c %q)" != 1 ]]; then\n' \
     "$pg_setpriv" "$db" "SELECT count(*) FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid WHERE c.relname = '$index' AND i.indisvalid"
   printf '  %q --reuid=postgres --regid=postgres --init-groups --reset-env -- psql -X -q -d %q -c %q\n' "$pg_setpriv" "$db" "$def"
@@ -191,8 +191,8 @@ undo_body() {
 apply() { echo "an operator change goes through the operator session" >&2; exit 2; }
 # What is left after the operator's undo (or all of it when the operator session could not run): root builds it again.
 remove() {
-  if ! present && [[ -s "$deffile" ]]; then pq "$(cat "$deffile")"; fi
-  if present; then rm -f "$deffile"; fi
+  op_ddl_end; if ! present && [[ -s "$deffile" ]]; then pq "$(cat "$deffile")"; fi
+  if present && op_ddl_settled; then rm -f "$deffile"; fi
 }
 # The operator's commands: psql as the database's own account, one statement each.
 op_apply_script() {
@@ -524,7 +524,7 @@ def column_name(value: Any, field: str) -> str:
 
 # set -- <act> <table> <column> <new name> <index> <min reads per minute> <probe seconds> <long transaction seconds>
 COLUMN_BODY = vm.OPERATOR_FUNCTIONS + br'''act="$1"; table="$2"; column="$3"; new="$4"; index="$5"; min_reads="$6"; probe="$7"; long_s="$8"
-job="col-$table-$column"
+job="col-$table-$column"; op_ddls=("ALTER TABLE $table RENAME COLUMN $column TO $new")
 db="${PETITION_DB:-petition}"
 pg_setpriv="${PG_SETPRIV:-setpriv}"
 probe="${COLUMN_PROBE_SECONDS:-$probe}"
@@ -535,7 +535,7 @@ cols_sql="SELECT count(*) FILTER (WHERE attname = '$column') || '|' || count(*) 
 cols() { pq "$cols_sql"; }
 state() {
   local c
-  if ! c=$(cols); then echo ours; return 0; fi
+  if ! c=$(cols) || ! op_ddl_settled; then echo ours; return 0; fi
   case "$c" in
     "1|0") echo default ;;
     "0|1") echo ours ;;
@@ -543,7 +543,7 @@ state() {
   esac
 }
 reads() { pq "SELECT coalesce(sum(idx_scan), 0) FROM pg_stat_user_indexes WHERE indexrelname = '$index' AND relname = '$table'"; }
-long_xacts() { pq "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() AND xact_start < now() - interval '$long_s seconds'"; }
+long_xacts() { op_ddl_long_xacts "$long_s"; }
 check() {
   local c a b t0 t1 rate n
   command -v psql >/dev/null
@@ -553,17 +553,17 @@ check() {
   if [[ "$c" == "0|1" ]]; then return 0; fi
   [[ "$c" == "1|0" ]] || { echo "$table does not have $column alone (old|new: $c)" >&2; exit 1; }
   if [[ -z "$op_home" || ! -d "$op_home" ]]; then echo "no home for $operator" >&2; exit 1; fi
-  n=$(long_xacts)
-  if (( n > 0 )); then echo "$n sessions hold a transaction open longer than $long_s s; the rename would queue behind them" >&2; exit 1; fi
   t0=$(date +%s%N); a=$(reads)
   sleep "$probe"
   b=$(reads); t1=$(date +%s%N)
   rate=$(( (b - a) * 60000000000 / (t1 - t0) ))
   echo "reads of $table through $index $(( b - a )) in $(( (t1 - t0) / 1000000 )) ms, ${rate}/min (needs ${min_reads}/min)" >&2
   if (( rate < min_reads )); then echo "the portal reads $table through $index too little now; try at a busier hour" >&2; exit 1; fi
+  n=$(long_xacts)
+  if (( n > 0 )); then echo "$n sessions hold a transaction open longer than $long_s s; the rename would queue behind them" >&2; exit 1; fi
 }
 undo_body() {
-  printf 'if [[ "$(%q --reuid=postgres --regid=postgres --init-groups --reset-env -- psql -X -q -At -d %q -c %q)" == "0|1" ]]; then\n' \
+  op_ddl_end_script; printf 'if [[ "$(%q --reuid=postgres --regid=postgres --init-groups --reset-env -- psql -X -q -At -d %q -c %q)" == "0|1" ]]; then\n' \
     "$pg_setpriv" "$db" "$cols_sql"
   printf '  %q --reuid=postgres --regid=postgres --init-groups --reset-env -- psql -X -q -d %q -c %q\n' "$pg_setpriv" "$db" \
     "ALTER TABLE $table RENAME COLUMN $new TO $column"
@@ -571,7 +571,7 @@ undo_body() {
 }
 apply() { echo "an operator change goes through the operator session" >&2; exit 2; }
 # What is left after the operator's undo (or all of it when the operator session could not run): root renames it back.
-remove() { if [[ "$(cols)" == "0|1" ]]; then pq "ALTER TABLE $table RENAME COLUMN $new TO $column" >/dev/null; fi; }
+remove() { op_ddl_end; if [[ "$(cols)" == "0|1" ]]; then pq "ALTER TABLE $table RENAME COLUMN $new TO $column" >/dev/null; fi; }
 # The operator's commands: psql as the database's own account, one statement.
 op_apply_script() {
   op_line sudo -u postgres psql -X -d "$db" -c "ALTER TABLE $table RENAME COLUMN $column TO $new"
@@ -743,7 +743,7 @@ backends() { pq "SELECT count(*) FROM pg_stat_activity WHERE application_name = 
 holds() { pq "SELECT count(*) FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid WHERE a.application_name = '$app' AND l.relation = '$table'::regclass AND l.mode = 'AccessShareLock' AND l.granted"; }
 migrating() { pq "SELECT count(*) FILTER (WHERE query = '$alter') FROM pg_stat_activity WHERE pid <> pg_backend_pid()"; }
 has_column() { pq "$column_sql"; }
-long_xacts() { pq "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() AND xact_start < now() - interval '$long_s seconds'"; }
+long_xacts() { pq "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() AND backend_type = 'client backend' AND xact_start < now() - interval '$long_s seconds'"; }
 accesses() { pq "SELECT coalesce(sum(seq_scan + idx_scan), 0) FROM pg_stat_user_tables WHERE relname = '$table'"; }
 state() {
   local c m b
@@ -951,10 +951,10 @@ remove() { unit_stop; end_backends; rm -f "$out"; }
 # catalog psql cannot read counts as the change still there: cleanup then keeps the guard armed and recovery waits.
 #
 # Preflight measures whether the change will hurt (principle 9): the portal has to read through the probe index (the
-# path whose statement names the table) at the contract's rate now, from the index's idx_scan over the probe window. It
-# also refuses while any session of the database holds a transaction open for more than 30 seconds: DROP TABLE ...
-# CASCADE takes ACCESS EXCLUSIVE on the referencing tables for an instant and would otherwise queue behind that
-# transaction and stop every statement on them (another failure, F60, F66).
+# path whose statement names the table) at the contract's rate now, from the index's idx_scan over the probe window. Last,
+# it refuses while a client session holds a transaction open for more than 30 seconds: DROP TABLE ... CASCADE would queue
+# behind it on the referencing tables and stop every statement on them (F60, F66). A drop still waiting for its locks is
+# the change too and every take-back ends it first (OP_DDL_WAIT_FUNCTIONS at the end of this file, fix of 2026-12-10).
 TABLE_DROP_TABLES = ("department",)
 TABLE_DROP_INDEXES = ("petition_receipt_no_key",)
 TABLE_PROBE_SECONDS = 15
@@ -962,7 +962,7 @@ TABLE_PROBE_SECONDS = 15
 
 # set -- <act> <table> <index> <min reads per minute> <probe seconds> <long transaction seconds>
 TABLE_DROP_BODY = vm.OPERATOR_FUNCTIONS + br'''act="$1"; table="$2"; index="$3"; min_reads="$4"; probe="$5"; long_s="$6"
-job="tbl-$table"
+job="tbl-$table"; op_ddls=("DROP TABLE $table CASCADE")
 db="${PETITION_DB:-petition}"
 pg_setpriv="${PG_SETPRIV:-setpriv}"
 probe="${TABLE_PROBE_SECONDS:-$probe}"
@@ -979,7 +979,7 @@ fk_list() { pq "SELECT c.conrelid::regclass || '|' || c.conname || '|' || pg_get
 fk_valid() { pq "SELECT convalidated FROM pg_constraint WHERE conname = '$2' AND conrelid = to_regclass('public.$1')"; }
 state() {
   local p t n d v
-  if ! p=$(present); then echo ours; return 0; fi
+  if ! op_ddl_settled || ! p=$(present); then echo ours; return 0; fi
   if [[ "$p" != t ]]; then echo ours; return 0; fi
   if [[ -s "$fks" ]]; then
     while IFS='|' read -r t n d; do
@@ -990,7 +990,7 @@ state() {
   echo default
 }
 reads() { pq "SELECT coalesce(sum(idx_scan), 0) FROM pg_stat_user_indexes WHERE indexrelname = '$index'"; }
-long_xacts() { pq "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() AND xact_start < now() - interval '$long_s seconds'"; }
+long_xacts() { op_ddl_long_xacts "$long_s"; }
 rows=0
 check() {
   local p n a b t0 t1 rate
@@ -1006,14 +1006,14 @@ check() {
   n=$(fk_list | grep -c . || true)
   echo "$table holds $rows rows; $n foreign keys point at it" >&2
   if (( rows < 1 )); then echo "$table is empty; there is nothing to lose" >&2; exit 1; fi
-  n=$(long_xacts)
-  if (( n > 0 )); then echo "$n sessions hold a transaction open longer than $long_s s; the drop would queue behind them" >&2; exit 1; fi
   t0=$(date +%s%N); a=$(reads)
   sleep "$probe"
   b=$(reads); t1=$(date +%s%N)
   rate=$(( (b - a) * 60000000000 / (t1 - t0) ))
   echo "reads through $index $(( b - a )) in $(( (t1 - t0) / 1000000 )) ms, ${rate}/min (needs ${min_reads}/min)" >&2
   if (( rate < min_reads )); then echo "the portal reads through $index too little now; try at a busier hour" >&2; exit 1; fi
+  n=$(long_xacts)
+  if (( n > 0 )); then echo "$n sessions hold a transaction open longer than $long_s s; the drop would queue behind them" >&2; exit 1; fi
 }
 # Before the guard is armed: the copy the database's own account restores from, and the list of foreign keys.
 prepare() {
@@ -1041,10 +1041,10 @@ prepare() {
   mv -T "$restore.tmp" "$restore"
   mv -T "$fks.tmp" "$fks"
 }
-# The take-back, as a script of its own (the guard's undo runs it as root; remove pipes it to bash): the copy when the
-# table is gone, then each listed key that is gone (added NOT VALID) or not validated (validated).
+# The take-back, as a script of its own (the guard's undo runs it as root; remove pipes it to bash): a waiting drop ended
+# first, then the copy when the table is gone, then each listed key gone (added NOT VALID) or not validated (validated).
 repair_script() {
-  printf 'sp=%q; db=%q; table=%q; restore=%q; fks=%q\n' "$pg_setpriv" "$db" "$table" "$restore" "$fks"
+  op_ddl_end_script; printf 'sp=%q; db=%q; table=%q; restore=%q; fks=%q\n' "$pg_setpriv" "$db" "$table" "$restore" "$fks"
   cat <<'TABLE_REPAIR'
 rq() { "$sp" --reuid=postgres --regid=postgres --init-groups --reset-env -- psql -X -q -At -d "$db" -c "$1" </dev/null; }
 if [[ "$(rq "SELECT to_regclass('public.$table') IS NOT NULL")" == f ]]; then
@@ -1200,3 +1200,68 @@ op_remove_script() {
   if [[ "$shadowed" == 1 ]]; then op_line sudo -u postgres psql -X -d "$db" -c "DROP TABLE $shadow"; fi
 }
 '''
+
+
+# The operator's DDL that waits for its lock (lock-wait fix 2026-12-10, audit-lockwait; drop-index F81-R, column-rename
+# F90-R and table-drop F96-R, the other modes stay as they were). The operator's `sudo -u postgres psql -c "<DDL>"` has
+# no lock_timeout (the installed 0, as in the original incidents), so behind a transaction that holds the table it waits
+# for ACCESS EXCLUSIVE. If the run ends meanwhile (the operator session's 300-second limit, an abort, a lost client), the
+# server keeps the statement waiting with its client gone (client_connection_check_interval 0) and commits it once that
+# transaction ends: a change with no guard and no run. The catalog cannot tell (nothing has changed yet), so a body that
+# takes these functions lists its operator's statements, exactly as typed, in op_ddls, and
+#  - state counts an active client backend running one of them as ours (op_ddl_settled false): cleanup then keeps the
+#    guard armed and recovery waits, as F92-R does for its migration (pg_stat_activity query = the statement);
+#  - every take-back (remove for cleanup and a reboot's leftovers, the guard's undo) first ends them with
+#    pg_terminate_backend (op_ddl_end, op_ddl_end_script; a terminated wait rolls back, nothing lands) and sees none left
+#    before it reads and repairs the catalog; if one outlives the wait the take-back fails and the guard stays armed;
+#  - files the take-back needs (F96-R's copy and key list, F81-R's definition) go only after that.
+# A reboot ends the waiting backend itself (nothing commits). Matching is on the statement text, as F92-R does; F86-R
+# ends its own sessions by application_name. The long-transaction preflight (op_ddl_long_xacts) counts client
+# backends only: an autovacuum worker gives way to an ACCESS EXCLUSIVE request by itself (except an anti-wraparound one)
+# and its open transaction used to refuse a run for nothing (F92-R keeps its own query with the same filter).
+OP_DDL_WAIT_FUNCTIONS = br'''op_ddl_end_seconds="${OP_DDL_END_SECONDS:-10}"
+# The client backends other than this one running one of the operator's statements (or waiting for its lock).
+op_ddl_where() {
+  local s list="" sq="'" q2="''"
+  for s in "${op_ddls[@]}"; do list+="${list:+, }'${s//$sq/$q2}'"; done
+  printf "backend_type = 'client backend' AND state = 'active' AND pid <> pg_backend_pid() AND query IN (%s)" "$list"
+}
+op_ddl_waiting() { pq "SELECT count(*) FROM pg_stat_activity WHERE $(op_ddl_where)"; }
+# None of them: the catalog tells the whole state. False while one runs or waits, and when psql cannot read the view.
+op_ddl_settled() { local n; n=$(op_ddl_waiting) && [[ "$n" == 0 ]]; }
+# Ends them and waits until none is left; fails when one outlives the wait (the change stays ours, the guard armed).
+op_ddl_end() {
+  local _
+  if op_ddl_settled; then return 0; fi
+  pq "SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE $(op_ddl_where)" >/dev/null
+  for _ in $(seq 1 $(( op_ddl_end_seconds * 2 ))); do if op_ddl_settled; then return 0; fi; sleep 0.5; done
+  echo "a waiting statement is still there after ${op_ddl_end_seconds}s" >&2
+  return 1
+}
+# The same as the first lines of the guard's undo (run as root, set -euo pipefail): it stops there when one is left.
+op_ddl_end_script() {
+  local w
+  w=$(op_ddl_where)
+  printf 'ddl_q() { %q --reuid=postgres --regid=postgres --init-groups --reset-env -- psql -X -q -At -d %q -c "$1" </dev/null; }\n' "$pg_setpriv" "$db"
+  printf 'ddl_none() { local n; n=$(ddl_q %q) && [[ "$n" == 0 ]]; }\n' "SELECT count(*) FROM pg_stat_activity WHERE $w"
+  printf 'if ! ddl_none; then\n'
+  printf '  ddl_q %q >/dev/null\n' "SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE $w"
+  printf '  for _ in $(seq 1 %d); do if ddl_none; then break; fi; sleep 0.5; done\n' $(( op_ddl_end_seconds * 2 ))
+  printf '  ddl_none || { echo %q >&2; exit 1; }\n' "a waiting statement is still there after ${op_ddl_end_seconds}s"
+  printf 'fi\n'
+}
+# Client sessions of the database with a transaction open for longer than $1 seconds (the server's own workers left out).
+op_ddl_long_xacts() {
+  pq "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() AND backend_type = 'client backend' AND xact_start < now() - interval '$1 seconds'"
+}
+op_ddl_refuse_long_xacts() {
+  local n
+  n=$(op_ddl_long_xacts "$1")
+  if (( n > 0 )); then echo "$n sessions hold a transaction open longer than $1 s; the change would queue behind them" >&2; exit 1; fi
+}
+'''
+# Put in front of the three bodies here, so that the bodies above keep their line numbers (other scenarios' code anchors
+# point below them). A new body writes `vm.OPERATOR_FUNCTIONS + OP_DDL_WAIT_FUNCTIONS + br'''...'''` and sets op_ddls.
+DDL_BODY = OP_DDL_WAIT_FUNCTIONS + DDL_BODY
+COLUMN_BODY = OP_DDL_WAIT_FUNCTIONS + COLUMN_BODY
+TABLE_DROP_BODY = OP_DDL_WAIT_FUNCTIONS + TABLE_DROP_BODY

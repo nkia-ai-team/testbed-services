@@ -7611,7 +7611,7 @@ kill $server
         self.assertEqual(lock.check_parameters(contract), ["petition_app", "2"])
         # The other modes keep their parameters and arguments.
         self.assertEqual(lock.check_parameters(lock.CONTRACTS["F88-R"]), ["petition_history", "history_id", "100000", "60", "15", "95"])
-        self.assertEqual(lock.check_parameters(lock.CONTRACTS["F81-R"]), ["petition", "petition_receipt_no_key", "120", "6", "560"])
+        self.assertEqual(lock.check_parameters(lock.CONTRACTS["F81-R"]), ["petition", "petition_receipt_no_key", "120", "6", "560", "30"])
         self.assertEqual(lock.check_parameters(self.params("vmdb.lock"))[3:],
                          ["lock", "LOCK TABLE petition IN ACCESS EXCLUSIVE MODE", "1", "300"])
         for change in ({"mode": "lock-out"}, {"role": "postgres"}, {"role": "petition_app; DROP"}, {"min_sessions": 0},
@@ -7785,7 +7785,7 @@ kill $server
         # The other modes keep their parameters and arguments.
         self.assertEqual(lock.check_parameters(lock.CONTRACTS["F89-R"]), ["petition_app", "2"])
         self.assertEqual(lock.check_parameters(lock.CONTRACTS["F88-R"]), ["petition_history", "history_id", "100000", "60", "15", "95"])
-        self.assertEqual(lock.check_parameters(lock.CONTRACTS["F81-R"]), ["petition", "petition_receipt_no_key", "120", "6", "560"])
+        self.assertEqual(lock.check_parameters(lock.CONTRACTS["F81-R"]), ["petition", "petition_receipt_no_key", "120", "6", "560", "30"])
         self.assertEqual(lock.check_parameters(self.params("vmdb.lock"))[3:],
                          ["lock", "LOCK TABLE petition IN ACCESS EXCLUSIVE MODE", "1", "300"])
         for change in ({"mode": "read-only"}, {"setting": "fsync"}, {"setting": "default_transaction_read_only; DROP"},
@@ -10068,7 +10068,7 @@ class SmsVmExecutorTests(unittest.TestCase):
     def test_s_index_drop_parameters(self) -> None:
         lock = self.module("vmdb.lock")
         contract = lock.CONTRACTS["F81-R"]
-        self.assertEqual(lock.check_parameters(contract), ["petition", "petition_receipt_no_key", "120", "6", "560"])
+        self.assertEqual(lock.check_parameters(contract), ["petition", "petition_receipt_no_key", "120", "6", "560", "30"])
         # The lock mode's parameters and arguments are as before.
         self.assertEqual(lock.check_parameters(self.params("vmdb.lock"))[3:],
                          ["lock", "LOCK TABLE petition IN ACCESS EXCLUSIVE MODE", "1", "300"])
@@ -10266,7 +10266,7 @@ class SmsVmExecutorTests(unittest.TestCase):
         contract = lock.CONTRACTS["F88-R"]
         self.assertEqual(lock.check_parameters(contract), ["petition_history", "history_id", "100000", "60", "15", "95"])
         # The other modes keep their parameters and arguments.
-        self.assertEqual(lock.check_parameters(lock.CONTRACTS["F81-R"]), ["petition", "petition_receipt_no_key", "120", "6", "560"])
+        self.assertEqual(lock.check_parameters(lock.CONTRACTS["F81-R"]), ["petition", "petition_receipt_no_key", "120", "6", "560", "30"])
         self.assertEqual(lock.check_parameters(self.params("vmdb.lock"))[3:],
                          ["lock", "LOCK TABLE petition IN ACCESS EXCLUSIVE MODE", "1", "300"])
         rewind = lambda **c: {**contract, **c}  # noqa: E731
@@ -10371,7 +10371,9 @@ class SmsVmExecutorTests(unittest.TestCase):
         env = {**self.env, "COLUMN_PROBE_SECONDS": "1", "FAKE_IDX_STEP": "50"}
         call = lambda action: vm_sandbox.runner_call(lock, "vmdb.lock", params, action, env)  # noqa: E731
         cols = lambda: (self.tmp / "col-state").read_text().strip() if (self.tmp / "col-state").exists() else "1|0"  # noqa: E731
-        alters = lambda: [l for l in vm_sandbox.logged(self.tmp, "psql-log") if "RENAME COLUMN" in l]  # noqa: E731
+        # The statements themselves (the take-back's pg_stat_activity query also names the rename, since 2026-12-10).
+        alters = lambda: [l for l in vm_sandbox.logged(self.tmp, "psql-log")  # noqa: E731
+                          if "RENAME COLUMN" in l and l.split("|", 1)[1].startswith("ALTER TABLE")]
         vm_sandbox.master(self.tmp, "192.168.133.31")
         state = Path(self.env["OPSJOB_STATE_ROOT"])
         # (1) The run lands, then a boot removes the guard's files; cleanup still renames the column back.
@@ -10427,7 +10429,7 @@ class SmsVmExecutorTests(unittest.TestCase):
         # The other modes keep their parameters and arguments.
         self.assertEqual(lock.check_parameters(lock.CONTRACTS["F88-R"]), ["petition_history", "history_id", "100000", "60", "15", "95"])
         self.assertEqual(lock.check_parameters(lock.CONTRACTS["F89-R"]), ["petition_app", "2"])
-        self.assertEqual(lock.check_parameters(lock.CONTRACTS["F81-R"]), ["petition", "petition_receipt_no_key", "120", "6", "560"])
+        self.assertEqual(lock.check_parameters(lock.CONTRACTS["F81-R"]), ["petition", "petition_receipt_no_key", "120", "6", "560", "30"])
         rename = lambda **c: {**contract, **c}  # noqa: E731
         self.refused_because("vmdb.lock", rename(mode="column-drop"), "mode must be one of")
         self.refused_because("vmdb.lock", rename(table="petition_history"), "table must be one of")
@@ -10660,7 +10662,7 @@ class SmsVmExecutorTests(unittest.TestCase):
                          ["petition", "category", "petition_type", "petition_receipt_no_key", "60", "15", "30"])
         self.assertEqual(lock.check_parameters(lock.CONTRACTS["F88-R"]), ["petition_history", "history_id", "100000", "60", "15", "95"])
         self.assertEqual(lock.check_parameters(lock.CONTRACTS["F89-R"]), ["petition_app", "2"])
-        self.assertEqual(lock.check_parameters(lock.CONTRACTS["F81-R"]), ["petition", "petition_receipt_no_key", "120", "6", "560"])
+        self.assertEqual(lock.check_parameters(lock.CONTRACTS["F81-R"]), ["petition", "petition_receipt_no_key", "120", "6", "560", "30"])
         drop = lambda **c: {**contract, **c}  # noqa: E731
         self.refused_because("vmdb.lock", drop(mode="table-truncate"), "mode must be one of")
         self.refused_because("vmdb.lock", drop(table="petition"), "table must be one of")
@@ -10910,6 +10912,284 @@ class SmsVmExecutorTests(unittest.TestCase):
         self.assertIn(b"op_session", stdin)
         self.assertIn(b"to_regclass", stdin)
 
+    # ---------------------------------------------------------------- operator DDL waiting for its lock (F81-R, F90-R, F96-R)
+
+    def _ddl_case(self, scenario: str) -> dict:
+        """What the lock-wait cases need per mode: params, env, the node program, whether the change landed, the job."""
+        lock = self.module("vmdb.lock")
+        params = json.loads(json.dumps(lock.CONTRACTS[scenario]))
+        flag = lambda name, default: (self.tmp / name).read_text().strip() if (self.tmp / name).exists() else default  # noqa: E731
+        if scenario == "F90-R":
+            env = {**self.env, "COLUMN_PROBE_SECONDS": "1", "FAKE_IDX_STEP": "50"}
+            body, job, landed = lock.db.COLUMN_BODY, "col-petition-category", lambda: flag("col-state", "1|0") == "0|1"
+            files = []
+        elif scenario == "F96-R":
+            env = self._table_drop_env()
+            body, job, landed = lock.db.TABLE_DROP_BODY, "tbl-department", lambda: flag("tbl-present", "t") == "f"
+            files = [Path(env["TABLE_RESTORE_DIR"]) / "department.sql", Path(self.env["OPSJOB_STATE_ROOT"]) / "tbl-department.fks"]
+        else:
+            # DB_CORES 0: the load floor is empty, so the probe passes at any read rate (the audit harness did the same).
+            env = {**self.env, "DB_CORES": "0", "FAKE_IDX_STEP": "0", "FAKE_SCAN_SECONDS": "0.01"}
+            body, job, landed = lock.db.DDL_BODY, "ddl-petition_receipt_no_key", lambda: flag("index-present", "1") == "0"
+            files = [Path(self.env["OPSJOB_STATE_ROOT"]) / "ddl-petition_receipt_no_key.sql"]
+        env["OP_DDL_END_SECONDS"] = "2"
+        call = lambda action: vm_sandbox.runner_call(lock, "vmdb.lock", params, action, env)  # noqa: E731
+        program = lock.vm.node_program(body)
+        node = lambda act: vm_sandbox.node_call(program, [act, *lock.check_parameters(params)], env)  # noqa: E731
+        return {"lock": lock, "params": params, "env": env, "call": call, "node": node, "landed": landed, "job": job,
+                "files": files, "undo": Path(self.env["OPSJOB_STATE_ROOT"]) / f"{job}.undo"}
+
+    def _wait_for(self, what, seconds: float = 20) -> None:
+        deadline = time.monotonic() + seconds
+        while not what():
+            if time.monotonic() > deadline:
+                self.fail("timed out")
+            time.sleep(0.05)
+
+    def _end_ddl_backend(self) -> None:
+        """Whatever fake backend is left: the blocker goes away and the backend (its own session) is killed."""
+        (self.tmp / "ddl-blocker").unlink(missing_ok=True)
+        pid = self.tmp / "ddl-backend.pid"
+        if pid.exists():
+            try:
+                os.killpg(int(pid.read_text()), signal.SIGKILL)
+            except (ProcessLookupError, ValueError, PermissionError):
+                pass
+
+    def _arm_and_wait(self, c: dict) -> None:
+        """The run's node side arms the guard and prints the operator's line; the operator types it behind a transaction
+        that holds the table, then the session ends (the client is killed) while the server backend keeps waiting."""
+        armed = c["node"]("arm")
+        self.assertEqual(armed.returncode, 0, armed.stderr.decode())
+        line = armed.stdout.decode().strip()
+        self.assertTrue(line.startswith("sudo -u postgres psql -X -d petition -c "), line)
+        (self.tmp / "ddl-blocker").touch()
+        self.addCleanup(self._end_ddl_backend)
+        client = subprocess.Popen(["bash", "-c", line], env=c["env"], start_new_session=True,
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self._wait_for(lambda: (self.tmp / "ddl-waiting").exists())
+        os.killpg(client.pid, signal.SIGKILL)
+        client.wait(timeout=10)
+        time.sleep(0.3)
+        self.assertTrue((self.tmp / "ddl-waiting").exists(), "the server backend must outlive its client")
+        self.assertFalse(c["landed"]())
+
+    def _blocker_ends_and_nothing_lands(self, c: dict) -> None:
+        (self.tmp / "ddl-blocker").unlink()
+        time.sleep(0.5)
+        self.assertFalse(c["landed"](), "the waiting statement committed after the take-back")
+        self.assertEqual((self.tmp / "ddl-done").read_text().strip(), "terminated")
+        self.assertFalse((self.tmp / "ddl-waiting").exists())
+
+    def _ddl_waiting_cases(self, scenario: str) -> None:
+        """Audit lockwait 2026-12-10: the operator's DDL waits for its lock behind a transaction that holds the table and
+        the run ends meanwhile. (1) The operator session reaches its limit: the run fails, its own cleanup ends the waiting
+        backend before it reads the catalog, and when the transaction ends nothing lands. (2) The run is stopped (abort)
+        with the statement waiting: state counts it as the change (preflight refuses, recovery waits), the runner's
+        cleanup has no operator line to type (the catalog is as installed) and root ends it; the files the take-back
+        needs go only after. (3) The guard fires while it waits: its undo ends it first. (4) A backend that outlives
+        pg_terminate_backend: cleanup fails, the guard stays armed, recovery waits and the files stay; once it is gone
+        cleanup succeeds. (5) A reboot while it waits (the server ends the backend, nothing commits; boot removes the guard
+        and its boot files): cleanup and recovery see the installed state."""
+        c = self._ddl_case(scenario)
+        call, env, landed = c["call"], c["env"], c["landed"]
+        logins = lambda: [l for l in vm_sandbox.logged(self.tmp, "ssh-log") if l.startswith("login ")]  # noqa: E731
+        vm_sandbox.master(self.tmp, "192.168.133.31")
+        # (1) The operator session ends at its limit (300 s on the VM, 3 s here) with the statement still waiting.
+        (self.tmp / "ddl-blocker").touch()
+        self.addCleanup(self._end_ddl_backend)
+        env["FAKE_PTY_LIMIT"] = "3"
+        rc, _, err = call("run")
+        del env["FAKE_PTY_LIMIT"]
+        self.assertEqual(rc, 1)
+        self.assertIn("the operator session failed; undoing", err)
+        self.assertEqual(len(logins()), 1)
+        self.assertGreaterEqual(int((self.tmp / "ddl-terminated").read_text()), 1)
+        self.assertFalse(c["undo"].exists(), "the take-back saw the statement gone and disarmed")
+        self._blocker_ends_and_nothing_lands(c)
+        for path in c["files"]:
+            self.assertFalse(path.exists(), path)
+        self.assertEqual(call("recovery")[0], 0)
+        # (2) Stopped while the statement waits: it is the change until root ends it.
+        self._arm_and_wait(c)
+        self.assertEqual(c["node"]("state").stdout.decode().strip(), "ours")
+        self.assertEqual(call("recovery")[0], 1)
+        rc, _, err = call("preflight")
+        self.assertEqual(rc, 1)
+        self.assertIn("the change is ours", err)
+        for path in c["files"]:
+            self.assertTrue(path.exists(), path)
+        before = len(logins())
+        rc, _, err = call("cleanup")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(len(logins()), before, "nothing for the operator to type: the catalog is as installed")
+        self.assertTrue((self.tmp / "ddl-terminate").exists())
+        self.assertFalse(c["undo"].exists())
+        for path in c["files"]:
+            self.assertFalse(path.exists(), path)
+        self._blocker_ends_and_nothing_lands(c)
+        self.assertEqual(call("recovery")[0], 0)
+        # (3) The guard fires while the statement waits: its undo ends it before it reads the catalog.
+        self._arm_and_wait(c)
+        fired = node_guard_fakes.fire(self.env, c["job"], extra_env=env)
+        self.assertEqual(fired.returncode, 0, fired.stderr)
+        self.assertFalse(c["undo"].exists())
+        self._blocker_ends_and_nothing_lands(c)
+        self.assertEqual(call("recovery")[0], 0)
+        self.assertEqual(call("cleanup")[0], 0)
+        for path in c["files"]:
+            self.assertFalse(path.exists(), path)
+        # (4) A backend that outlives pg_terminate_backend: cleanup fails and keeps everything; then it goes.
+        (self.tmp / "ddl-stuck").touch()
+        self._arm_and_wait(c)
+        rc, _, err = call("cleanup")
+        self.assertNotEqual(rc, 0)
+        self.assertIn("a waiting statement is still there after 2s", err)
+        self.assertTrue(c["undo"].exists())
+        for path in c["files"]:
+            self.assertTrue(path.exists(), path)
+        self.assertEqual(call("recovery")[0], 1)
+        fired = node_guard_fakes.fire(self.env, c["job"], extra_env=env)
+        self.assertNotEqual(fired.returncode, 0, "the guard's undo stops while the statement is still there")
+        self.assertIn("a waiting statement is still there after 2s", fired.stderr.decode())
+        self.assertTrue(c["undo"].exists())
+        self.assertFalse(landed())
+        (self.tmp / "ddl-stuck").unlink()
+        rc, _, err = call("cleanup")
+        self.assertEqual(rc, 0, err)
+        self._blocker_ends_and_nothing_lands(c)
+        self.assertEqual(call("recovery")[0], 0)
+        # (5) A reboot while the statement waits: the server ends it (nothing commits) and boot removes the guard's
+        # files and its boot files; what is left reads as installed.
+        self._arm_and_wait(c)
+        os.killpg(int((self.tmp / "ddl-backend.pid").read_text()), signal.SIGKILL)
+        (self.tmp / "ddl-waiting").unlink()
+        self._boot()
+        (self.tmp / "ddl-blocker").unlink()
+        self.assertFalse(landed())
+        self.assertEqual(c["node"]("state").stdout.decode().strip(), "default")
+        self.assertEqual(call("recovery")[0], 0)
+        rc, _, err = call("cleanup")
+        self.assertEqual(rc, 0, err)
+        for path in c["files"]:
+            self.assertFalse(path.exists(), path)
+
+    def _boot(self) -> None:
+        """systemd-tmpfiles --boot: every r! rule of the guard's boot files removes its path."""
+        rules = Path(self.env["OPSJOB_TMPFILES_DIR"])
+        for conf in sorted(rules.glob("*.conf")) if rules.exists() else []:
+            for line in conf.read_text().splitlines():
+                if line.startswith("r! "):
+                    Path(line[3:]).unlink(missing_ok=True)
+
+    def test_s_column_rename_waiting_for_its_lock_is_ended_by_every_take_back(self) -> None:
+        self._ddl_waiting_cases("F90-R")
+
+    def test_s_table_drop_waiting_for_its_locks_is_ended_by_every_take_back(self) -> None:
+        self._ddl_waiting_cases("F96-R")
+
+    def test_s_index_drop_waiting_for_its_lock_is_ended_by_every_take_back(self) -> None:
+        self._ddl_waiting_cases("F81-R")
+
+    def test_s_index_drop_survives_a_reboot_and_preflight_refuses_a_long_transaction(self) -> None:
+        """vmdb.lock mode drop-index (F81-R) since the lock-wait fix: (1) the saved definition is not a boot file, so a
+        drop that landed before a reboot of dbsvr01 is still built again by cleanup (it used to be wiped with the guard's
+        files, leaving the state missing and nothing to build from); (2) a definition left over from an earlier run with
+        the index there does not stop preflight, and the next run writes it anew; (3) preflight refuses, after its probe,
+        while a client session holds a transaction open for long, but not for an autovacuum worker."""
+        c = self._ddl_case("F81-R")
+        call, env, landed = c["call"], c["env"], c["landed"]
+        deffile = c["files"][0]
+        vm_sandbox.master(self.tmp, "192.168.133.31")
+        # (1) Dropped, then a reboot: the boot rules remove the guard's files but not the definition.
+        rc, _, err = call("run")
+        self.assertEqual(rc, 0, err)
+        self.assertTrue(landed())
+        self.assertNotIn(str(deffile), "".join(p.read_text() for p in Path(self.env["OPSJOB_TMPFILES_DIR"]).glob("*.conf")))
+        self._boot()
+        self.assertFalse(c["undo"].exists())
+        self.assertTrue(deffile.exists())
+        self.assertEqual(c["node"]("state").stdout.decode().strip(), "ours")
+        self.assertEqual(call("recovery")[0], 1)
+        (self.tmp / "operator-down").touch()
+        rc, _, err = call("cleanup")
+        self.assertEqual(rc, 0, err)
+        (self.tmp / "operator-down").unlink()
+        self.assertFalse(landed())
+        self.assertFalse(deffile.exists())
+        self.assertEqual(call("recovery")[0], 0)
+        # (2) A definition left over with the index there: installed, preflight passes, the next run writes it anew.
+        deffile.write_text("stale\n")
+        self.assertEqual(c["node"]("state").stdout.decode().strip(), "default")
+        rc, _, err = call("preflight")
+        self.assertEqual(rc, 0, err)
+        rc, _, err = call("run")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(deffile.read_text().strip(), "ALTER TABLE petition ADD CONSTRAINT petition_receipt_no_key UNIQUE (receipt_no)")
+        self.assertEqual(call("cleanup")[0], 0)
+        self.assertFalse(landed())
+        # (3) A long transaction refuses, after the probe; an autovacuum worker's does not.
+        env["FAKE_LONG_XACTS"] = "1"
+        rc, _, err = call("preflight")
+        self.assertEqual(rc, 1)
+        self.assertIn("1 sessions hold a transaction open longer than 30 s; the change would queue behind them", err)
+        self.assertIn("reads 0 a minute, at most 560", err)  # the probe ran first
+        del env["FAKE_LONG_XACTS"]
+        env["FAKE_AUTOVACUUM_XACTS"] = "1"
+        rc, _, err = call("preflight")
+        self.assertEqual(rc, 0, err)
+
+    def test_long_transaction_preflights_leave_autovacuum_out(self) -> None:
+        """The long-transaction check of column-rename (F90-R), table-drop (F96-R), drop-index (F81-R) and
+        migration-queue (F92-R) counts client backends only (audit lockwait, addition 1: a petition autovacuum of 98 s
+        refused F90-R locally). An autovacuum worker gives way to an ACCESS EXCLUSIVE request by itself. F92-R's own
+        query got the same filter; its other behaviour is unchanged."""
+        lock = self.module("vmdb.lock")
+        for scenario in ("F90-R", "F96-R", "F81-R", "F92-R"):
+            _, stdin = self.invocation("vmdb.lock", lock.CONTRACTS[scenario])
+            queries = re.findall(rb"[^\n]*xact_start < now\(\)[^\n]*", stdin)
+            self.assertTrue(queries, scenario)
+            for q in queries:
+                self.assertIn(b"backend_type = 'client backend'", q, scenario)
+        vm_sandbox.master(self.tmp, "192.168.133.31")
+        cases = {
+            "F90-R": {"COLUMN_PROBE_SECONDS": "1", "FAKE_IDX_STEP": "50"},
+            "F96-R": {k: v for k, v in self._table_drop_env().items() if k not in self.env},
+            "F92-R": {"QUEUE_PROBE_SECONDS": "1", "FAKE_SCAN_STEP": "50", "PG_EXPORT_DIR": str(self.tmp)},
+        }
+        for scenario, extra in cases.items():
+            env = {**self.env, **extra, "FAKE_AUTOVACUUM_XACTS": "1"}
+            rc, _, err = vm_sandbox.runner_call(lock, "vmdb.lock", lock.CONTRACTS[scenario], "preflight", env)
+            self.assertEqual(rc, 0, f"{scenario}: {err}")
+            env["FAKE_LONG_XACTS"] = "1"
+            rc, _, err = vm_sandbox.runner_call(lock, "vmdb.lock", lock.CONTRACTS[scenario], "preflight", env)
+            self.assertEqual(rc, 1, scenario)
+            self.assertIn("1 sessions hold a transaction open longer than 30 s", err, scenario)
+
+    def test_operator_ddl_take_back_lines_and_names(self) -> None:
+        """The shared functions in each of the three bodies: state and remove read pg_stat_activity for exactly the
+        operator's statements (both forms of the index drop), the guard's undo ends them first and stops when one is
+        left, and nothing names the scenario."""
+        lock = self.module("vmdb.lock")
+        expect = {"F90-R": ["ALTER TABLE petition RENAME COLUMN category TO petition_type"],
+                  "F96-R": ["DROP TABLE department CASCADE"],
+                  "F81-R": ["ALTER TABLE petition DROP CONSTRAINT petition_receipt_no_key", "DROP INDEX petition_receipt_no_key"]}
+        for scenario, statements in expect.items():
+            argv, stdin = lock.build_invocation(vm_sandbox.plan("vmdb.lock", scenario, lock.CONTRACTS[scenario]), "run")
+            self.assertIn(lock.db.OP_DDL_WAIT_FUNCTIONS, stdin)
+            body = stdin.decode()
+            listed = re.search(r'op_ddls=\(([^)]*)\)', body).group(1)
+            self.assertEqual(len(listed.split('" "')), len(statements), scenario)
+            for word in (scenario[:3], scenario[:3].lower()):
+                self.assertNotIn(word, body)
+                self.assertNotIn(word, " ".join(argv))
+        # The where clause the node builds, run through bash with the F81-R statements (one with a quote for the escape).
+        functions = lock.db.OP_DDL_WAIT_FUNCTIONS.decode()
+        done = subprocess.run(["bash", "-c", functions + "\nop_ddls=(\"DROP INDEX a\" \"it's\")\nop_ddl_where"],
+                              capture_output=True, text=True, timeout=10)
+        self.assertEqual(done.stdout, "backend_type = 'client backend' AND state = 'active' AND pid <> pg_backend_pid() "
+                                      "AND query IN ('DROP INDEX a', 'it''s')")
+
     def test_s_migration_queue_goes_the_operator_way_and_drains_again(self) -> None:
         """vmdb.lock mode migration-queue (F92-R): preflight refuses while the portal scans the table too little, while a
         long transaction is open, or when the column is there already; run arms the guard, starts the export job (one
@@ -11139,7 +11419,7 @@ class SmsVmExecutorTests(unittest.TestCase):
         self.assertEqual(lock.check_parameters(lock.CONTRACTS["F90-R"]),
                          ["petition", "category", "petition_type", "petition_receipt_no_key", "60", "15", "30"])
         self.assertEqual(lock.check_parameters(lock.CONTRACTS["F88-R"]), ["petition_history", "history_id", "100000", "60", "15", "95"])
-        self.assertEqual(lock.check_parameters(lock.CONTRACTS["F81-R"]), ["petition", "petition_receipt_no_key", "120", "6", "560"])
+        self.assertEqual(lock.check_parameters(lock.CONTRACTS["F81-R"]), ["petition", "petition_receipt_no_key", "120", "6", "560", "30"])
         self.assertEqual(lock.check_parameters(lock.CONTRACTS["F86-R"])[4:],
                          ["petition petition_history petition_answer petition_archive petition_history_archive",
                           "/pgdata/backup", "SELECT count(*) FROM petition WHERE status IN ('RECEIVED', 'IN_PROGRESS')",

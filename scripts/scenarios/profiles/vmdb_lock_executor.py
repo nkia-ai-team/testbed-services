@@ -150,6 +150,11 @@ MODES = ("drop-index", "export", "sequence-rewind", "login-disable", "column-ren
          "migration-queue", "export-pin", "table-drop", "backfill-cancel")
 
 
+# Mode drop-index (F81-R) since the lock-wait fix of 2026-12-10: preflight also refuses, last, while a client session has
+# held a transaction open for more than 30 seconds (the drop would queue behind it); state counts the operator's DROP
+# still waiting for its lock as the change, and every take-back ends that statement first (vmdb_executor_common
+# OP_DDL_WAIT_FUNCTIONS). The saved definition is no longer a boot file: a drop that landed survives a reboot and cleanup
+# needs the definition to build it again.
 def check_drop_index(p: dict[str, Any]) -> list[str]:
     vm.exact_keys(p, DROP_INDEX_KEYS, PROFILE_ID)
     node = vm.vm_named(p, ("db",))
@@ -160,7 +165,7 @@ def check_drop_index(p: dict[str, Any]) -> list[str]:
     index = db.index_name(p["index"])
     load = vm.integer(p["load_pct"], "load_pct", 100, 400)
     max_reads = vm.integer(p["max_reads_per_min"], "max_reads_per_min", 60, 6000)
-    return [p["table"], index, str(load), str(db.PROBE_SECONDS), str(max_reads)]
+    return [p["table"], index, str(load), str(db.PROBE_SECONDS), str(max_reads), str(db.LONG_XACT_SECONDS)]
 
 
 # Mode export (added for F86-R, the modes above stay as they were): a records export job on the database VM (no operator
@@ -248,6 +253,8 @@ def check_login_disable(p: dict[str, Any]) -> list[str]:
 # <column> (vmdb_executor_common COLUMN_BODY). Preflight refuses unless the portal reads the table through the probe index
 # (the path whose statements name the column) at the contract's rate now and no transaction has been open for long. The
 # guard is armed first and renames the column back; cleanup has the operator do it, and the executor does what is left.
+# Since the lock-wait fix of 2026-12-10 the rename still waiting for its lock counts as the change and every take-back
+# ends it first (vmdb_executor_common OP_DDL_WAIT_FUNCTIONS); the long-transaction check runs last in preflight.
 #
 # F90-R (Onfido 2024-10-18 rebuilt on the SMS testbed): the next release of the portal renames petition.category to
 # petition_type, and its schema step runs before its WAR. The receipt lookup (30 % of the journeys, no login) and the
@@ -381,7 +388,9 @@ def check_export_pin(p: dict[str, Any]) -> list[str]:
 # unless the table holds rows, no transaction has been open for long and the portal reads through the probe index (the
 # path whose statement names the table) at the contract's rate now. Before the guard is armed the node writes a copy of
 # the table and of the foreign keys that point at it; cleanup has the operator restore the copy, and the executor brings
-# back whatever is still missing as root.
+# back whatever is still missing as root. Since the lock-wait fix of 2026-12-10 the drop still waiting for its locks counts
+# as the change, every take-back ends it first and the copy goes only once nothing waits and everything is back
+# (vmdb_executor_common OP_DDL_WAIT_FUNCTIONS); the long-transaction check runs last in preflight.
 #
 # F96-R (Resend 2024-02-21 rebuilt on the SMS testbed): the department table (300 rows) is dropped with the three foreign
 # keys that point at it. The receipt lookup (no login) and the department statistics join it, so both answer 503 within

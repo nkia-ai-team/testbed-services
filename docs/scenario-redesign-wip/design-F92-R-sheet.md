@@ -279,3 +279,7 @@ sudo -u postgres psql -X -At -d petition -c "SELECT reltuples::bigint FROM pg_cl
   2. 15:37:31~15:37:46 KST: 같은 ssh 로 `bash -s` 에 §9-3-1 의 스크립트(세 표마다 reltuples SELECT 와 TABLESAMPLE 표본 COPY, /tmp/.c_<표> 임시 파일을 만들고 지움). 이 세션의 psql 은 **명시적인 읽기 전용 트랜잭션 없이** 돌았다(COPY (SELECT ...) 와 SELECT 뿐이라 쓰기는 없었지만 environment.md 의 "읽기 전용 트랜잭션" 규칙에 어긋남). 다음부터 VM 안 DB 조회는 `SET default_transaction_read_only = on` 을 앞에 둔다.
   3. 이 두 접속의 sudo 줄(psql 여섯과 `-f -` 한 줄)은 119 의 dbsvr01 auth.log 감시에 평시 잡음으로 남았다. 보이는 문장에 ALTER 는 없다. 앞서 지휘 세션 보고에 "15:4x, 15:5x" 로 적은 시각은 틀렸고 위가 실제다(평가 review-08d 가 119 auth.log 로 확인).
 - 검사 5개(2026-12-09, 커밋 전 작업 트리): `python3 -m unittest discover -s scripts/scenarios/tests -q` 1086 OK(726초), `bash scripts/scenarios/test-scenarios.sh` 통과, `generate-manifests.py --check` 160 PASS, `compile-plan.py --scenario f92-r-petition-sms-migration-lock-queue` 통과, 러너 `uv run pytest tests -q` 838 passed. 첫 전체 실행에서 이 시나리오가 실행기 모듈 설명에 단락을 더해 기존 정답지 코드 위치(F81-R `vmdb_lock_executor.py:34-43` 등)가 밀린 것을 시험이 잡아, 기존 항목을 고치지 않고 그 단락을 빼 줄 번호를 되돌렸다(F90-R, F38-P 선례). 새 모드 설명은 `check_migration_queue` 위 주석과 `QUEUE_BODY` 위 주석에 있다.
+
+## 14. 긴 트랜잭션 검사 변경 (2026-12-10, F90-R, F96-R, F81-R 잠금 대기 수정에 함께 들어감)
+
+- preflight 의 30초 넘게 열린 트랜잭션 검사(`vmdb_executor_common.py` QUEUE_BODY long_xacts)가 클라이언트 백엔드만 센다(`backend_type = 'client backend'`). autovacuum 의 열린 트랜잭션이 헛거절을 만들던 것을 없앴다. 반 랩어라운드 autovacuum(ACCESS EXCLUSIVE 요청에도 물러나지 않음)도 함께 빠진다. 그런 autovacuum 이 petition 에서 돌고 있으면 운영자 ALTER 가 그 뒤에서도 기다릴 수 있다. 이 모드의 다른 동작과 검사 위치(탐침 앞)는 그대로다.

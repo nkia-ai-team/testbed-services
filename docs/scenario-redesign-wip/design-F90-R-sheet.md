@@ -244,3 +244,17 @@ FROM lucida.host_connections WHERE timestamp > now() - INTERVAL 1 HOUR
 - 러너 `uv run pytest tests -q`(옆 폴더 testbed-services 교차 검사 포함): 838 통과, 건너뜀 0
 
 평가 권고 5개 반영 뒤(postgresql-dbsvr01 감시 실증 없음 주의와 사람 재검토 조건, wassvr02 WARN 1~3, 조회 몫 23~30% 모의, ALTER 즉시 완료 확인 항목, profiles.json 들여쓰기, 실행기 동작 코드는 그대로) 다시 돌린 검사 5개: unittest 1072 통과, test-scenarios.sh 통과, generate-manifests --check 158 통과, compile-plan live_allowed, 러너 pytest 838 통과(건너뜀 0).
+
+## 14. 잠금 대기 cleanup 결함 수정 (2026-12-10, 사용자 결정, 실행기 동작 변경)
+
+- 결함(감사 `audit-lockwait` 2026-12-10, 평가 13a 첫 차단 항목): 운영자 줄 `sudo -u postgres psql -X -d petition -c "ALTER TABLE petition RENAME COLUMN category TO petition_type"` 에는 lock_timeout 이 없다. 앞선 트랜잭션이 표를 쥐고 있으면 이 문장이 ACCESS EXCLUSIVE 를 기다린다. 그동안 run 이 끝나면(운영자 세션 300초 제한, abort, 클라이언트 끊김) 서버 쪽 백엔드는 계속 기다린다(client_connection_check_interval 0). 옛 state 는 카탈로그(pg_attribute)만 보아 "아직 안 바뀜" 으로 읽었다. 그래서 cleanup 이 아무것도 되돌리지 않고 가드를 풀었다. 앞 트랜잭션이 끝나면 기다리던 문장이 커밋돼 가드도 실행 기록도 없는 장애가 남았다.
+- 고친 동작(실행기 동작 변경, F92-R 과 F86-R 의 방식): `vmdb_executor_common.py` 끝의 공용 도우미 `OP_DDL_WAIT_FUNCTIONS` 를 이 모드 본체 앞에 붙이고 본체가 운영자 문장을 `op_ddls` 에 적는다(`ALTER TABLE petition RENAME COLUMN category TO petition_type`).
+  - state: pg_stat_activity 에 그 문장을 그대로 실행 중이거나 잠금을 기다리는 다른 클라이언트 백엔드(state active)가 있으면 ours 로 답한다(못 읽어도 ours). 그래서 그동안 preflight 와 run 은 거절하고, cleanup 은 가드를 풀지 않고, recovery 는 기다린다.
+  - 되돌리기: cleanup 의 root 되돌리기(remove, 재부팅 뒤 정리도 같은 길)와 가드 되돌리기 파일이 모두 먼저 그 백엔드를 pg_terminate_backend 로 끝내고, 0.5초 간격으로 최대 10초 동안 없어진 것을 본 뒤에 카탈로그를 읽고 고친다. 끝난 대기는 되감겨 아무것도 커밋되지 않는다. 10초 뒤에도 남으면 되돌리기가 실패하고(가드 되돌리기도 멈춘다) 가드는 걸린 채로 남는다.
+  - 상태 파일이 없는 모드라 지울 파일은 없다.
+  - 운영자 되돌리기 줄(hold): 대기 중에는 카탈로그가 설치 그대로라 운영자가 칠 줄이 없다. 운영자 로그인 없이 root 가 끝낸다. 그래서 대기로 끝난 run 의 cleanup 에는 새 운영자 흔적이 없다.
+  - preflight 의 긴 트랜잭션 검사: 클라이언트 백엔드만 센다(backend_type = 'client backend'). autovacuum 은 ACCESS EXCLUSIVE 요청이 오면 스스로 물러나므로(반 랩어라운드 제외) 막을 대상이 아니고, 로컬에서 98초 autovacuum 이 F90-R 을 헛거절했다(감사 덧붙임 1). 검사 위치는 탐침 뒤 맨 끝으로 옮겨 검사와 운영자 줄 사이 틈을 줄였다(탐침 15초 만큼).
+- lock_timeout 판단: 두지 않는다. (1) 원본 사례의 운영자는 lock_timeout 없이 문장을 쳤고 설치 기본도 0 이다(원칙 1). (2) 두면 운영자 sudo 줄(auth.log COMMAND=, 원인 흔적, 원칙 4)이 `-c SET lock_timeout ... -c ALTER TABLE petition RENAME COLUMN category TO petition_type` 로 바뀌어 정답지 근거 칸, story_ko, 시트 §7 의 운영자 줄 서술을 모두 다시 써야 하고, 기다림이 문턱을 넘으면 "canceling statement due to lock timeout" ERROR 라는 다른 흔적이 생긴다. (3) 남는 빈틈(대기가 세션보다 오래감)은 위 state 와 되돌리기가 막는다. 대신 대기가 300초보다 짧게 끝나면 그동안의 줄 선 멈춤이 장애 앞에 붙어 녹화되는 것은 그대로다(녹화 시각 조건과 검사 위치로 줄인다, 큐 note). 정답지와 운영자 줄을 바꾸지 않으므로 정답지 근거 칸은 고치지 않았다.
+- 시험: 저장소 `tests/test_ready_profile_executors.py` `SmsVmExecutorTests.test_s_column_rename_waiting_for_its_lock_is_ended_by_every_take_back`(DDL 대기 중 다섯 경우: 운영자 세션 시간 제한으로 run 실패와 자기 cleanup, abort 뒤 러너 cleanup, 가드 발동, pg_terminate_backend 뒤에도 남는 백엔드로 cleanup 실패와 가드 유지, 대기 중 재부팅), `test_long_transaction_preflights_leave_autovacuum_out`, `test_operator_ddl_take_back_lines_and_names`. `tests/vm_sandbox.py` 의 가짜 psql 이 ddl-blocker 가 있으면 운영자 문장을 클라이언트보다 오래 사는 따로 세션의 백엔드로 기다리게 한다. 기존 정상, 재부팅 뒤, 가드 발동, 낡은 상태 파일 시험은 그대로 통과.
+- 재현(실제 PostgreSQL 16.14 docker, 민원 10만 행 시드, 감사 하네스 순서): 고친 실행기 노드 프로그램으로 "arm, 표를 쥔 트랜잭션 40초, 운영자 줄, 운영자 psql SIGHUP" 뒤 cleanup 과 가드 되돌리기를 각각 돌렸다. 두 경우 모두 state ours, 되돌리기가 대기 백엔드를 끝냄, 앞 트랜잭션이 끝난 뒤에도 열 이름 `1|0`(category), 대기 백엔드 없음. 같은 하네스로 정상 경로(운영자 줄, hold 의 운영자 되돌리기, finish 뒤 default), 30초 넘게 열린 클라이언트 트랜잭션의 preflight 거절, 42초째 트랜잭션을 연 autovacuum 이 있는 채로 arm 통과도 확인했다(결과 파일은 리뷰 자료의 임시 경로에 있고 저장소에는 넣지 않는다).
+- hold 는 이 수정에서 풀지 않는다(리뷰와 배포 뒤 지휘 세션).
