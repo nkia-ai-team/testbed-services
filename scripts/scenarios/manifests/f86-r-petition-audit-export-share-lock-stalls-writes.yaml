@@ -3,7 +3,7 @@
   "id": "F86-R",
   "slug": "f86-r-petition-audit-export-share-lock-stalls-writes",
   "readiness": "ready",
-  "stage": "candidate",
+  "stage": "official",
   "authoritative_sources": {
     "catalog": "scripts/scenarios/catalog.json",
     "execution_matrix": "docs/spec-scenario-execution-matrix.md"

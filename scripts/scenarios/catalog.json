@@ -1924,7 +1924,7 @@
         "vmdb.lock"
       ],
       "readiness": "ready",
-      "stage": "candidate",
+      "stage": "official",
       "load_mode": "fixed",
       "injection_location": "civil-petition db01",
       "prerequisite": ""
