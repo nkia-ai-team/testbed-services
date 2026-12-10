@@ -155,6 +155,10 @@ class TimingContracts(unittest.TestCase):
 # (06:35 - 20m - 1m): its run re-probes for 30 s (PIN_PROBE_SECONDS) after the executor guard and before it arms, which
 # would end the longest interval at about 06:35:30; F92-R (15 s) and F81-R (6 s) keep wide margins to the 7 am load.
 EXPECTED_START_CAPS = {"F81-R": "06:40", "F86-R": "06:14", "F92-R": "07:00"}
+# Start-time floor (2026-12-10): the start of each allowed fault interval (queue note, design sheet): F92-R 05:10 (sheet
+# §9-2, after the 02:20-05:00 archive batch), F81-R 05:40 (sheet §0, after the 4 am k6 iteration that ends about 05:37),
+# F86-R 05:40 (sheet §9 injection 05:40-06:15).
+EXPECTED_START_FLOORS = {"F81-R": "05:40", "F86-R": "05:40", "F92-R": "05:10"}
 KST = timezone(timedelta(hours=9))
 
 
@@ -286,6 +290,153 @@ class StartCapContracts(unittest.TestCase):
         for action in ("preflight", "run"):
             code, calls, _ = self._live(slug, action, _kst("2026-12-10 23:30:00"))
             self.assertEqual((code, len(calls)), (0, 1), f"{uncapped} {action}")
+
+    def test_registry_floors_are_the_approved_ones_and_open_before_the_cap(self) -> None:
+        found = {sid: c[compiler.START_FLOOR_KEY] for sid, c in self.controllers.items()
+                 if compiler.START_FLOOR_KEY in c}
+        self.assertEqual(found, EXPECTED_START_FLOORS)
+        for scenario_id, floor in found.items():
+            cap = self.controllers[scenario_id].get(compiler.START_CAP_KEY)
+            self.assertIsNotNone(cap, scenario_id)
+            self.assertLess(compiler.parse_kst_clock(floor), compiler.parse_kst_clock(cap), scenario_id)
+
+    def test_floor_refuses_until_the_minute_and_allows_from_it(self) -> None:
+        self.assertIn("start_not_before_kst 05:10: it is 2026-12-10 05:09:59 KST, before the start floor of the day",
+                      compiler.start_window_refusal("05:10", "07:00", _kst("2026-12-10 05:09:59")))
+        self.assertIsNone(compiler.start_window_refusal("05:10", "07:00", _kst("2026-12-10 05:10:00")))
+        self.assertIsNone(compiler.start_window_refusal("05:10", "07:00", _kst("2026-12-10 07:00:00")))
+        self.assertIn("after the start cap", compiler.start_window_refusal("05:10", "07:00", _kst("2026-12-10 07:00:01")))
+        self.assertIn("before the start floor", compiler.start_window_refusal("05:10", "07:00", _kst("2026-12-10 00:30:00")))
+        # A floor alone allows the rest of the day.
+        self.assertIsNone(compiler.start_window_refusal("05:10", None, _kst("2026-12-10 23:59:59")))
+        self.assertIsNotNone(compiler.start_window_refusal("05:10", None, _kst("2026-12-10 05:09:00")))
+        # Neither bound: always allowed.
+        self.assertIsNone(compiler.start_window_refusal(None, None, _kst("2026-12-10 03:00:00")))
+
+    def test_floor_reads_the_kst_day_of_a_utc_clock(self) -> None:
+        utc = timezone.utc
+        self.assertIsNotNone(compiler.start_window_refusal("05:10", "07:00", datetime(2026, 12, 9, 20, 9, 59, tzinfo=utc)))
+        self.assertIsNone(compiler.start_window_refusal("05:10", "07:00", datetime(2026, 12, 9, 20, 10, 0, tzinfo=utc)))
+        # 21:00Z is 06:00 KST of the next date: inside, although 21:00 is after 07:00 on a UTC wall clock.
+        self.assertIsNone(compiler.start_window_refusal("05:10", "07:00", datetime(2026, 12, 9, 21, 0, 0, tzinfo=utc)))
+
+    def test_a_floor_later_than_the_cap_is_a_window_across_midnight(self) -> None:
+        for moment in ("2026-12-10 22:00:00", "2026-12-10 23:59:59", "2026-12-11 00:00:00", "2026-12-11 02:00:00"):
+            self.assertIsNone(compiler.start_window_refusal("22:00", "02:00", _kst(moment)), moment)
+        for moment in ("2026-12-11 02:00:01", "2026-12-11 12:00:00", "2026-12-11 21:59:59"):
+            self.assertIn("before the start floor", compiler.start_window_refusal("22:00", "02:00", _kst(moment)), moment)
+
+    def test_malformed_floors_are_refused_by_the_registry_check(self) -> None:
+        catalog, locations, profiles, queries, controllers = compiler.load_contracts()
+        for bad in ("5:10", "24:00", 510, None):
+            doc = json.loads(json.dumps(controllers))
+            doc["controllers"]["F92-R"][compiler.START_FLOOR_KEY] = bad
+            with self.subTest(value=bad), self.assertRaisesRegex(
+                    compiler.ContractError, "controller F92-R start_not_before_kst"):
+                compiler.validate_controllers(catalog, profiles, queries, doc, locations)
+
+    def test_executor_guard_holds_preflight_and_run_before_the_floor(self) -> None:
+        plan = {"controller": {"runtime": {"start_not_before_kst": "05:10", "start_not_after_kst": "07:00"}}}
+        early = _kst("2026-12-10 05:05:00")
+        for action in ("preflight", "run"):
+            self.assertIn("before the start floor", executor_common.start_cap_refusal(plan, action, early))
+            self.assertIsNone(executor_common.start_cap_refusal(plan, action, _kst("2026-12-10 05:15:00")))
+        for action in ("cleanup", "recovery", "dry-run"):
+            self.assertIsNone(executor_common.start_cap_refusal(plan, action, early))
+        floor_only = {"controller": {"runtime": {"start_not_before_kst": "05:10"}}}
+        self.assertIsNone(executor_common.start_cap_refusal(floor_only, "run", _kst("2026-12-10 23:00:00")))
+
+    def test_executor_guard_fails_closed_on_an_unreadable_floor(self) -> None:
+        plan = {"controller": {"runtime": {"start_not_before_kst": "5am", "start_not_after_kst": "07:00"}}}
+        refusal = executor_common.start_cap_refusal(plan, "run", _kst("2026-12-10 06:00:00"))
+        self.assertTrue(refusal.startswith(
+            "start window (start_not_before_kst, start_not_after_kst) unreadable, refusing: "), refusal)
+
+    def test_live_executor_refuses_before_the_floor_before_any_remote_call(self) -> None:
+        slug = "f92-r-petition-sms-migration-lock-queue"
+        for action in ("preflight", "run"):
+            code, calls, err = self._live(slug, action, _kst("2026-12-10 05:09:30"))
+            self.assertEqual((code, calls), (3, []), action)
+            self.assertIn("refused: start_not_before_kst 05:10", err)
+
+    def _profile_control(self, slug: str, clock: list[datetime]):
+        """profile-control with the real plan and the real vmdb.lock executor, run in process; only the remote call
+        (executor_common.execute) is stubbed. ``clock`` is popped once per executor call."""
+        import tempfile
+
+        control_spec = importlib.util.spec_from_file_location("start_cap_profile_control", SCENARIOS / "profile-control.py")
+        assert control_spec and control_spec.loader
+        control = importlib.util.module_from_spec(control_spec)
+        control_spec.loader.exec_module(control)
+        lock_spec = importlib.util.spec_from_file_location("start_cap_vmdb_lock", SCENARIOS / "profiles" / "vmdb_lock_executor.py")
+        assert lock_spec and lock_spec.loader
+        lock = importlib.util.module_from_spec(lock_spec)
+        lock_spec.loader.exec_module(lock)
+        plan = compiler.compile_plan(slug)
+        remote: list[str] = []
+        actions: list[tuple[str, int]] = []
+
+        def runner(argv, timeout=None):
+            action = argv[1]
+            stderr = io.StringIO()
+            with unittest.mock.patch.object(sys, "argv", list(argv)), \
+                    unittest.mock.patch.object(executor_common, "utcnow", return_value=clock.pop(0)), \
+                    unittest.mock.patch.object(executor_common, "execute",
+                                               side_effect=lambda *a, **k: remote.append(action) or 0), \
+                    contextlib.redirect_stderr(stderr), self.assertRaises(SystemExit) as stop:
+                executor_common.cli("vmdb.lock", lock.build_invocation, lock.validate)
+            actions.append((action, stop.exception.code))
+            return control.Result(stop.exception.code, "", stderr.getvalue())
+
+        base = Path(tempfile.mkdtemp())
+        self.addCleanup(__import__("shutil").rmtree, base, True)
+        coordinator = base / "coordinator.json"
+        coordinator.write_text(json.dumps({"active_lease": {
+            "run_id": "run-1", "scenario_id": plan["scenario"]["id"], "fencing_token": 7,
+            "expires_at": "2099-01-01T00:00:00+00:00"}, "dirty_run": None}), encoding="utf-8")
+        controller = control.ProfileController(
+            coordinator_state=coordinator, control_state=base / "profile-state.json",
+            compile_plan=compiler.compile_plan, runner=runner,
+            clock=lambda: datetime(2026, 12, 9, 21, 0, tzinfo=timezone.utc))
+        level = plan["profile_instances"][0]["approved_levels"][0]
+        common = {"slug": slug, "profile_id": "vmdb.lock", "run_id": "run-1", "fencing_token": 7,
+                  "digest": plan["plan_digest"], "confirmation": executor_common.confirmation_for(plan)}
+        return control, controller, common, level, remote, actions
+
+    def test_profile_control_cleanup_after_the_cap_still_undoes(self) -> None:
+        """Review item 6 (a): profile-control runs the executor preflight before a cleanup and ignores its result; the
+        guard refuses that preflight after the cap, and cleanup and recovery still run."""
+        clock = [_kst("2026-12-10 07:30:00")] * 3
+        _, controller, common, _, remote, actions = self._profile_control(
+            "f92-r-petition-sms-migration-lock-queue", clock)
+        response = controller.execute(action="cleanup", idempotency_key="cleanup-run-1-7", **common)
+        self.assertEqual(actions, [("preflight", 3), ("cleanup", 0), ("recovery", 0)])
+        self.assertEqual(remote, ["cleanup", "recovery"])
+        self.assertTrue(response["succeeded"])
+
+    def test_profile_control_cleanup_before_the_floor_still_undoes(self) -> None:
+        clock = [_kst("2026-12-10 05:09:30")] * 3
+        _, controller, common, _, remote, actions = self._profile_control(
+            "f92-r-petition-sms-migration-lock-queue", clock)
+        response = controller.execute(action="cleanup", idempotency_key="cleanup-run-1-7", **common)
+        self.assertEqual(actions, [("preflight", 3), ("cleanup", 0), ("recovery", 0)])
+        self.assertEqual(remote, ["cleanup", "recovery"])
+        self.assertTrue(response["succeeded"])
+
+    def test_profile_control_apply_refused_at_run_after_a_preflight_just_inside_the_cap(self) -> None:
+        """Review item 6 (b): the preflight passes at 06:59:50 KST and the run is refused at 07:00:10 KST, before the
+        remote run: only the preflight reached the node."""
+        clock = [_kst("2026-12-10 06:59:50"), _kst("2026-12-10 07:00:10")]
+        control, controller, common, level, remote, actions = self._profile_control(
+            "f92-r-petition-sms-migration-lock-queue", clock)
+        with self.assertRaisesRegex(control.ControlError,
+                                    "profile apply failed: refused: start_not_after_kst 07:00: it is 2026-12-10 07:00:10"):
+            controller.execute(
+                action="apply", idempotency_key="apply-run-1-7", level_index=0, level_id=level["level_id"],
+                parameters_json=json.dumps(level["parameters"], sort_keys=True, separators=(",", ":"),
+                                           ensure_ascii=False), **common)
+        self.assertEqual(actions, [("preflight", 0), ("run", 3)])
+        self.assertEqual(remote, ["preflight"])
 
 
 if __name__ == "__main__":

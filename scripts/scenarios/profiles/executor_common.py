@@ -473,10 +473,12 @@ def execute(argv: Sequence[str], stdin: bytes, timeout: float = EXECUTE_TIMEOUT_
 Builder = Callable[[dict[str, Any], str], tuple[list[str], bytes]]
 Validator = Callable[[str, dict[str, Any], dict[str, Any]], None]
 
-# The executor actions a controller's start cap (compile-plan START_CAP_KEY) holds back. profile-control runs preflight
-# and then run for one apply, so a live apply is checked twice: before the preflight's probes and again right before
-# run arms its guard and injects. cleanup, recovery and dry-run are never held back (a cleanup after the cap must still
-# undo, and profile-control ignores the result of the preflight it runs before a cleanup).
+# The executor actions a controller's start window (compile-plan START_CAP_KEY, START_FLOOR_KEY) holds back.
+# profile-control runs preflight and then run for one apply, so a live apply is checked twice: before the preflight's
+# probes and again right before run arms its guard and injects (the run's remote body may still probe for up to 30 s
+# before it arms, which the values leave room for). The meaning is "no new apply outside the window", not "the run must
+# start in time" (compile-plan's note). cleanup, recovery and dry-run are never held back (a cleanup after the cap must
+# still undo, and profile-control ignores the result of the preflight it runs before a cleanup).
 START_CAPPED_ACTIONS = frozenset({"preflight", "run"})
 
 
@@ -485,18 +487,21 @@ def utcnow() -> datetime:
 
 
 def start_cap_refusal(plan: dict[str, Any], action: str, now: datetime | None = None) -> str | None:
-    """Why a live ``action`` must not run now under the plan's controller start cap, or None.
+    """Why a live ``action`` must not run now under the plan's controller start window, or None.
 
-    A controller without the cap is unchanged. A cap that cannot be read refuses (fail closed)."""
+    A controller with neither bound is unchanged. A bound that cannot be read refuses (fail closed; on the real path
+    the registry check refuses it first)."""
     if action not in START_CAPPED_ACTIONS:
         return None
     runtime = (plan.get("controller") or {}).get("runtime") or {}
-    if compiler.START_CAP_KEY not in runtime:
+    if not any(key in runtime for key in compiler.START_WINDOW_KEYS):
         return None
     try:
-        return compiler.start_cap_exceeded(runtime[compiler.START_CAP_KEY], now or utcnow())
+        return compiler.start_window_refusal(
+            runtime.get(compiler.START_FLOOR_KEY), runtime.get(compiler.START_CAP_KEY), now or utcnow()
+        )
     except compiler.ContractError as exc:
-        return f"{compiler.START_CAP_KEY} unreadable, refusing: {exc}"
+        return f"start window ({compiler.START_FLOOR_KEY}, {compiler.START_CAP_KEY}) unreadable, refusing: {exc}"
 
 
 def main_for(profile_id: str, builder: Builder, validator: Validator) -> int:

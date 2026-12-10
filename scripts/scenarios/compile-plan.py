@@ -13,11 +13,23 @@ from typing import Any
 ROOT = Path(__file__).resolve().parent
 REGISTRY = ROOT / "registry"
 
-# Start-time cap (2026-12-10, user approval via tb-master): a controller may name the KST wall clock after which its
-# injection must not start, as "HH:MM". It is a per-day cap only: the allowed starts are 00:00 to HH:MM KST of each KST
-# calendar day (there is no lower bound yet), so a cap cannot express a window across midnight. KST has no daylight
-# saving, so the offset is fixed and the host's TZ setting never matters (the runner container runs in UTC).
+# Start-time window (user approval via tb-master, cap 2026-12-10, floor 2026-12-10): a controller may name the KST wall
+# clock after which its injection must not start ("start_not_after_kst": "HH:MM", the cap) and the one before which it
+# must not start ("start_not_before_kst": "HH:MM", the floor). Both are per KST calendar day. With only a cap the allowed
+# starts are 00:00 to the cap, with only a floor the floor to 23:59:59, with both the floor to the cap; a floor later
+# than the cap is a window across midnight (the floor to 23:59:59, then 00:00 to the cap). KST has no daylight saving,
+# so the offset is fixed and the host's TZ setting never matters (the runner container runs in UTC).
+#
+# What it guards: no new apply outside the window on the recording path, that is every live executor preflight and
+# run that profile-control or trusted_dispatcher sends through executor_common.main_for (executor_common
+# start_cap_refusal). It is not "the run must start in time": a controller with several levels would have a level
+# change after the cap refused, and the run then aborts and cleans up (the safe side). Tools that call an executor's
+# build_invocation directly, such as the hand-run vm-executor-trial.py, do not pass through it. A value that cannot
+# be read makes validate_controllers refuse the whole registry, like any other registry error, and the deploy script
+# runs these checks before it copies anything.
 START_CAP_KEY = "start_not_after_kst"
+START_FLOOR_KEY = "start_not_before_kst"
+START_WINDOW_KEYS = (START_FLOOR_KEY, START_CAP_KEY)
 KST = timezone(timedelta(hours=9), "KST")
 
 
@@ -25,27 +37,48 @@ class ContractError(ValueError):
     pass
 
 
-def parse_kst_clock(value: Any) -> tuple[int, int]:
-    """(hour, minute) of a controller's start cap, refusing anything that is not a 24-hour "HH:MM"."""
+def parse_kst_clock(value: Any, key: str = START_CAP_KEY) -> tuple[int, int]:
+    """(hour, minute) of a controller's start cap or floor, refusing anything that is not a 24-hour "HH:MM"."""
     if not isinstance(value, str) or not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", value):
-        raise ContractError(f"{START_CAP_KEY} must be a KST wall clock 'HH:MM' (00:00-23:59), got {value!r}")
+        raise ContractError(f"{key} must be a KST wall clock 'HH:MM' (00:00-23:59), got {value!r}")
     return int(value[:2]), int(value[3:])
 
 
-def start_cap_exceeded(cap: Any, now: datetime) -> str | None:
-    """Why an injection starting at ``now`` breaks the cap, or None when it may start.
+def start_window_refusal(floor: Any, cap: Any, now: datetime) -> str | None:
+    """Why an injection starting at ``now`` falls outside the start window, or None when it may start.
 
-    ``now`` must be timezone-aware (a naive time would be read in the host's zone). The comparison is on the KST
-    calendar day of ``now``: 07:20 allows 00:00:00 to 07:20:00 KST and refuses 07:20:01 to 23:59:59 KST."""
-    hour, minute = parse_kst_clock(cap)
+    ``floor`` and ``cap`` are the controller's values, None when absent. ``now`` must be timezone-aware (a naive time
+    would be read in the host's zone). Both bounds are inclusive on the KST calendar day of ``now``: a 07:20 cap allows
+    07:20:00 and refuses 07:20:01, a 05:10 floor refuses 05:09:59 and allows 05:10:00."""
     if now.tzinfo is None or now.utcoffset() is None:
-        raise ContractError("start cap check needs a timezone-aware time")
+        raise ContractError("start window check needs a timezone-aware time")
     local = now.astimezone(KST)
-    limit = local.replace(hour=hour, minute=minute, second=0, microsecond=0)
-    if local <= limit:
-        return None
-    return (f"{START_CAP_KEY} {cap}: it is {local.strftime('%Y-%m-%d %H:%M:%S')} KST, after the start cap of the day; "
-            "the injection must not start now")
+    stamp = local.strftime('%Y-%m-%d %H:%M:%S')
+
+    def bound(value: Any, key: str) -> datetime | None:
+        if value is None:
+            return None
+        hour, minute = parse_kst_clock(value, key)
+        return local.replace(hour=hour, minute=minute, second=0, microsecond=0)
+
+    low, high = bound(floor, START_FLOOR_KEY), bound(cap, START_CAP_KEY)
+    before = (f"{START_FLOOR_KEY} {floor}: it is {stamp} KST, before the start floor of the day; "
+              "the injection must not start now")
+    if low is not None and high is not None and low > high:
+        # Across midnight: only the stretch between the cap and the floor is closed; waiting for the floor opens it.
+        return None if local >= low or local <= high else before
+    if low is not None and local < low:
+        return before
+    if high is not None and local > high:
+        return (f"{START_CAP_KEY} {cap}: it is {stamp} KST, after the start cap of the day; "
+                "the injection must not start now")
+    return None
+
+
+def start_cap_exceeded(cap: Any, now: datetime) -> str | None:
+    """Why an injection starting at ``now`` breaks the cap alone, or None (start_window_refusal without a floor)."""
+    parse_kst_clock(cap)
+    return start_window_refusal(None, cap, now)
 
 
 def _load(path: Path) -> dict[str, Any]:
@@ -302,11 +335,12 @@ def validate_controllers(
             raise ContractError(
                 f"controller {scenario_id} recovery reads the scenario's own load output ({found})"
             )
-        if START_CAP_KEY in controller:
-            try:
-                parse_kst_clock(controller[START_CAP_KEY])
-            except ContractError as exc:
-                raise ContractError(f"controller {scenario_id} {exc}") from None
+        for key in START_WINDOW_KEYS:
+            if key in controller:
+                try:
+                    parse_kst_clock(controller[key], key)
+                except ContractError as exc:
+                    raise ContractError(f"controller {scenario_id} {exc}") from None
         capture = controller.get("capture", {})
         if capture != {
             "enabled": True,
