@@ -66,7 +66,8 @@
       "requested_by": "testbed-scenario-create",
       "requested_at": "2026-11-27",
       "attempts": 0,
-      "status": "waiting"
+      "status": "hold",
+      "hold_reason": "잠금 대기 중 cleanup 결함, 실행기 수정 뒤 재평가"
     },
     {
       "scenario_id": "F82-R",
@@ -157,7 +158,8 @@
       "requested_by": "testbed-scenario-create",
       "requested_at": "2026-12-08",
       "attempts": 0,
-      "status": "waiting"
+      "status": "hold",
+      "hold_reason": "잠금 대기 중 cleanup 결함, 실행기 수정 뒤 재평가"
     },
     {
       "scenario_id": "F38-P",
@@ -211,7 +213,8 @@
       "requested_by": "testbed-scenario-create",
       "requested_at": "2026-12-10",
       "attempts": 0,
-      "status": "waiting"
+      "status": "hold",
+      "hold_reason": "잠금 대기 중 cleanup 결함, 실행기 수정 뒤 재평가"
     }
   ]
 }
