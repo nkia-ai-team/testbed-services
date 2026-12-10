@@ -28611,6 +28611,7 @@
       "tick_interval": "15s",
       "settle_after_change": "30s",
       "max_injection_duration": "20m",
+      "start_not_after_kst": "06:40",
       "preflight": [
         "coordinator-clean",
         "clean-window",
@@ -29680,6 +29681,7 @@
       "tick_interval": "15s",
       "settle_after_change": "30s",
       "max_injection_duration": "20m",
+      "start_not_after_kst": "06:14",
       "preflight": [
         "coordinator-clean",
         "clean-window",
@@ -30929,6 +30931,7 @@
       "tick_interval": "15s",
       "settle_after_change": "30s",
       "max_injection_duration": "20m",
+      "start_not_after_kst": "07:00",
       "preflight": [
         "coordinator-clean",
         "clean-window",

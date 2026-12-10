@@ -13,6 +13,7 @@ import signal
 import subprocess
 import sys
 import threading
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
@@ -472,6 +473,31 @@ def execute(argv: Sequence[str], stdin: bytes, timeout: float = EXECUTE_TIMEOUT_
 Builder = Callable[[dict[str, Any], str], tuple[list[str], bytes]]
 Validator = Callable[[str, dict[str, Any], dict[str, Any]], None]
 
+# The executor actions a controller's start cap (compile-plan START_CAP_KEY) holds back. profile-control runs preflight
+# and then run for one apply, so a live apply is checked twice: before the preflight's probes and again right before
+# run arms its guard and injects. cleanup, recovery and dry-run are never held back (a cleanup after the cap must still
+# undo, and profile-control ignores the result of the preflight it runs before a cleanup).
+START_CAPPED_ACTIONS = frozenset({"preflight", "run"})
+
+
+def utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def start_cap_refusal(plan: dict[str, Any], action: str, now: datetime | None = None) -> str | None:
+    """Why a live ``action`` must not run now under the plan's controller start cap, or None.
+
+    A controller without the cap is unchanged. A cap that cannot be read refuses (fail closed)."""
+    if action not in START_CAPPED_ACTIONS:
+        return None
+    runtime = (plan.get("controller") or {}).get("runtime") or {}
+    if compiler.START_CAP_KEY not in runtime:
+        return None
+    try:
+        return compiler.start_cap_exceeded(runtime[compiler.START_CAP_KEY], now or utcnow())
+    except compiler.ContractError as exc:
+        return f"{compiler.START_CAP_KEY} unreadable, refusing: {exc}"
+
 
 def main_for(profile_id: str, builder: Builder, validator: Validator) -> int:
     parser = argparse.ArgumentParser()
@@ -515,6 +541,9 @@ def main_for(profile_id: str, builder: Builder, validator: Validator) -> int:
         print(json.dumps(output, sort_keys=True))
         return 0
     authorize_live(plan, args.plan_digest, args.confirm)
+    refusal = start_cap_refusal(selected_plan, args.action)
+    if refusal is not None:
+        raise ExecutorError(refusal)
     return execute(argv, stdin, timeout=executor_timeout_seconds(selected_plan, remote_action))
 
 

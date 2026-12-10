@@ -6,15 +6,46 @@ import argparse
 import hashlib
 import json
 import re
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parent
 REGISTRY = ROOT / "registry"
 
+# Start-time cap (2026-12-10, user approval via tb-master): a controller may name the KST wall clock after which its
+# injection must not start, as "HH:MM". It is a per-day cap only: the allowed starts are 00:00 to HH:MM KST of each KST
+# calendar day (there is no lower bound yet), so a cap cannot express a window across midnight. KST has no daylight
+# saving, so the offset is fixed and the host's TZ setting never matters (the runner container runs in UTC).
+START_CAP_KEY = "start_not_after_kst"
+KST = timezone(timedelta(hours=9), "KST")
+
 
 class ContractError(ValueError):
     pass
+
+
+def parse_kst_clock(value: Any) -> tuple[int, int]:
+    """(hour, minute) of a controller's start cap, refusing anything that is not a 24-hour "HH:MM"."""
+    if not isinstance(value, str) or not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", value):
+        raise ContractError(f"{START_CAP_KEY} must be a KST wall clock 'HH:MM' (00:00-23:59), got {value!r}")
+    return int(value[:2]), int(value[3:])
+
+
+def start_cap_exceeded(cap: Any, now: datetime) -> str | None:
+    """Why an injection starting at ``now`` breaks the cap, or None when it may start.
+
+    ``now`` must be timezone-aware (a naive time would be read in the host's zone). The comparison is on the KST
+    calendar day of ``now``: 07:20 allows 00:00:00 to 07:20:00 KST and refuses 07:20:01 to 23:59:59 KST."""
+    hour, minute = parse_kst_clock(cap)
+    if now.tzinfo is None or now.utcoffset() is None:
+        raise ContractError("start cap check needs a timezone-aware time")
+    local = now.astimezone(KST)
+    limit = local.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    if local <= limit:
+        return None
+    return (f"{START_CAP_KEY} {cap}: it is {local.strftime('%Y-%m-%d %H:%M:%S')} KST, after the start cap of the day; "
+            "the injection must not start now")
 
 
 def _load(path: Path) -> dict[str, Any]:
@@ -271,6 +302,11 @@ def validate_controllers(
             raise ContractError(
                 f"controller {scenario_id} recovery reads the scenario's own load output ({found})"
             )
+        if START_CAP_KEY in controller:
+            try:
+                parse_kst_clock(controller[START_CAP_KEY])
+            except ContractError as exc:
+                raise ContractError(f"controller {scenario_id} {exc}") from None
         capture = controller.get("capture", {})
         if capture != {
             "enabled": True,
