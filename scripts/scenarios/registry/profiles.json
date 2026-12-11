@@ -6196,7 +6196,8 @@
           "F38-P",
           "F92-R",
           "F96-R",
-          "F97-R"
+          "F97-R",
+          "F88-P"
         ]
       },
       "scenario_parameters": {
@@ -6289,6 +6290,15 @@
           "index_columns": "actor_id, created_at",
           "copy_rows": 100000,
           "min_writes_per_min": 60
+        },
+        "F88-P": {
+          "host": "192.168.127.41",
+          "node": "db01",
+          "mode": "sequence-rewind",
+          "table": "petition",
+          "column": "petition_id",
+          "rewind_rows": 100000,
+          "min_writes_per_min": 12
         }
       },
       "scenario_levels": {}

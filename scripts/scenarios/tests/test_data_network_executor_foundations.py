@@ -149,7 +149,8 @@ class DataNetworkExecutorFoundationTests(unittest.TestCase):
             # 2026-12-10: F96-R(후보, 고정 evaluation, SMS 전용 민원 포털 운영자 부서 표 삭제)이 끝에 붙어 F90-R 이 끝 6개에서 빠졌다.
             # 2026-12-10: F97-R(후보, 고정 evaluation, 민원 포털 운영자 백필 취소가 처리 이력 표를 보류 이름으로)이 끝에 붙어 F38-P 가 끝 6개에서 빠졌다.
             # 2026-12-11: F98-R(후보, 고정 evaluation, SMS 전용 민원 포털 운영자 DB 인증서 교체가 PostgreSQL 기동을 막음)이 끝에 붙어 F92-R 이 끝 6개에서 빠졌다.
-            ["F55-P", "F94-R", "F95-R", "F96-R", "F97-R", "F98-R"],
+            # 2026-12-12: F88-P(후보, 고정 evaluation, 민원 포털 운영자 민원 표 키 생성기 되돌림)가 끝에 붙어 F55-P 가 끝 6개에서 빠졌다.
+            ["F94-R", "F95-R", "F96-R", "F97-R", "F98-R", "F88-P"],
         )
 
         # F02-P was parked on 2026-07-27 (nothing in food queries

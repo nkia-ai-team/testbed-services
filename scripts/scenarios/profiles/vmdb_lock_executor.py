@@ -131,6 +131,15 @@ CONTRACTS: dict[str, dict[str, Any]] = {
         "copy_rows": 100000,
         "min_writes_per_min": 60,
     },
+    "F88-P": {
+        "host": "192.168.127.41",
+        "node": "db01",
+        "mode": "sequence-rewind",
+        "table": "petition",
+        "column": "petition_id",
+        "rewind_rows": 100000,
+        "min_writes_per_min": 12,
+    },
 }
 KEYS = {"host", "node", "unit", "description", "app_name", "table", "lock_mode", "runtime_seconds"}
 DROP_INDEX_KEYS = {"host", "node", "mode", "table", "index", "load_pct", "max_reads_per_min"}

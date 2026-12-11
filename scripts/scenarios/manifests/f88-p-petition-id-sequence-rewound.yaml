@@ -1,0 +1,272 @@
+{
+  "schema_version": "1.0",
+  "id": "F88-P",
+  "slug": "f88-p-petition-id-sequence-rewound",
+  "readiness": "ready",
+  "stage": "candidate",
+  "authoritative_sources": {
+    "catalog": "scripts/scenarios/catalog.json",
+    "execution_matrix": "docs/spec-scenario-execution-matrix.md"
+  },
+  "injection": {
+    "location": "civil-petition db01",
+    "matrix_location_transport": "V/ssh vmdb.lock(civil-petition db01, 실행기 opsjob 이 상시 관리 연결로 preflight 의 시퀀스 확인, 되돌린 범위 키 95% 이상 차 있음, 분당 민원 표 쓰기 12 이상 확인과 시퀀스 값을 저장한 가드를 먼저 건 뒤 운영자 sysop 이 운영자 단말에서 새 ssh 로그인으로 sudo -u postgres psql, 기존 모드 sequence-rewind 의 둘째 계약)",
+    "transport": "ssh",
+    "profile_refs": [
+      "injector-profiles/vmdb.lock"
+    ]
+  },
+  "execution": {
+    "preflight_ids": [
+      "catalog-integrity",
+      "canonical-kubeconfig",
+      "global-dirty-lease",
+      "baseline-clean-window",
+      "target-health",
+      "profile-prerequisites",
+      "transport-ssh-access",
+      "db-inverse-ddl-ready"
+    ],
+    "controller": {
+      "dispatcher_mode": "trusted",
+      "live_enabled": true,
+      "binding": {
+        "primary_ref": "vmdb.lock",
+        "companion_refs": [],
+        "approved_profile_id": "vmdb.lock"
+      },
+      "runtime": {
+        "mode": "evaluation",
+        "tick_interval": "15s",
+        "settle_after_change": "30s",
+        "max_injection_duration": "20m",
+        "start_not_before_kst": "05:00",
+        "start_not_after_kst": "23:39",
+        "preflight": [
+          "coordinator-clean",
+          "clean-window",
+          "baseline-traffic",
+          "target-health",
+          "vm-entry-health"
+        ],
+        "baseline": {
+          "clean_window": "30m",
+          "required": [
+            {
+              "check": "coordinator-clean"
+            },
+            {
+              "check": "clean-window"
+            },
+            {
+              "check": "baseline-traffic"
+            },
+            {
+              "check": "target-health"
+            },
+            {
+              "check": "vm-entry-health"
+            }
+          ]
+        },
+        "profile": {
+          "kind": "fixed",
+          "levels": [
+            {
+              "id": "approved-fixed-f88-p",
+              "parameters": {
+                "host": "192.168.127.41",
+                "node": "db01",
+                "mode": "sequence-rewind",
+                "table": "petition",
+                "column": "petition_id",
+                "rewind_rows": 100000,
+                "min_writes_per_min": 12
+              },
+              "min_hold": "10m",
+              "settle": "60s",
+              "timeout": "15m"
+            }
+          ]
+        },
+        "observations": [
+          {
+            "id": "entry_status",
+            "adapter": "http_probe",
+            "query_id": "http.entry_health",
+            "parameters": {
+              "domain": "civil-petition"
+            },
+            "_note": "민원 포털 상주 부하기(loadgen VM)의 마지막 민원 신청 상태. 민원 표 키 생성기가 뒤로 간 동안 신청은 민원 행 INSERT 가 기본 키 petition_pkey 위반(23505)으로 거절되고 트랜잭션이 되돌려져 몇 ms 안에 503 이다. 기다리는 꼴이 없어 0(10초 안에 응답 없음)은 웹 서버나 라우터 상향이 죽었을 때만 나온다",
+            "freshness": "15s"
+          },
+          {
+            "id": "target_health",
+            "adapter": "http_probe",
+            "query_id": "http.target_health",
+            "freshness": "15s",
+            "_note": "전역 회복 조건(다른 테스트베드 진입). 이 시나리오는 건드리지 않는다"
+          },
+          {
+            "id": "submit_nonok_rate",
+            "adapter": "loadgen_summary",
+            "query_id": "loadgen.write_step_status_rate",
+            "parameters": {
+              "domain": "civil-petition"
+            },
+            "_note": "상주 부하의 민원 신청(사업 단계 submit, 여정 8%: petition 에 INSERT, 키는 identity 생성기가 줌) 비정상 비율. 키 생성기 되돌림은 로그인(app_user SELECT)을 막지 않고 503 은 로그인 상태를 바꾸지 않아(401 만 바꿈) 가상 사용자가 장애 내내 신청을 보낸다. 30초 창에 저점 5rps 에서 평균 12건, 2만 창 최소 1건, 0건 창 없음(F38-P 와 같은 모의, 설계 시트 §9-3). 평시 약 0(신청은 200 만 정상). 생성기가 뒤로 간 동안 거의 1.0",
+            "freshness": "30s"
+          },
+          {
+            "id": "lookup_nonok_rate",
+            "adapter": "loadgen_summary",
+            "query_id": "loadgen.read_step_status_rate",
+            "parameters": {
+              "domain": "civil-petition"
+            },
+            "_note": "접수번호 조회(읽기) 비정상 비율. 판정에 쓰지 않고 회복 조건과 기록에만 쓴다: 조회는 키 생성기를 쓰지 않아 평시와 같다(없는 번호 1% 가 404). 실패한 신청도 접수번호 시퀀스를 한 칸씩 쓰므로 회복 뒤 다음 k6 반복부터 조회가 그 빈 번호 몇천 개에 떨어질 수 있으나 최근 거리 평균 20만 가운데 1% 안팎이라 문턱과 멀다(설계 시트 §9-1)",
+            "freshness": "30s"
+          },
+          {
+            "id": "achieved_rps",
+            "adapter": "loadgen_summary",
+            "query_id": "loadgen.achieved_rps",
+            "parameters": {
+              "domain": "civil-petition"
+            },
+            "freshness": "30s"
+          }
+        ],
+        "success": {
+          "all": [
+            {
+              "id": "submissions-failing",
+              "observation": "submit_nonok_rate",
+              "op": "gte",
+              "value": 0.5,
+              "_note": "민원 신청이 민원 표 기본 키 위반으로 503"
+            }
+          ],
+          "consecutive_ticks": 3,
+          "_note": "되돌린 범위 키의 95% 이상이 차 있음을 preflight 가 확인하므로 신청의 95% 이상이 실패한다(설계 예상 약 1.0, 문턱 0.5 는 평시 약 0 과 멀다). 10분 동안 실패가 쓰는 키는 신청 속도(초당 저점 약 0.4 ~ 피크 약 2.4)로 많아야 몇천 개라 되돌린 10만 범위를 벗어나지 않는다. 미끼 WAS 재배포(흔적 표 check 실패 최대 12.3 ~ 18.5%)를 60초 20% 실패로 넉넉히 넣은 모의에서 저점 5rps 5천 번 중 3번, 10rps 이상 0번만 0.5 를 3틱 넘었다(F38-P 모의, 설계 시트 §9-3). min_hold 10m 은 피해와 원인, 결과 흔적(운영자 sudo psql setval 줄, PostgreSQL 로그 감시의 기본 키 중복 ERROR, 두 WAS 앱 로그 ERROR, 접근 로그 신청 경로 5xx, 그대로인 연결 표본과 postgres 프로세스의 1분 표본 여럿)이 쌓일 길이다"
+        },
+        "must_rule_out": {
+          "any": [
+            {
+              "id": "load-not-delivered",
+              "observation": "achieved_rps",
+              "op": "lt",
+              "value": 2.0,
+              "_note": "상주 부하 저점(KST 4시) 목표 5rps 의 40%. 부하가 실제로 끊겼을 때만 발화한다(빠른 503 은 도착률을 바꾸지 않는다)"
+            }
+          ],
+          "consecutive_ticks": 2
+        },
+        "abort": {
+          "any": [
+            {
+              "id": "entry-unreachable",
+              "observation": "entry_status",
+              "op": "eq",
+              "value": 0
+            }
+          ],
+          "consecutive_ticks": 2
+        },
+        "recovery": {
+          "all": [
+            {
+              "id": "target-recovered",
+              "observation": "target_health",
+              "op": "eq",
+              "value": 200
+            },
+            {
+              "id": "entry-recovered",
+              "observation": "entry_status",
+              "op": "eq",
+              "value": 200
+            },
+            {
+              "id": "submissions-recovered",
+              "observation": "submit_nonok_rate",
+              "op": "lt",
+              "value": 0.1,
+              "_note": "평시 신청 비정상은 약 0. 장애 중 값은 거의 1.0"
+            },
+            {
+              "id": "lookups-recovered",
+              "observation": "lookup_nonok_rate",
+              "op": "lt",
+              "value": 0.1,
+              "_note": "평시 창별 비정상 비율은 없는 번호 1% 때문에 저점 5rps 30초 창에서 99.99% 분위 0.095, 최대 0.121(F89-R 모의)이라 0.1 로 두고 2틱 연속을 본다. 이 시나리오는 조회를 바꾸지 않는다"
+            }
+          ],
+          "consecutive_ticks": 2,
+          "timeout": "10m",
+          "_note": "cleanup 은 운영자가 다시 로그인해 sudo -u postgres psql -X -d petition -c \"SELECT pg_catalog.setval('public.petition_petition_id_seq', <저장 값과 가장 최근 키 가운데 큰 값>, true)\" 를 치고, 운영자 세션이 실패했으면 실행기가 root 로 생성기를 앞으로만 세운 뒤 가드를 푼다. 다음 신청부터 키가 부딪히지 않아 바로 200 이다. entry_status 200 은 그 뒤의 첫 신청이다"
+        },
+        "cleanup": {
+          "required": true,
+          "order": "reverse",
+          "timeout": "10m"
+        },
+        "capture": {
+          "enabled": true,
+          "pre_window": "10m",
+          "post_window": "20m",
+          "model_snapshot": "/var/lib/lucida/ai-models/stream-anomaly/global/v1/model.json",
+          "create_golden_anomaly": false
+        }
+      }
+    }
+  },
+  "actions": {
+    "plan": {
+      "mode": "dry-run",
+      "mutation": false,
+      "adapter_refs": [
+        "vmdb.lock"
+      ]
+    },
+    "run": {
+      "mode": "dry-run",
+      "mutation": false,
+      "requires_preflight": true,
+      "adapter_refs": [
+        "vmdb.lock"
+      ]
+    },
+    "cleanup": {
+      "mode": "dry-run",
+      "mutation": false,
+      "required": true,
+      "order": "reverse",
+      "recovery_gate": true,
+      "adapter_refs": [
+        "vmdb.lock"
+      ]
+    }
+  },
+  "prerequisite_gate": {
+    "state": "satisfied",
+    "required": false,
+    "description": "none",
+    "live_allowed": true
+  },
+  "capture_policy": {
+    "policy_ref": "focused-window-v1",
+    "time_basis": "UTC",
+    "t1": "earliest-actual-effect-start",
+    "t2": "latest-load-end-or-fault-release",
+    "query_window": "[t1-10m,t2+20m]",
+    "export_not_before": "t2+20m",
+    "model_snapshot": "/var/lib/lucida/ai-models/stream-anomaly/global/v1/model.json@t2+20m",
+    "create_golden_anomaly": false,
+    "allowed_case_labels": [
+      "calibration",
+      "evaluation",
+      "failed"
+    ]
+  }
+}

@@ -172,6 +172,16 @@
       "requested_at": "2026-12-11",
       "attempts": 0,
       "status": "waiting"
+    },
+    {
+      "scenario_id": "F88-P",
+      "reason": "new",
+      "note": "새 시나리오 첫 검증. 녹화 시각: 장애 구간(주입 ~ cleanup, 약 15분)이 KST 01:00 ~ 05:00 밖에 들게 한다. 실행기 시작 시각 창이 강제한다: controller start_not_before_kst 05:00, start_not_after_kst 23:39(23:39 + max_injection_duration 20분 + 원격 탐침 여유 1분 = 24:00 이라 01:00 전에 끝난다), 창 밖의 새 preflight, run 은 종료 3 으로 거절(02:20 ~ 05:00 야간 보관 배치가 민원 표의 오래된 행을 옮기고, 03:30 백업, 밤에는 신청이 적다). preflight 의 민원 표 쓰기 분당 12 는 부하기가 신청을 실제로 보내는지만 본다(창 안 가장 한가한 KST 5시 기대 약 29). 피해가 비율(신청 거의 모두 5xx)이고 기다림이 없어 부하 크기와 무관하게 필수 중단(entry_status 0)에 닿지 않고, 응답이 WAS 의 503 이라 web01 오류 로그 감시에 요청마다 줄이 생기지 않는다(꼬리 없음). k6 반복 시작(약 xx:37)의 setup 은 공개 검색을 읽으므로 이 장애에 걸리지 않아 시각을 피할 필요가 없다. 설계 조사는 119 조회만 했고 VM 에 접속하지 않았다. 첫 실행 확인: (1) db01 auth.log 감시와 syslog 의 운영자 sudo psql setval 줄 꼴(시퀀스 이름 public.petition_petition_id_seq 와 숫자가 보이는지, 따옴표 꼴)과 cleanup 의 setval 줄, (2) db01 PostgreSQL 로그 감시(17a5d386)의 'duplicate key value violates unique constraint \"petition_pkey\"' ERROR 전달(이 감시는 12-10, 12-11 FATAL 줄을 보냈다, DETAIL, STATEMENT 줄은 패턴 밖), (3) was01, was02 앱 로그 감시(5aad9fbb, e466fa3e)의 'database access failed' ERROR 와 예외 줄 문구, 분당 전달 상한(약 1,450줄)으로 밀리는지, (4) web01 접근 로그 감시(d510390b)와 두 WAS Tomcat 접근 로그 감시(69ebf84f, 63de5bcc)의 5xx 가 신청 경로(POST /petition/api/petitions)에 몰리고 담당자 처리와 읽기 경로에 이어지지 않는지, (5) 신청 비정상 비율이 장애 중 1.0 근처인지, (6) cleanup 뒤 생성기가 가장 최근 키 앞에 서고 다음 신청부터 200 인지",
+      "requested_by": "testbed-scenario-create",
+      "requested_at": "2026-12-12",
+      "attempts": 0,
+      "status": "hold",
+      "hold_reason": "F88-R 과 같은 실행기 경로(vmdb.lock sequence-rewind 의 운영자 sudo -u postgres psql -c \"SELECT pg_catalog.setval(...)\" 줄)를 쓴다. F88-R hold 사유(운영자 세션 원격 pty 크기 0 0 에서 setval 결과 표가 pager(less)로 넘어가 psql 이 끝나지 않음)가 같은 꼴로 걸리므로, 공용 운영자 경로의 pager 끄기 수정(fix-05 진행 중)이 main 에 들어오고 F88-R 이 waiting 으로 돌아갈 때 함께 waiting 으로 되돌린다(hold_reason 삭제). 그 전에 돌리면 setval 은 들어가고 실행기 안 되돌림이 시퀀스를 앞으로 돌리지만 세션 상한까지 머물러 DIRTY 가 날 수 있다"
     }
   ]
 }

@@ -160,13 +160,18 @@ class TimingContracts(unittest.TestCase):
 # 24:00 - 20m - 1m (the run's remote probe, as F86-R): every injection ends before midnight, well before 01:00.
 # F98-R (2026-12-11): the same window as F97-R for the same night jobs (PostgreSQL down would fail them and mix their
 # traces into the recording): cap 24:00 - 20m - 1m.
-EXPECTED_START_CAPS = {"F81-R": "06:40", "F86-R": "06:14", "F92-R": "07:00", "F97-R": "23:39", "F98-R": "23:39"}
+# F88-P (2026-12-12): the same window as F97-R (the night archive batch moves petition rows, the backup, few submissions
+# at night): cap 24:00 - 20m - 1m.
+EXPECTED_START_CAPS = {"F81-R": "06:40", "F86-R": "06:14", "F92-R": "07:00", "F97-R": "23:39", "F98-R": "23:39",
+                       "F88-P": "23:39"}
 # Start-time floor (2026-12-10): the start of each allowed fault interval (queue note, design sheet): F92-R 05:10 (sheet
 # §9-2, after the 02:20-05:00 archive batch), F81-R 05:40 (sheet §0, after the 4 am k6 iteration that ends about 05:37),
 # F86-R 05:40 (sheet §9 injection 05:40-06:15).
 # F97-R (2026-12-10): 05:00, the end of the night batches (window 05:00-23:39 with the cap above).
 # F98-R (2026-12-11): 05:00, the end of the night batches (window 05:00-23:39 with the cap above).
-EXPECTED_START_FLOORS = {"F81-R": "05:40", "F86-R": "05:40", "F92-R": "05:10", "F97-R": "05:00", "F98-R": "05:00"}
+# F88-P (2026-12-12): 05:00, the end of the night batches (window 05:00-23:39 with the cap above).
+EXPECTED_START_FLOORS = {"F81-R": "05:40", "F86-R": "05:40", "F92-R": "05:10", "F97-R": "05:00", "F98-R": "05:00",
+                         "F88-P": "05:00"}
 KST = timezone(timedelta(hours=9))
 
 

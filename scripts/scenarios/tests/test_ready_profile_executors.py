@@ -4550,6 +4550,8 @@ else:
             "F97-R",
             # 2026-12-11: SMS 전용 민원 포털(civil-petition-sms) DB 서버 dbsvr01 에서 운영자가 PostgreSQL TLS 인증서를 새 쌍으로 손으로 바꾸며 개인 키를 root 만 읽게 두고 재시작해 PostgreSQL 이 다시 뜨지 못하고 두 WAS 연결이 모두 거부, 포털 503, 500(Open Build Service 2023-02-23 재구성, vm.service 새 동작 certificate 와 첫 계약). 새 후보, 설계 강도 1단 고정 evaluation.
             "F98-R",
+            # 2026-12-12: 민원 포털(civil-petition) DB 서버 db01 에서 운영자가 민원 표 재적재를 마무리하며 낡은 덤프의 시퀀스 맞춤 줄로 민원 표 키 생성기를 약 10만 키 되돌려(sudo -u postgres psql, SELECT pg_catalog.setval('public.petition_petition_id_seq', ...)) 민원 신청만 petition_pkey 위반으로 503(RevenueCat 2022-11-23 재구성, F88-R 의 T 판, vmdb.lock 기존 모드 sequence-rewind 의 둘째 계약). 새 후보, 설계 강도 1단 고정 evaluation.
+            "F88-P",
         }
         catalog = json.loads((ROOT / "catalog.json").read_text())
         actual = {row["id"] for row in catalog["scenarios"] if compiler.compile_plan(row["slug"])["live_allowed"]}
@@ -10473,6 +10475,89 @@ class SmsVmExecutorTests(unittest.TestCase):
         self.assertIn(b"op_session", stdin)
         self.assertIn(b"pg_get_serial_sequence", stdin)
         self.assertNotIn(b"F88", stdin)
+
+    def test_s_sequence_rewind_on_the_petition_key_of_db01(self) -> None:
+        """vmdb.lock mode sequence-rewind, second contract (F88-P, the SMS + NMS testbed's db01): the same mode on the petition
+        table's own key. Preflight refuses a quiet hour and a rewound range that is not taken; the operator runs the dump's
+        sequence line for public.petition_petition_id_seq; the four take-backs set it forward: the operator's cleanup, root
+        when the operator cannot log in, the guard when cleanup never comes, and cleanup after a reboot of db01 wiped the
+        state files (the rewound generator is in the database, not in the files)."""
+        lock = self.module("vmdb.lock")
+        params = json.loads(json.dumps(lock.CONTRACTS["F88-P"]))
+        self.assertEqual(lock.check_parameters(params), ["petition", "petition_id", "100000", "12", "15", "95"])
+        # The first contract keeps its arguments.
+        self.assertEqual(lock.check_parameters(lock.CONTRACTS["F88-R"]), ["petition_history", "history_id", "100000", "60", "15", "95"])
+        self.refused_because("vmdb.lock", {**params, "column": "receipt_no"}, "column must be the key of petition")
+        self.refused_because("vmdb.lock", {**params, "host": "192.168.127.31", "node": "was01"}, "not a db VM")
+        env = {**self.env, "SEQUENCE_PROBE_SECONDS": "1"}
+        call = lambda action: vm_sandbox.runner_call(lock, "vmdb.lock", params, action, env)  # noqa: E731
+        vm_sandbox.master(self.tmp, "192.168.127.41")
+        state = Path(self.env["OPSJOB_STATE_ROOT"])
+        next_key = lambda: (self.tmp / "seq-next").read_text().strip()  # noqa: E731
+        (self.tmp / "seq-newest").write_text("2900000\n")
+        env["FAKE_WRITE_STEP"] = "0"
+        rc, _, err = call("preflight")
+        self.assertEqual(rc, 1)
+        self.assertIn("try at a busier hour", err)
+        env["FAKE_WRITE_STEP"] = "20"
+        env["FAKE_SEQ_TAKEN"] = "90000"
+        rc, _, err = call("preflight")
+        self.assertEqual(rc, 1)
+        self.assertIn("only 90000 of the 100000 keys below 2900000 are taken (needs 95 %)", err)
+        env["FAKE_SEQ_TAKEN"] = "99900"
+        rc, _, err = call("preflight")
+        self.assertEqual(rc, 0, err)
+        self.assertRegex(err, r"newest petition_id 2900000, 99900 of the 100000 keys below it taken, "
+                              r"writes to petition \d+/min \(needs 12/min\)")
+        # (1) The operator's change and the operator's take-back.
+        rc, _, err = call("run")
+        self.assertEqual(rc, 0, err)
+        login = [l for l in vm_sandbox.logged(self.tmp, "ssh-log") if l.startswith("login ")][0]
+        self.assertTrue(login.startswith("login sysop@192.168.127.41 bind=192.168.122.21 tty=yes "), login)
+        self.assertEqual(next_key(), "2800001")
+        self.assertEqual(vm_sandbox.logged(self.tmp, "sudo-syslog")[-1],
+                         f"sysop : TTY=pts/0 ; PWD={self.tmp / 'home'} ; USER=postgres ; COMMAND=psql -X -d petition -c "
+                         "SELECT pg_catalog.setval('public.petition_petition_id_seq', 2800000, true)")
+        undo = state / "seq-petition.undo"
+        self.assertIn("greatest\\(2900000\\,", undo.read_text())
+        self.assertIn("public.petition_petition_id_seq", undo.read_text())
+        self.assertNotIn("sysop", undo.read_text())
+        self.assertEqual(call("recovery")[0], 1)
+        rc, _, err = call("cleanup")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(vm_sandbox.logged(self.tmp, "sudo-syslog")[-1],
+                         f"sysop : TTY=pts/0 ; PWD={self.tmp / 'home'} ; USER=postgres ; COMMAND=psql -X -d petition -c "
+                         "SELECT pg_catalog.setval('public.petition_petition_id_seq', 2900000, true)")
+        self.assertEqual(next_key(), "2900001")
+        self.assertEqual(call("recovery")[0], 0)
+        # (2) Cleanup without the operator: root sets it forward.
+        self.assertEqual(call("run")[0], 0)
+        (self.tmp / "operator-down").touch()
+        rc, _, err = call("cleanup")
+        self.assertEqual(rc, 0, err)
+        self.assertIn("the executor takes the change back", err)
+        self.assertEqual(next_key(), "2900001")
+        self.assertEqual(call("recovery")[0], 0)
+        (self.tmp / "operator-down").unlink()
+        # (3) Self-recovery: rewound, the connection lost, the guard (root) sets it forward.
+        self.assertEqual(call("run")[0], 0)
+        self.assertEqual(node_guard_fakes.fire(self.env, "seq-petition", extra_env=env).returncode, 0)
+        self.assertEqual(next_key(), "2900001")
+        self.assertEqual(call("recovery")[0], 0)
+        self.assertEqual(call("cleanup")[0], 0)
+        # (4) A reboot during the run wipes the guard's files and the state directory; cleanup still sets it forward.
+        self.assertEqual(call("run")[0], 0)
+        self.assertEqual(next_key(), "2800001")
+        for name in ("seq-petition.value", "seq-petition.target", "seq-petition.undo", "seq-petition.unit"):
+            (state / name).unlink(missing_ok=True)
+        self.assertEqual(call("recovery")[0], 1)
+        rc, _, err = call("cleanup")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(next_key(), "2900001")
+        self.assertEqual(call("recovery")[0], 0)
+        _, stdin = self.invocation("vmdb.lock", params)
+        self.assertNotIn(b"F88", stdin)
+        self.assertNotIn(b"f88", stdin)
 
     def test_s_column_rename_goes_the_operator_way_and_is_renamed_back(self) -> None:
         """vmdb.lock mode column-rename (F90-R): preflight refuses while the portal reads the table too little through the

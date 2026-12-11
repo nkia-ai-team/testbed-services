@@ -2084,6 +2084,18 @@
       "load_mode": "fixed",
       "injection_location": "civil-petition-sms dbsvr01",
       "prerequisite": ""
+    },
+    {
+      "id": "F88-P",
+      "slug": "f88-p-petition-id-sequence-rewound",
+      "profiles": [
+        "vmdb.lock"
+      ],
+      "readiness": "ready",
+      "stage": "candidate",
+      "load_mode": "fixed",
+      "injection_location": "civil-petition db01",
+      "prerequisite": ""
     }
   ]
 }
