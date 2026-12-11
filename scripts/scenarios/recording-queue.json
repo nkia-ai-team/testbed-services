@@ -80,15 +80,6 @@
       "status": "waiting"
     },
     {
-      "scenario_id": "F39-P",
-      "reason": "new",
-      "note": "새 시나리오 첫 검증. 녹화 시각: KST 02~05시(야간 보관 배치, 백업)를 피한다. 피해는 비율이라 그 밖의 시간대 어디든 선다(2026-12-09 새 평시 합계 15~90 rps 에서도 같음, 바쁜 시간에는 대상을 다시 시도하는 3초 동안 웹 서버 작업자가 잠깐 차 AH00484 줄이 한 번 섞일 수 있으나 기다림은 3초 안, 설계 시트 §9-2). 첫 실행 확인: web01 Apache 오류 로그 감시에 192.168.125.10:8080 을 담은 :error] 줄(같은 꼴 실측 코드 AH00957 연결 시도 실패, AH00959 대상 끄기, AH01114 'HTTP: failed to make connection to backend')이 오는지, 대상이 꺼진 동안 요청마다 남는 줄의 코드와 양을 로그 감시가 받아 내는지, 연결 실패가 3초 안에 끝나 entry_status 0 이 없는지, 접수번호 조회 비정상 비율이 약 1.0 인지, 연결 표본에서 web01 → was01, was02 8080 연결이 사라지는지, auth.log 의 awk 줄에 새 ProxyPass 값이 보이는지(탭 문자가 #011 로 바뀔 수 있다)",
-      "requested_by": "testbed-scenario-create",
-      "requested_at": "2026-12-08",
-      "attempts": 0,
-      "status": "waiting"
-    },
-    {
       "scenario_id": "F88-R",
       "reason": "new",
       "note": "새 시나리오 첫 검증. 녹화 시각: KST 02~05시(야간 보관 배치, 백업, 쓰기 적음)를 피한다(실행기 preflight 가 분당 처리 이력 쓰기 60 미만이면 거절). 첫 실행 확인: dbsvr01 auth.log 감시의 운영자 sudo psql setval 줄 꼴, PostgreSQL 로그 감시의 'duplicate key value violates unique constraint \"petition_history_pkey\"' ERROR 줄 꼴과 속도, 두 WAS 앱 로그 ERROR 문구와 여러 줄 예외의 감시 줄 수, 접근 로그 503 이 대부분 쓰기 두 경로인지와 미끼 WAS 재시작 순간의 GET 5xx 유무, 신청 비정상 비율이 1.0 근처인지. 119 전달 확인: dbsvr01 PostgreSQL 로그 감시(0fb375aa), 두 WAS Tomcat 접근 로그 감시(86fc8dcd, 0c4c7c2b), wassvr01 앱 로그 감시(d2063720)는 11-30 뒤 119 에 0줄(12-09 재조회)이라 첫 실행에서 줄이 오는지 확인한다. 안 오면 정답지 must_support 2, 3, 4번을 사람이 다시 본다",

@@ -3,7 +3,7 @@
   "id": "F39-P",
   "slug": "f39-p-petition-web-proxy-target-wrong-host",
   "readiness": "ready",
-  "stage": "candidate",
+  "stage": "official",
   "authoritative_sources": {
     "catalog": "scripts/scenarios/catalog.json",
     "execution_matrix": "docs/spec-scenario-execution-matrix.md"
