@@ -133,7 +133,8 @@
       "requested_by": "testbed-scenario-create",
       "requested_at": "2026-12-09",
       "attempts": 0,
-      "status": "waiting"
+      "status": "hold",
+      "hold_reason": "429 변경과 평가자 권고 반영 전, 사용자 결정 12-10"
     },
     {
       "scenario_id": "F94-R",
