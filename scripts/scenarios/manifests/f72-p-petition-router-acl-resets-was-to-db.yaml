@@ -3,7 +3,7 @@
   "id": "F72-P",
   "slug": "f72-p-petition-router-acl-resets-was-to-db",
   "readiness": "ready",
-  "stage": "candidate",
+  "stage": "official",
   "authoritative_sources": {
     "catalog": "scripts/scenarios/catalog.json",
     "execution_matrix": "docs/spec-scenario-execution-matrix.md"
