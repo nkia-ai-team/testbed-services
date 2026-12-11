@@ -86,7 +86,8 @@
       "requested_by": "testbed-scenario-create",
       "requested_at": "2026-12-08",
       "attempts": 0,
-      "status": "waiting"
+      "status": "hold",
+      "hold_reason": "실행기 설계 결함(다시 남): 운영자 세션(ssh -tt -n, 원격 pty 크기 0 0 실측)에서 sudo -u postgres psql -c 의 SELECT pg_catalog.setval(...) 이 결과 표를 pager(less)로 넘겨 끝나지 않음. F88-R-run-f2dde7cc 에서 setval 은 11:18:32Z 에 들어가 duplicate key 가 났지만(PG 로그 1,484줄, 11:23:30Z 까지) psql 이 300초 세션 상한까지 머물러 timeout 이 ssh 를 끊음('Connection to 192.168.133.31 closed. the operator session failed'). 그동안 apply 가 coordinator 잠금을 쥐어 30초 lease 가 만료, 실행기 안 되돌림은 시퀀스를 앞으로 돌렸으나 러너 cleanup 이 'runner lease is expired' 로 거절돼 DIRTY. 'keys below it taken' 줄은 preflight 통과 측정값이지 거절 사유가 아님. 운영 하네스 수동 cleanup(manual-cleanup-fc678df6) 성공, 시퀀스=max(history_id), readiness ready. 사람 조치: vmdb_executor_common.py 의 운영자 psql 줄(setval, 같은 꼴의 SELECT pg_terminate_backend 도)에 pager 끄기(-P pager=off 등) 반영 뒤 이 항목을 waiting 으로 되돌린다(hold_reason 삭제). 근거: tb-ops /root/rca-scenario-runner/runs/F88-R-run-f2dde7cc/{state,cleanup,mutations}.json, dbsvr01 /var/log/auth.log 11:18:32~11:23:30Z"
     },
     {
       "scenario_id": "F89-R",
