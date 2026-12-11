@@ -175,7 +175,8 @@ class RegistryContractTests(unittest.TestCase):
         # 2026-12-09: 162 → 163. F95-R(후보) 추가. router.config 에 선택 키 links 와 첫 계약(프로파일 수는 그대로).
         # 2026-12-10: 163 → 164. F96-R(후보) 추가. vmdb.lock 에 새 모드 table-drop 과 계약(프로파일 수는 그대로).
         # 2026-12-10: 164 → 165. F97-R(후보) 추가. vmdb.lock 에 새 모드 backfill-cancel 과 계약(프로파일 수는 그대로).
-        self.assertEqual(len(self.catalog["scenarios"]), 165)
+        # 2026-12-11: 165 → 166. F98-R(후보) 추가. vm.service 에 새 동작 certificate 와 계약(프로파일 수는 그대로).
+        self.assertEqual(len(self.catalog["scenarios"]), 166)
         # 2026-11-19: 시나리오 수는 그대로. 프로파일 36 → 48(civil-petition VM 실행기 12개 신설, v4 T4S. 계약 0개라 시나리오가 아직 쓰지 않는다).
         self.assertEqual(len(self.profiles["profiles"]), 48)
         known = set(self.profiles["profiles"])
@@ -429,6 +430,8 @@ class RegistryContractTests(unittest.TestCase):
             "F96-R",
             # 2026-12-10: 민원 포털(civil-petition) DB 서버 db01 에서 운영자가 처리 이력 표에 색인을 더하는 온라인 백필을 손으로 시작했다가 취소하며 정리 단계에서 그림자 표 대신 살아 있는 표를 보류 이름으로 옮겨(sudo -u postgres psql, ALTER TABLE petition_history RENAME TO _petition_history_old) 민원 신청과 담당자 처리가 없는 relation 으로 503(GitHub 2026-07-24 재구성, F48-P 의 VM 판, vmdb.lock 새 모드 backfill-cancel 과 계약). 새 후보, 설계 강도 1단 고정 evaluation.
             "F97-R",
+            # 2026-12-11: SMS 전용 민원 포털(civil-petition-sms) DB 서버 dbsvr01 에서 운영자가 PostgreSQL TLS 인증서를 새 쌍으로 손으로 바꾸며 개인 키를 root 만 읽게 두고 재시작해 PostgreSQL 이 다시 뜨지 못하고 두 WAS 연결이 모두 거부, 포털 503, 500(Open Build Service 2023-02-23 재구성, vm.service 새 동작 certificate 와 첫 계약). 새 후보, 설계 강도 1단 고정 evaluation.
+            "F98-R",
         }
         for scenario in self.catalog["scenarios"]:
             plan = compile_plan_module.compile_plan(scenario["slug"])
@@ -1037,6 +1040,8 @@ class RegistryContractTests(unittest.TestCase):
             "F96-R",
             # 2026-12-10: 민원 포털(civil-petition) DB 서버 db01 에서 운영자가 처리 이력 표에 색인을 더하는 온라인 백필을 손으로 시작했다가 취소하며 정리 단계에서 그림자 표 대신 살아 있는 표를 보류 이름으로 옮겨(sudo -u postgres psql, ALTER TABLE petition_history RENAME TO _petition_history_old) 민원 신청과 담당자 처리가 없는 relation 으로 503(GitHub 2026-07-24 재구성, F48-P 의 VM 판, vmdb.lock 새 모드 backfill-cancel 과 계약). 새 후보, 설계 강도 1단 고정 evaluation.
             "F97-R",
+            # 2026-12-11: SMS 전용 민원 포털(civil-petition-sms) DB 서버 dbsvr01 에서 운영자가 PostgreSQL TLS 인증서를 새 쌍으로 손으로 바꾸며 개인 키를 root 만 읽게 두고 재시작해 PostgreSQL 이 다시 뜨지 못하고 두 WAS 연결이 모두 거부, 포털 503, 500(Open Build Service 2023-02-23 재구성, vm.service 새 동작 certificate 와 첫 계약). 새 후보, 설계 강도 1단 고정 evaluation.
+            "F98-R",
             },
         )
         self.assertEqual(
@@ -1289,6 +1294,8 @@ class RegistryContractTests(unittest.TestCase):
             "F96-R",
             # 2026-12-10: 민원 포털(civil-petition) DB 서버 db01 에서 운영자가 처리 이력 표에 색인을 더하는 온라인 백필을 손으로 시작했다가 취소하며 정리 단계에서 그림자 표 대신 살아 있는 표를 보류 이름으로 옮겨(sudo -u postgres psql, ALTER TABLE petition_history RENAME TO _petition_history_old) 민원 신청과 담당자 처리가 없는 relation 으로 503(GitHub 2026-07-24 재구성, F48-P 의 VM 판, vmdb.lock 새 모드 backfill-cancel 과 계약). 새 후보, 설계 강도 1단 고정 evaluation.
             "F97-R",
+            # 2026-12-11: SMS 전용 민원 포털(civil-petition-sms) DB 서버 dbsvr01 에서 운영자가 PostgreSQL TLS 인증서를 새 쌍으로 손으로 바꾸며 개인 키를 root 만 읽게 두고 재시작해 PostgreSQL 이 다시 뜨지 못하고 두 WAS 연결이 모두 거부, 포털 503, 500(Open Build Service 2023-02-23 재구성, vm.service 새 동작 certificate 와 첫 계약). 새 후보, 설계 강도 1단 고정 evaluation.
+            "F98-R",
             ],
         )
         for scenario in self.catalog["scenarios"]:
@@ -1528,8 +1535,9 @@ class RegistryContractTests(unittest.TestCase):
         # 2026-12-09: F95-R(후보, 고정 evaluation, 민원 포털 운영자 라우터 WAS 쪽 인터페이스 내림)이 끝에 붙어 F90-R 이 끝 5개에서 빠졌다.
         # 2026-12-10: F96-R(후보, 고정 evaluation, SMS 전용 민원 포털 운영자 부서 표 삭제)이 끝에 붙어 F38-P 가 끝 5개에서 빠졌다.
         # 2026-12-10: F97-R(후보, 고정 evaluation, 민원 포털 운영자 백필 취소가 처리 이력 표를 보류 이름으로)이 끝에 붙어 F92-R 이 끝 5개에서 빠졌다.
+        # 2026-12-11: F98-R(후보, 고정 evaluation, SMS 전용 민원 포털 운영자 DB 인증서 교체가 PostgreSQL 기동을 막음)이 끝에 붙어 F55-P 가 끝 5개에서 빠졌다.
         self.assertEqual(self.controllers["live_scenario_ids"][-5:],
-                         ["F55-P", "F94-R", "F95-R", "F96-R", "F97-R"])
+                         ["F94-R", "F95-R", "F96-R", "F97-R", "F98-R"])
 
     def test_every_live_primary_plan_binds_controller_levels_for_runtime_apply(self) -> None:
         catalog_by_id = {item["id"]: item for item in self.catalog["scenarios"]}

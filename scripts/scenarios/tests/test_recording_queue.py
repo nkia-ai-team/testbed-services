@@ -308,7 +308,8 @@ class StageTests(unittest.TestCase):
         # 2026-12-11: 21 → 20. F86-R 정식 승격(녹화 case-f86-r-v4-7a7d053e).
         # 2026-12-11: 20 → 19. F72-P 정식 승격(녹화 case-f72-p-v4-2a681a0b).
         # 2026-12-11: 19 → 18. F39-P 정식 승격(녹화 case-f39-p-v4-53d3dd7b).
-        self.assertEqual(stages.count("candidate"), 18)
+        # 2026-12-11: 18 → 19. F98-R(SMS 전용 민원 포털 DB 서버에서 운영자가 PostgreSQL TLS 인증서를 바꾸며 개인 키를 root 만 읽게 두어 PostgreSQL 이 다시 뜨지 못하고 포털 503, 500) 후보 추가.
+        self.assertEqual(stages.count("candidate"), 19)
 
 
 class RecordingQueueTests(unittest.TestCase):

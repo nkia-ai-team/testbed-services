@@ -140,7 +140,8 @@
     "F94-R",
     "F95-R",
     "F96-R",
-    "F97-R"
+    "F97-R",
+    "F98-R"
   ],
   "controllers": {
     "F01-R": {
@@ -32010,6 +32011,180 @@
         "required": true,
         "order": "reverse",
         "timeout": "10m"
+      },
+      "capture": {
+        "enabled": true,
+        "pre_window": "10m",
+        "post_window": "20m",
+        "model_snapshot": "/var/lib/lucida/ai-models/stream-anomaly/global/v1/model.json",
+        "create_golden_anomaly": false
+      }
+    },
+    "F98-R": {
+      "dispatcher_mode": "trusted",
+      "live_enabled": true,
+      "mode": "evaluation",
+      "tick_interval": "15s",
+      "settle_after_change": "30s",
+      "max_injection_duration": "20m",
+      "start_not_before_kst": "05:00",
+      "start_not_after_kst": "23:39",
+      "preflight": [
+        "coordinator-clean",
+        "clean-window",
+        "baseline-traffic",
+        "target-health",
+        "vm-sms-entry-health"
+      ],
+      "baseline": {
+        "clean_window": "30m",
+        "required": [
+          {
+            "check": "coordinator-clean"
+          },
+          {
+            "check": "clean-window"
+          },
+          {
+            "check": "baseline-traffic"
+          },
+          {
+            "check": "target-health"
+          },
+          {
+            "check": "vm-sms-entry-health"
+          }
+        ]
+      },
+      "profile": {
+        "kind": "fixed",
+        "primary_ref": "vm.service",
+        "companion_refs": [],
+        "approved_profile_id": "vm.service",
+        "levels": [
+          {
+            "id": "approved-fixed-f98-r",
+            "parameters": {
+              "host": "192.168.133.31",
+              "node": "dbsvr01",
+              "unit": "postgresql@16-main",
+              "action": "certificate",
+              "file": "/etc/postgresql/16/main/postgresql.conf",
+              "match": "/etc/ssl/certs/ssl-cert-snakeoil.pem;/etc/ssl/private/ssl-cert-snakeoil.key",
+              "replace": "/etc/postgresql/16/main/server.crt;/etc/postgresql/16/main/server.key",
+              "release": "-",
+              "release_sha256": "-"
+            },
+            "min_hold": "10m",
+            "settle": "60s",
+            "timeout": "15m"
+          }
+        ]
+      },
+      "observations": [
+        {
+          "id": "entry_status",
+          "adapter": "http_probe",
+          "query_id": "http.entry_health",
+          "parameters": {
+            "domain": "civil-petition-sms"
+          },
+          "_note": "SMS 전용 민원 포털 상주 부하기(loadgen VM)의 마지막 민원 신청 상태. PostgreSQL 이 다시 뜨지 못한 동안 두 WAS 의 DB 연결이 TCP 단계에서 바로 거부되어 신청은 몇 ms 안에 500 이다. 0(응답 없음)은 재시작 몇 초 동안에도 나지 않는다: 멈춤 중 새 연결은 'the database system is shutting down' 이나 연결 거부로 바로 끝나고, PgJDBC 연결과 로그인 상한이 3초라 부하기 10초 시간 초과에 닿지 않는다. 요청이 웹 작업자를 붙잡지 않는다(즉시 실패 꼴)",
+          "freshness": "15s"
+        },
+        {
+          "id": "target_health",
+          "adapter": "http_probe",
+          "query_id": "http.target_health",
+          "freshness": "15s",
+          "_note": "전역 회복 조건(다른 테스트베드 진입). 이 시나리오는 건드리지 않는다"
+        },
+        {
+          "id": "lookup_nonok_rate",
+          "adapter": "loadgen_summary",
+          "query_id": "loadgen.read_step_status_rate",
+          "parameters": {
+            "domain": "civil-petition-sms"
+          },
+          "_note": "상주 부하의 접수번호 조회(단계 lookup, baseline 여정 30% 와 로그인 없는 browse 여정 45%, websvr01 → wassvr01, wassvr02 → dbsvr01 기본 키 조회) 비정상 비율. 평시 약 0.01(없는 번호 1% 가 404). PostgreSQL 이 내려간 동안 두 WAS 모두 DB 연결이 거부되어 조회가 모두 503 이라 약 1.0",
+          "freshness": "30s"
+        },
+        {
+          "id": "achieved_rps",
+          "adapter": "loadgen_summary",
+          "query_id": "loadgen.achieved_rps",
+          "parameters": {
+            "domain": "civil-petition-sms"
+          },
+          "freshness": "30s"
+        }
+      ],
+      "success": {
+        "all": [
+          {
+            "id": "lookups-failing",
+            "observation": "lookup_nonok_rate",
+            "op": "gte",
+            "value": 0.6,
+            "_note": "두 WAS 의 DB 연결이 모두 거부되어 접수번호 조회가 503"
+          }
+        ],
+        "consecutive_ticks": 3,
+        "_note": "설계 예상 약 1.0(PostgreSQL 이 없으니 두 WAS 어느 쪽으로 가도 실패). 문턱 0.6 은 평시 창별 최대 약 0.04(F87-R 새 평시 모의, 저점 KST 4시 조회 초당 약 6, 30초 창)보다 충분히 크고, 재시작 직후 몇 초나 표본 흔들림이 있어도 선다. 신청 단계는 성공 조건에 쓰지 않는다(장애 중 로그인이 실패해 신청 수가 흔들린다). min_hold 10m 은 피해와 원인 흔적(dbsvr01 auth.log 감시의 운영자 openssl, cp, sed, restart 줄, 프로세스 표본의 postgres 사라짐, listen_count 줄어듦, syslog 감시의 유닛 시작 실패 줄, PostgreSQL 로그 감시의 개인 키 FATAL, 두 WAS 앱 로그 ERROR 와 접근 로그 5xx)이 쌓일 길이다"
+      },
+      "must_rule_out": {
+        "any": [
+          {
+            "id": "load-not-delivered",
+            "observation": "achieved_rps",
+            "op": "lt",
+            "value": 2.0,
+            "_note": "상주 부하 저점(KST 4시) baseline 목표 5rps 의 40%(browse 를 더한 합계 저점 15rps 의 약 13%, 2026-12-09 새 평시). 부하가 실제로 끊겼을 때만 발화한다(빠른 5xx 는 도착률을 바꾸지 않는다)"
+          }
+        ],
+        "consecutive_ticks": 2
+      },
+      "abort": {
+        "any": [
+          {
+            "id": "entry-unreachable",
+            "observation": "entry_status",
+            "op": "eq",
+            "value": 0
+          }
+        ],
+        "consecutive_ticks": 2
+      },
+      "recovery": {
+        "all": [
+          {
+            "id": "target-recovered",
+            "observation": "target_health",
+            "op": "eq",
+            "value": 200
+          },
+          {
+            "id": "entry-recovered",
+            "observation": "entry_status",
+            "op": "eq",
+            "value": 200
+          },
+          {
+            "id": "lookups-recovered",
+            "observation": "lookup_nonok_rate",
+            "op": "lt",
+            "value": 0.1,
+            "_note": "평시 창별 비정상 비율은 없는 번호 1% 때문에 저점 30초 창에서 최대 약 0.04 ~ 0.09(F87-R 모의)라 0.1 로 둔다"
+          }
+        ],
+        "consecutive_ticks": 2,
+        "timeout": "10m",
+        "_note": "cleanup 은 운영자가 postgresql.conf 백업을 되돌리고 새 키와 인증서를 지운 뒤 PostgreSQL 을 재시작한다(못 하면 root). 옛 snakeoil 인증서로 PostgreSQL 이 뜨고 두 풀이 다시 붙는다. entry_status 200 은 그 뒤의 첫 신청이다"
+      },
+      "cleanup": {
+        "required": true,
+        "order": "reverse",
+        "timeout": "15m"
       },
       "capture": {
         "enabled": true,

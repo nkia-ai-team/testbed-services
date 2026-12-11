@@ -6090,7 +6090,8 @@
           "F87-R",
           "F39-P",
           "F55-P",
-          "F94-R"
+          "F94-R",
+          "F98-R"
         ]
       },
       "scenario_parameters": {
@@ -6157,6 +6158,17 @@
           "file": "/etc/apache2/sites-available/petition.conf",
           "match": "\tProxyPass        \"/petition/\" \"balancer://wascluster/petition/\" timeout=30",
           "replace": "\tProxyPass        \"/petition/\" \"balancer://wascluster/petition/\" failonstatus=404 forcerecovery=Off",
+          "release": "-",
+          "release_sha256": "-"
+        },
+        "F98-R": {
+          "host": "192.168.133.31",
+          "node": "dbsvr01",
+          "unit": "postgresql@16-main",
+          "action": "certificate",
+          "file": "/etc/postgresql/16/main/postgresql.conf",
+          "match": "/etc/ssl/certs/ssl-cert-snakeoil.pem;/etc/ssl/private/ssl-cert-snakeoil.key",
+          "replace": "/etc/postgresql/16/main/server.crt;/etc/postgresql/16/main/server.key",
           "release": "-",
           "release_sha256": "-"
         }

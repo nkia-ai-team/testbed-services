@@ -2072,6 +2072,18 @@
       "load_mode": "fixed",
       "injection_location": "civil-petition db01",
       "prerequisite": ""
+    },
+    {
+      "id": "F98-R",
+      "slug": "f98-r-petition-sms-db-cert-swap-key-unreadable",
+      "profiles": [
+        "vm.service"
+      ],
+      "readiness": "ready",
+      "stage": "candidate",
+      "load_mode": "fixed",
+      "injection_location": "civil-petition-sms dbsvr01",
+      "prerequisite": ""
     }
   ]
 }

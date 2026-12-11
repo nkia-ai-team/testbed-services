@@ -4548,6 +4548,8 @@ else:
             "F96-R",
             # 2026-12-10: 민원 포털(civil-petition) DB 서버 db01 에서 운영자가 처리 이력 표에 색인을 더하는 온라인 백필을 손으로 시작했다가 취소하며 정리 단계에서 그림자 표 대신 살아 있는 표를 보류 이름으로 치워(sudo -u postgres psql, ALTER TABLE petition_history RENAME TO _petition_history_old) 민원 신청과 담당자 처리가 없는 relation 으로 503(GitHub 2026-07-24 재구성, F48-P 의 VM 판, vmdb.lock 새 모드 backfill-cancel 과 계약). 새 후보, 설계 강도 1단 고정 evaluation.
             "F97-R",
+            # 2026-12-11: SMS 전용 민원 포털(civil-petition-sms) DB 서버 dbsvr01 에서 운영자가 PostgreSQL TLS 인증서를 새 쌍으로 손으로 바꾸며 개인 키를 root 만 읽게 두고 재시작해 PostgreSQL 이 다시 뜨지 못하고 두 WAS 연결이 모두 거부, 포털 503, 500(Open Build Service 2023-02-23 재구성, vm.service 새 동작 certificate 와 첫 계약). 새 후보, 설계 강도 1단 고정 evaluation.
+            "F98-R",
         }
         catalog = json.loads((ROOT / "catalog.json").read_text())
         actual = {row["id"] for row in catalog["scenarios"] if compiler.compile_plan(row["slug"])["live_allowed"]}
@@ -8070,7 +8072,8 @@ kill $server
         # 2026-12-08: F39-P(vm.service 기존 동작 config 의 web01 계약)가 허가 목록 끝에 붙었다.
         # 2026-12-09: F55-P(rollout-add) 를 덧붙였다.
         # 2026-12-09: F94-R(config, websvr01) 을 덧붙였다.
-        self.assertEqual(registry["parameter_contract"]["allowed_scenarios"], ["F80-H", "F84-R", "F87-R", "F39-P", "F55-P", "F94-R"])
+        # 2026-12-11: F98-R(certificate, dbsvr01) 을 덧붙였다.
+        self.assertEqual(registry["parameter_contract"]["allowed_scenarios"], ["F80-H", "F84-R", "F87-R", "F39-P", "F55-P", "F94-R", "F98-R"])
         self.assertEqual(svc.check_parameters(params), ["postgresql@16-main", "stop", "-", "-", "-", "-", "-"])
         units = self.tmp / "units"
         units.mkdir(exist_ok=True)
@@ -9998,6 +10001,195 @@ class SmsVmExecutorTests(unittest.TestCase):
         # The other config contracts keep their arguments.
         self.assertEqual(svc.check_parameters(svc.CONTRACTS["F39-P"])[1], "config")
         self.assertEqual(svc.check_parameters(svc.CONTRACTS["F87-R"])[1], "config")
+
+    def test_f98r_contract_swaps_the_db_certificate_with_an_unreadable_key_and_puts_it_back(self) -> None:
+        """F98-R (2026-12-11, Open Build Service 2023-02-23 rebuilt on the S portal's database VM): the contract itself,
+        unpatched. vm.service action certificate on dbsvr01: the operator makes a new key and certificate with openssl
+        under sudo (the key comes out mode 0600, the account that ran openssl's), backs postgresql.conf up next to
+        itself, points ssl_cert_file and ssl_key_file at the new pair with sed, restarts PostgreSQL (the restart may fail,
+        the session goes on) and reads the unit's status. Cleanup is the operator copying the backup back, removing the
+        new pair and restarting. Then the ways a held change can end: a normal cleanup, a restart that failed during the
+        run, a reboot that wiped the guard's files, the guard firing after the operator already put it back, a backup or
+        a new key left over from an earlier run, cleanup that never comes and an operator session that cannot open."""
+        svc = self.module("vm.service")
+        params = dict(svc.CONTRACTS["F98-R"])
+        registry = json.loads((ROOT / "registry" / "profiles.json").read_text())["profiles"]["vm.service"]
+        self.assertEqual(registry["scenario_parameters"]["F98-R"], params)
+        self.assertIn("F98-R", registry["parameter_contract"]["allowed_scenarios"])
+        conf_path = "/etc/postgresql/16/main/postgresql.conf"
+        old_cert, old_key = "/etc/ssl/certs/ssl-cert-snakeoil.pem", "/etc/ssl/private/ssl-cert-snakeoil.key"
+        new_cert, new_key = "/etc/postgresql/16/main/server.crt", "/etc/postgresql/16/main/server.key"
+        self.assertEqual(svc.check_parameters(params), ["postgresql@16-main", "certificate", conf_path,
+                                                        f"{old_cert};{old_key}", f"{new_cert};{new_key}", "-", "-"])
+        units = self.tmp / "units"
+        units.mkdir(exist_ok=True)
+        state = units / "postgresql@16-main.service-state"
+        state.write_text("active\n")
+        root = str(self.tmp)
+        env = {**self.env, "VM_FILE_ROOT": root}
+        conf = self.tmp / conf_path.lstrip("/")
+        conf.parent.mkdir(parents=True)
+        # The lines pg_createcluster writes when the snakeoil pair is there (postgresql-common set_conf_value).
+        original = ("listen_addresses = 'localhost'\n"
+                    "ssl = on\n"
+                    f"ssl_cert_file = '{old_cert}'\n"
+                    "#ssl_crl_dir = ''\n"
+                    f"ssl_key_file = '{old_key}'\n")
+        conf.write_text(original)
+        changed = original.replace(old_cert, new_cert).replace(old_key, new_key)
+        backup = Path(str(conf) + ".bak")
+        cert = self.tmp / new_cert.lstrip("/")
+        key = self.tmp / new_key.lstrip("/")
+        vm_sandbox.master(self.tmp, "192.168.133.31")
+        host = subprocess.run(["hostname", "-s"], capture_output=True, text=True, check=True).stdout.strip()
+
+        def call(action: str) -> tuple[int, str]:
+            argv, stdin = svc.build_invocation(vm_sandbox.plan("vm.service", "F98-R", params), action)
+            done = subprocess.run(argv, input=stdin, env=env, capture_output=True, timeout=120)
+            return done.returncode, done.stderr.decode()
+
+        def operator_lines(before: int) -> list[str]:
+            return [l.replace(root, "{root}").split(" ; COMMAND=")[1] for l in vm_sandbox.logged(self.tmp, "sudo-syslog")[before:]
+                    if l.startswith(f"sysop : TTY=pts/0 ; PWD={root}/home ")]
+
+        def count() -> int:
+            return len(vm_sandbox.logged(self.tmp, "sudo-syslog"))
+
+        def fire() -> subprocess.CompletedProcess:
+            return node_guard_fakes.fire(env, "svc-postgresql", extra_env=env)
+
+        def back() -> None:
+            self.assertEqual(conf.read_text(), original)
+            self.assertFalse(backup.exists())
+            self.assertFalse(cert.exists())
+            self.assertFalse(key.exists())
+
+        # (1) A normal run and cleanup through the operator.
+        self.assertEqual(call("preflight")[0], 0)
+        n = count()
+        rc, err = call("run")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(conf.read_text(), changed)
+        self.assertEqual(backup.read_text(), original)
+        # openssl writes the new private key for its own account only: on the VM that account is root (sudo), so the
+        # postgres account cannot read it.
+        self.assertTrue(key.exists() and cert.exists())
+        self.assertEqual(key.stat().st_mode & 0o777, 0o600)
+        self.assertIn(b"PRIVATE KEY", key.read_bytes())
+        self.assertIn(b"BEGIN CERTIFICATE", cert.read_bytes())
+        self.assertEqual(operator_lines(n), [
+            "openssl req -x509 -newkey rsa:2048 -nodes -days 825 -subj /CN=" + host
+            + " -keyout {root}/etc/postgresql/16/main/server.key -out {root}/etc/postgresql/16/main/server.crt",
+            "cp -p {root}/etc/postgresql/16/main/postgresql.conf {root}/etc/postgresql/16/main/postgresql.conf.bak",
+            f"sed -i -e s|{old_cert}|{new_cert}| -e s|{old_key}|{new_key}| {{root}}/etc/postgresql/16/main/postgresql.conf",
+            "systemctl restart postgresql@16-main",
+            "systemctl status postgresql@16-main --no-pager",
+        ])
+        login = [l for l in vm_sandbox.logged(self.tmp, "ssh-log") if l.startswith("login ")][-1]
+        self.assertTrue(login.startswith("login sysop@192.168.133.31 bind=192.168.122.21 tty=yes "), login)
+        self.assertIn("known_hosts_civil-petition-sms", login)
+        # A second run while the change is held is refused (the backup and the new pair are there).
+        self.assertNotEqual(call("run")[0], 0)
+        self.assertEqual(conf.read_text(), changed)
+        n = count()
+        rc, err = call("cleanup")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(operator_lines(n), [
+            "cp {root}/etc/postgresql/16/main/postgresql.conf.bak {root}/etc/postgresql/16/main/postgresql.conf",
+            "rm -f {root}/etc/postgresql/16/main/server.key {root}/etc/postgresql/16/main/server.crt",
+            "systemctl restart postgresql@16-main",
+            "rm -f {root}/etc/postgresql/16/main/postgresql.conf.bak"])
+        back()
+        self.assertEqual(state.read_text(), "active\n")
+        self.assertEqual(call("recovery")[0], 0)
+        # (2) The restart fails during the run (PostgreSQL cannot load the new key and stays down): the operator's session
+        # goes on, the run stands on the backup, and cleanup brings the unit back.
+        (self.tmp / "restart-fails").touch()
+        rc, err = call("run")
+        (self.tmp / "restart-fails").unlink()
+        self.assertEqual(rc, 0, err)
+        self.assertIn("failed restart postgresql@16-main", vm_sandbox.logged(self.tmp, "service-log"))
+        state.write_text("failed\n")
+        self.assertEqual(conf.read_text(), changed)
+        self.assertNotEqual(call("preflight")[0], 0)
+        rc, err = call("cleanup")
+        self.assertEqual(rc, 0, err)
+        back()
+        self.assertEqual(state.read_text(), "active\n")
+        self.assertEqual(call("recovery")[0], 0)
+        # (3) A reboot during the run wipes the guard's files; the file, its backup and the new pair stay, so recovery
+        # waits and cleanup restores.
+        self.assertEqual(call("run")[0], 0)
+        for state_file in Path(env["OPSJOB_STATE_ROOT"]).glob("svc-postgresql.*"):
+            state_file.unlink()
+        self.assertEqual(call("recovery")[0], 1)
+        rc, err = call("cleanup")
+        self.assertEqual(rc, 0, err)
+        back()
+        self.assertEqual(call("recovery")[0], 0)
+        # (4) The operator already put it back by hand when the guard fires: the guard does nothing but find no pair.
+        self.assertEqual(call("run")[0], 0)
+        backup.replace(conf)
+        key.unlink()
+        cert.unlink()
+        before = count()
+        self.assertEqual(fire().returncode, 0)
+        self.assertEqual(count(), before)
+        back()
+        self.assertEqual(call("recovery")[0], 0)
+        self.assertEqual(call("cleanup")[0], 0)
+        # (5) A backup left over from an earlier run with the file as installed: preflight and run refuse, cleanup takes
+        # it back, and the next preflight passes.
+        backup.write_text(original)
+        self.assertNotEqual(call("preflight")[0], 0)
+        self.assertNotEqual(call("run")[0], 0)
+        self.assertEqual(conf.read_text(), original)
+        rc, err = call("cleanup")
+        self.assertEqual(rc, 0, err)
+        back()
+        self.assertEqual(call("preflight")[0], 0)
+        # (6) A run cut right after openssl leaves only the new key: preflight refuses, cleanup removes it without a restart.
+        key.write_text("left over\n")
+        self.assertNotEqual(call("preflight")[0], 0)
+        self.assertEqual(call("recovery")[0], 1)
+        restarts = vm_sandbox.logged(self.tmp, "service-log").count("restart postgresql@16-main")
+        rc, err = call("cleanup")
+        self.assertEqual(rc, 0, err)
+        back()
+        self.assertEqual(vm_sandbox.logged(self.tmp, "service-log").count("restart postgresql@16-main"), restarts)
+        self.assertEqual(call("preflight")[0], 0)
+        # (7) Cleanup never comes: the guard's undo (root) copies the backup back, removes the pair and restarts.
+        self.assertEqual(call("run")[0], 0)
+        state.write_text("failed\n")
+        self.assertEqual(fire().returncode, 0)
+        back()
+        self.assertEqual(state.read_text(), "active\n")
+        self.assertEqual(call("recovery")[0], 0)
+        # (8) The operator session cannot open at cleanup: root restores the file and removes the pair.
+        self.assertEqual(call("run")[0], 0)
+        (self.tmp / "operator-down").touch()
+        rc, err = call("cleanup")
+        (self.tmp / "operator-down").unlink()
+        self.assertEqual(rc, 0, err)
+        back()
+        # The contract is exact: another key path, another file, another VM or another unit is refused.
+        with self.assertRaises(ExecutorError):
+            svc.validate("F98-R", dict(params, replace=f"{new_cert};/etc/postgresql/16/main/other.key"), registry)
+        with self.assertRaises(ExecutorError):
+            svc.validate("F98-R", dict(params, action="config", match=old_cert, replace=new_cert), registry)
+        # The action itself keeps the new pair under the unit's directory, on the database VM only.
+        for bad in (dict(params, replace=f"{new_cert};/tmp/server.key"),
+                    dict(params, replace=f"{new_key};{new_cert}"),
+                    dict(params, replace=f"{old_cert};{new_key}"),
+                    dict(params, file="/etc/postgresql/16/main/pg_hba.conf"),
+                    dict(params, host="192.168.133.21", node="wassvr01", unit="tomcat10"),
+                    dict(params, release="/tmp/x")):
+            self.refused("vm.service", bad)
+        # The other contracts keep their arguments.
+        self.assertEqual(svc.check_parameters(svc.CONTRACTS["F87-R"])[1], "config")
+        self.assertEqual(svc.check_parameters(svc.CONTRACTS["F94-R"])[1], "config")
+        self.assertEqual(svc.check_parameters(svc.CONTRACTS["F55-P"])[1], "rollout-add")
+        self.assertEqual(svc.check_parameters(svc.CONTRACTS["F84-R"])[1], "rollout")
 
     def test_s_index_drop_goes_the_operator_way_and_is_built_again(self) -> None:
         """vmdb.lock mode drop-index (F81-R): preflight refuses while the reads through the index would fit in the

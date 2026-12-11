@@ -570,5 +570,126 @@ CONTRACTS["F94-R"] = {
     "release": "-", "release_sha256": "-",
 }
 
+
+# ---------------------------------------------------------------- certificate (F98-R)
+#
+# certificate (added 2026-12-11 below everything else so the lines above, which other answer keys cite, stay where they
+# were): the operator replaces the database server's TLS certificate by hand on the one database VM. The operator makes
+# a new key and certificate with `sudo openssl req -x509 -newkey rsa:2048 -nodes -days 825 -subj /CN=<host name> -keyout
+# <new key> -out <new certificate>` (openssl writes the private key mode 0600, and under sudo its owner is root), backs
+# postgresql.conf up next to itself (`sudo cp -p`), points ssl_cert_file and ssl_key_file at the new pair (`sudo sed -i
+# -e 's|<old certificate>|<new certificate>|' -e 's|<old key>|<new key>|' <file>`), restarts the unit and reads its
+# status. match holds the two old paths and replace the two new ones, certificate first, ';' between them; the new pair
+# goes under /etc/postgresql/16/main/. The new files must not be there yet, and each old path must be on exactly one
+# line of the file. The restart may fail (that is what the original's change did to its server); the operator's session
+# goes on to read the status, so the run stands on the backup being there. The backup stays next to the file with its
+# owner and mode; cleanup is the operator copying it back, removing the new pair and restarting (root when the session
+# cannot, the guard when cleanup never comes), the restart before the backup goes, as for config.
+#
+# F98-R (Open Build Service 2023-02-23 rebuilt on the SMS-only portal's database VM): the operator replaces the default
+# self-signed (snakeoil) certificate PostgreSQL serves with a new pair and leaves the new private key as openssl wrote
+# it, root's and mode 0600, so the postgres account cannot read it. PostgreSQL reads its TLS files only when it starts
+# (or reloads, when a failure keeps the old ones); at the restart's start it cannot load the private key and stops with
+# FATAL, systemd leaves postgresql@16-main failed, and with nothing listening on 5432 every new connection from both
+# WAS is refused at once: the portal answers 503 (500 for submission and processing) until the operator puts the old
+# file back and starts PostgreSQL again.
+CERT_BODY = br'''
+if [[ "$action" == certificate ]]; then
+  file="${VM_FILE_ROOT:-}$file"
+  IFS=';' read -r old_cert old_key <<<"$match"
+  IFS=';' read -r new_cert new_key <<<"$replace"
+  new_cert="${VM_FILE_ROOT:-}$new_cert"; new_key="${VM_FILE_ROOT:-}$new_key"
+  state() { if [[ -e "$file.bak" || -e "$new_key" || -e "$new_cert" ]]; then echo ours; else echo default; fi; }
+  check() {
+    [[ -n "$op_home" && -d "$op_home" ]] || { echo "no home for $operator" >&2; exit 1; }
+    command -v openssl >/dev/null || { echo "no openssl" >&2; exit 1; }
+    svc_active || { echo "$svc is not active" >&2; exit 1; }
+    [[ -f "$file" && ! -L "$file" ]] || { echo "no $file" >&2; exit 1; }
+    local piece
+    for piece in "$old_cert" "$old_key"; do
+      [[ "$(grep -cF -- "$piece" "$file")" == 1 && "$(grep -c -- "$piece" "$file")" == 1 ]] \
+        || { echo "a path to change is not on exactly one line of $file" >&2; exit 1; }
+    done
+    for piece in "$new_cert" "$new_key"; do
+      [[ ! -e "$piece" ]] || { echo "$piece is already there" >&2; exit 1; }
+    done
+  }
+  prepare() { :; }
+  undo_body() {
+    printf 'if [[ -e %q ]]; then cp %q %q && rm -f %q %q && %q restart %q && rm -f %q; else rm -f %q %q; fi\n' \
+      "$file.bak" "$file.bak" "$file" "$new_key" "$new_cert" "$ctl" "$svc" "$file.bak" "$new_key" "$new_cert"
+  }
+  op_apply_script() {
+    op_line sudo openssl req -x509 -newkey rsa:2048 -nodes -days 825 -subj "/CN=$(hostname -s)" \
+      -keyout "$new_key" -out "$new_cert"
+    op_line sudo cp -p "$file" "$file.bak"
+    op_line sudo sed -i -e "s|${old_cert}|${new_cert#"${VM_FILE_ROOT:-}"}|" -e "s|${old_key}|${new_key#"${VM_FILE_ROOT:-}"}|" "$file"
+    printf 'sudo systemctl restart %q || true\n' "$svc"
+    printf 'sudo systemctl status %q --no-pager | head -n 15 || true\n' "$svc"
+  }
+  op_remove_script() {
+    op_line sudo cp "$file.bak" "$file"
+    op_line sudo rm -f "$new_key" "$new_cert"
+    op_line sudo systemctl restart "$svc"
+    op_line sudo rm -f "$file.bak"
+  }
+  remove() {
+    if [[ -e "$file.bak" ]]; then cp "$file.bak" "$file" && rm -f "$new_key" "$new_cert" && "$ctl" restart "$svc" && rm -f "$file.bak"
+    else rm -f "$new_key" "$new_cert"; fi
+  }
+fi
+'''
+# A new path of the pair: a plain file name under the unit's configuration directory.
+CERT_DIR = "/etc/postgresql/16/main/"
+CERT_NAME = re.compile(r"^[a-z0-9][a-z0-9_-]{0,40}\.(crt|key)$")
+
+CONTRACTS["F98-R"] = {
+    "host": "192.168.133.31", "node": "dbsvr01", "unit": "postgresql@16-main", "action": "certificate",
+    "file": "/etc/postgresql/16/main/postgresql.conf",
+    "match": "/etc/ssl/certs/ssl-cert-snakeoil.pem;/etc/ssl/private/ssl-cert-snakeoil.key",
+    "replace": "/etc/postgresql/16/main/server.crt;/etc/postgresql/16/main/server.key",
+    "release": "-", "release_sha256": "-",
+}
+
+_check_before_cert = check_parameters
+
+
+def check_parameters(p: dict[str, Any]) -> list[str]:  # noqa: F811 - certificate first, the other actions as before
+    if not isinstance(p, dict) or p.get("action") != "certificate":
+        return _check_before_cert(p)
+    vm.exact_keys(p, KEYS, PROFILE_ID)
+    node = vm.vm_named(p, ("db",))
+    tb = vm.testbed_of(p)
+    if tb.vms[node]["role"] != "db" or p["unit"] != "postgresql@16-main":
+        raise ExecutorError("certificate changes the database server's PostgreSQL unit only")
+    if p["file"] != CERT_DIR + "postgresql.conf":
+        raise ExecutorError(f"certificate changes {CERT_DIR}postgresql.conf only")
+    old = p["match"].split(";") if isinstance(p["match"], str) else []
+    new = p["replace"].split(";") if isinstance(p["replace"], str) else []
+    if len(old) != 2 or not all(PIECE.fullmatch(piece) and piece.startswith("/") for piece in old):
+        raise ExecutorError("match must be the old certificate path and the old key path, ';' between them")
+    if (len(new) != 2 or not all(piece.startswith(CERT_DIR) and CERT_NAME.fullmatch(piece[len(CERT_DIR):]) for piece in new)
+            or not new[0].endswith(".crt") or not new[1].endswith(".key")):
+        raise ExecutorError(f"replace must be a new certificate (.crt) and a new key (.key) under {CERT_DIR}")
+    if set(old) & set(new) or len(set(old)) != 2 or len(set(new)) != 2:
+        raise ExecutorError("certificate changes two different paths to two new ones")
+    if any(word in p["replace"] for word in protected_text(tb)) or p["release"] != "-" or p["release_sha256"] != "-":
+        raise ExecutorError("certificate names no release and no protected address")
+    return [p["unit"], "certificate", p["file"], p["match"], p["replace"], "-", "-"]
+
+
+_build_before_cert = build_invocation
+
+
+def build_invocation(plan: dict[str, Any], action: str) -> tuple[list[str], bytes]:  # noqa: F811
+    instance = profile_instance(plan, PROFILE_ID)
+    p = instance["parameters"]
+    if not isinstance(p, dict) or p.get("action") != "certificate":
+        return _build_before_cert(plan, action)
+    validate(plan["scenario"]["id"], p, {})
+    args = check_parameters(p)
+    vm.check_vm_location(instance, p)
+    return vm.vm_invocation(plan, action, p, NODE_BODY + CERT_BODY, args, vm.operator_dispatch(vm.LANDED))
+
 if __name__ == "__main__":
     cli(PROFILE_ID, build_invocation, validate)

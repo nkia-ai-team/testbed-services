@@ -21407,6 +21407,156 @@
      "근거 칸 규칙(2026-12-09 사용자 결정)대로 처음부터 방향과 문턱으로 썼다. 설계 수치는 여기와 설계 시트에 둔다: 상태코드 설계 예상 503(쓰기)과 200(읽기), 실패 응답 몇 ms, 평시 연결 WAS 주소마다 표본당 5 ~ 5.2(119 host_connections 2026-12-10 05 ~ 11시 KST), db01 운영자 sudo 줄 syslog 하루 12 ~ 174(12-06 ~ 12-10, 12-08 은 시험이 섞인 날), 되돌릴 때까지 약 10분"
     ]
    }
+  },
+  "F98-R": {
+   "title": "An operator replaces the TLS certificate of the SMS-only civil-petition portal's PostgreSQL by hand and leaves the new private key readable by root alone: on dbsvr01 the operator makes a new key and certificate with 'sudo openssl req' under /etc/postgresql/16/main/, points ssl_cert_file and ssl_key_file in postgresql.conf at them with sed and restarts PostgreSQL; the start cannot load the private key, PostgreSQL stops with FATAL and systemd leaves postgresql@16-main failed, so with nothing listening on 5432 both WAS have every new connection refused and the portal answers 503 and 500 until the operator puts the old file back and starts PostgreSQL again",
+   "description": "The SMS-only civil-petition portal is a three-tier VM testbed watched only by SMS agents: Apache httpd on websvr01 (192.168.131.11) balances /petition/ over Tomcat on wassvr01 and wassvr02 (192.168.131.21, .22; a member whose connection fails is left out for 30 seconds, a member that answers is never left out whatever it answers), and both applications reach PostgreSQL 16 on dbsvr01 (192.168.131.31:5432) through a Tomcat JDBC pool (minIdle 5, maxActive 40, maxWait 3 s, connect and login timeout 3 s). PostgreSQL serves TLS with the default self-signed pair the cluster was made with: postgresql.conf has ssl = on, ssl_cert_file = '/etc/ssl/certs/ssl-cert-snakeoil.pem' and ssl_key_file = '/etc/ssl/private/ssl-cert-snakeoil.key' (the key is root's, group ssl-cert, and the postgres account is in that group). PostgreSQL reads these files when it starts; a reload that cannot load them keeps the old ones ('SSL configuration was not reloaded'), a start that cannot load them stops with FATAL. An operator (sysop) replaces the default certificate with a new one named for the server: on dbsvr01 the operator runs 'sudo openssl req -x509 -newkey rsa:2048 -nodes -days 825 -subj /CN=dbsvr01 -keyout /etc/postgresql/16/main/server.key -out /etc/postgresql/16/main/server.crt' (openssl writes the private key mode 0600 for the account that ran it, root under sudo, so the postgres account cannot read it), backs postgresql.conf up next to itself ('sudo cp -p'), changes the two paths to the new pair ('sudo sed -i -e s|...snakeoil.pem|...server.crt| -e s|...snakeoil.key|...server.key|') and runs 'sudo systemctl restart postgresql@16-main'. Why the key's owner and mode were not set is not in the data. The restart's stop ends every open pool connection ('terminating connection due to administrator command'); its start cannot load /etc/postgresql/16/main/server.key, PostgreSQL logs FATAL and exits, and systemd leaves the unit failed (the unit does not restart itself). No postgres process is left and nothing listens on 5432, so every new connection from both WAS is refused at once: reads answer 503 'database unavailable' with an ERROR 'database access failed' whose cause is the refused connection to 192.168.131.31:5432, submission and processing answer 500, and websvr01 passes them on. Almost every portal request fails for the 10 minutes the change is held, until the operator copies the backup back, removes the new pair and restarts PostgreSQL, which comes up with the old certificate. dbsvr01 itself, its disks and network, both WAS, websvr01, the application settings and the WAR are untouched.",
+   "cause": "An operator replaces PostgreSQL's TLS certificate on dbsvr01 with a new pair made by 'sudo openssl req' and leaves the new private key root's with mode 0600 → postgresql.conf now points ssl_key_file at a file the postgres account cannot read → the restart ends every open pool connection and its start fails with FATAL (could not load the private key), systemd leaves postgresql@16-main failed → nothing listens on 5432 and every new connection from wassvr01 and wassvr02 is refused at once → the portal answers 503 (submission and processing 500) with an ERROR line each until the operator restores postgresql.conf, removes the pair and restarts PostgreSQL.",
+   "injection_summary": "The vm.service executor runs in the runner with action certificate on dbsvr01 (unit postgresql@16-main, file /etc/postgresql/16/main/postgresql.conf, old paths /etc/ssl/certs/ssl-cert-snakeoil.pem and /etc/ssl/private/ssl-cert-snakeoil.key, new paths /etc/postgresql/16/main/server.crt and /etc/postgresql/16/main/server.key). Preflight checks over the executor's always-open management connection (192.168.133.31) that the operator has a home, openssl is there, the unit is active, each old path is on exactly one line of the file and the new pair is not there yet. Run arms the server's self-undo guard (copy the backup back, remove the new pair, restart), then the runner opens an operator ssh session from the operator terminal address and types 'sudo openssl req -x509 -newkey rsa:2048 -nodes -days 825 -subj /CN=dbsvr01 -keyout <new key> -out <new certificate>', 'sudo cp -p <file> <file>.bak', 'sudo sed -i -e s|<old certificate>|<new certificate>| -e s|<old key>|<new key>| <file>', 'sudo systemctl restart postgresql@16-main' (its failure does not end the session) and reads 'systemctl status'. The change is held for 10 minutes. Cleanup is the operator typing 'sudo cp <file>.bak <file>', 'sudo rm -f <new key> <new certificate>', 'sudo systemctl restart postgresql@16-main' and 'sudo rm -f <file>.bak'; root does the same when the operator session cannot, and the guard does it when cleanup never comes.",
+   "user_impact": "From the restart until the operator puts the old certificate settings back, almost every portal request that needs the database fails with a 5xx from either WAS: citizens cannot log in, submit, look up a receipt, list their petitions or search, staff cannot open their inbox or process petitions, and the department statistics do not load. The static front page still loads. Nothing committed is lost; refused submissions are retried by the people who made them.",
+   "distinguishing_evidence": "The change is typed on the database server and recorded there: dbsvr01's auth.log watch gets the operator's sudo lines 'openssl req -x509 ... -keyout /etc/postgresql/16/main/server.key -out /etc/postgresql/16/main/server.crt', 'cp -p /etc/postgresql/16/main/postgresql.conf /etc/postgresql/16/main/postgresql.conf.bak', the sed line whose two expressions change the snakeoil certificate and key paths to the new pair, and 'systemctl restart postgresql@16-main' (WARN; on ordinary days that watch has the operator's systemctl status, log reading and psql query lines, but none that makes a key or certificate, changes postgresql.conf or restarts PostgreSQL). From then until cleanup the process sample of dbsvr01 has no postgres process and its listening socket count falls below the pre-window, while the server keeps answering ICMP and reporting. dbsvr01's syslog watch gets systemd lines that postgresql@16-main failed to start (that watch also has other programs' failed lines on ordinary days, so the unit name is what counts), and once dbsvr01's PostgreSQL log watch delivers it gets a FATAL saying the private key file /etc/postgresql/16/main/server.key could not be loaded (its wording after the path follows the OpenSSL library). Both WAS application log watches get 'database access failed' ERROR lines whose cause is a refused connection to 192.168.131.31:5432 (the right port, not an authentication FATAL), and websvr01's access log watch gets 5xx lines for /petition/api requests. Neither WAS nor websvr01 has a change line, and dbsvr01 has no kernel out-of-memory line and its memory does not run out.",
+   "domain": "civil-petition-sms",
+   "class": "B",
+   "observation_domains": [
+    "SMS"
+   ],
+   "root_cause": {
+    "target_kind": "config",
+    "target_id": "ef2e9ef9-936c-4a8e-afc8-b4e1a19b715d",
+    "trigger_target_id": null,
+    "mechanism": "결함 보유 대상은 DB 서버 dbsvr01 의 PostgreSQL TLS 설정(/etc/postgresql/16/main/postgresql.conf 의 ssl_cert_file, ssl_key_file)과 그것이 새로 가리키는 개인 키 파일이다. 운영자 sysop 이 클러스터를 만들 때의 기본 자체 서명(snakeoil) 인증서를 서버 이름이 든 인증서로 바꾸려고 sudo openssl req 로 새 키와 인증서를 /etc/postgresql/16/main/ 에 만들었는데, openssl 은 개인 키를 만든 계정만 읽는 0600 으로 쓰고 sudo 아래 그 계정은 root 라 postgres 계정이 키를 읽을 수 없다. 운영자는 키의 소유와 권한을 맞추지 않은 채 두 경로를 sed 로 바꾸고 sudo systemctl restart postgresql@16-main 으로 적용했다. PostgreSQL 은 TLS 파일을 기동할 때 읽고(reload 에서 못 읽으면 옛 설정을 남긴다), 기동 중 개인 키를 읽지 못하면 FATAL 로 멈춘다. 재시작의 멈춤 단계가 열린 풀 연결을 모두 끊고, 시작 단계가 키를 읽지 못해 실패해 systemd 가 유닛을 실패로 둔다(유닛은 스스로 다시 뜨지 않는다). postgres 프로세스와 5432 에 듣는 소켓이 사라져 두 WAS 의 새 연결이 모두 바로 거부되고, 두 앱이 DB 를 쓰는 요청마다 5xx 와 ERROR 'database access failed' 를 내며 웹 서버 균형기는 응답한 5xx 를 빼지 않아 포털 요청 거의 모두가 운영자가 백업을 되돌리고 새 파일을 지운 뒤 다시 재시작할 때까지 실패한다. DB 서버 자원, 디스크, 망, 두 WAS 의 앱 설정과 WAR, 웹 서버는 그대로다. 원칙 6: 오류를 낸 두 WAS 앱과 그것을 돌려준 웹 서버는 피해자이고, PostgreSQL 은 읽을 수 없는 키로는 TLS 를 켤 수 없어 받은 설정대로 멈췄을 뿐이다. 원본 사후 보고(Open Build Service 2023-02-23: 인증서 갱신 도구 설정을 Salt 로 바꾼 배포 뒤 post-run hook 이 잘못되어 웹 서버가 다시 뜨지 못하고 API 와 웹이 약 20분 쓸 수 없었다)와 같은 층위, 곧 '인증서 쪽 변경이 서버를 다시 뜨지 못하게 함' 을 정답으로 둔다. 원문은 hook 스크립트와 파일 시스템 ACL 을 함께 고쳐 풀렸다고만 말하고, 어느 파일의 ACL 인지와 웹 서버가 그 파일을 못 읽었는지는 말하지 않는다. 재구성은 그 가운데 파일 접근(ACL) 쪽을 서버 계정이 키를 못 읽는 것으로 해석했다.",
+    "code_anchor": [
+     "scripts/scenarios/profiles/vm_service_executor.py:646-652 (CONTRACTS, F98-R — 주입 계약: dbsvr01 postgresql.conf 의 snakeoil 인증서와 키 경로를 /etc/postgresql/16/main/server.crt, server.key 로, 유닛 postgresql@16-main, 동작 certificate)",
+     "scripts/scenarios/profiles/vm_service_executor.py:622-629 (op_apply_script, certificate — 운영자가 치는 openssl req, cp -p 백업, sed, systemctl restart, status 줄)",
+     "scripts/scenarios/profiles/vm_service_executor.py:630-641 (op_remove_script, remove — 되돌리기: 백업 복사, 새 키와 인증서 지움, 재시작, 백업 지움)",
+     "civil-petition/deploy/steps/db.sh:28 (pg_createcluster — 클러스터를 만들 때 postgresql-common 이 snakeoil 쌍이 있으면 ssl = on 과 그 두 경로를 postgresql.conf 에 적는다)",
+     "civil-petition/deploy/templates/was/petition-context.xml:9-15 (Resource, minIdle, maxWait — 두 WAS 풀이 DB 에 새 연결을 맺으려다 거부되면 3초 상한 안에 바로 실패한다)",
+     "civil-petition/petition-web/src/main/java/com/civilpetition/web/ApiExceptionHandler.java:23-26 (DataAccessException, log.error, SERVICE_UNAVAILABLE — 연결을 얻지 못한 요청은 'database access failed' ERROR 와 503)",
+     "civil-petition/petition-web/src/main/java/com/civilpetition/web/PetitionRepository.java:29 (Transactional — 신청과 처리는 트랜잭션을 열 때 연결을 못 얻으면 500)",
+     "civil-petition/deploy/render.py:463-464 (BalancerMember, retry — websvr01 균형기는 연결 실패한 WAS 만 30초 빼고 응답한 5xx 는 빼지 않는다)",
+     "civil-petition/deploy/monitoring/log-monitors.json:26 (warnPattern — 운영자 sudo COMMAND 줄이 WARN 으로 간다)",
+     "civil-petition/deploy/monitoring/log-monitors.json:17 (errorPattern — /var/log/syslog 의 failed 줄이 ERROR 로 간다)",
+     "civil-petition/deploy/monitoring/log-monitors.json:77 (fatalPattern — PostgreSQL 서버 로그의 FATAL 줄이 119 로 간다)",
+     "civil-petition/deploy/monitoring/log-monitors.json:56 (errorPattern — 앱 로그의 ERROR 와 Exception 줄이 119 로 간다)",
+     "civil-petition/deploy/monitoring/log-monitors.json:35 (errorPattern — websvr01 접근 로그의 5xx 줄이 119 로 간다)"
+    ],
+    "infra_anchor": "DB dbsvr01(업무 192.168.131.31, 관리 192.168.133.31), 4 vCPU, 메모리 8GB, PostgreSQL 16(postgresql@16-main, 5432, Type=forking, Restart=no), /etc/postgresql/16/main/postgresql.conf 108 ~ 113행 'ssl = on', 'ssl_cert_file = /etc/ssl/certs/ssl-cert-snakeoil.pem', 'ssl_key_file = /etc/ssl/private/ssl-cert-snakeoil.key'(postgresql.conf 는 postgres 0644, /etc/ssl/private 는 root:ssl-cert 0710, postgres 계정은 ssl-cert 무리), /etc/postgresql/16/main/server.crt, server.key 없음, OpenSSL 3.0.13(2026-12-11 20:26 KST 녹화 창 밖 읽기 조회, 설계 시트 §13). PostgreSQL 16 에서 root 의 0600 키로 바꾸면 reload 는 'could not load private key file ...: Permission denied' 와 'SSL configuration was not reloaded' 로 옛 설정을 남기고 restart 는 같은 FATAL 로 멈춘다(2026-12-11 로컬 postgres:16 컨테이너 재현, 설계 시트 §4). WAS wassvr01(192.168.131.21), wassvr02(192.168.131.22), Tomcat JDBC 풀 minIdle 5, maxActive 40, maxWait 3초, 연결과 로그인 상한 3초. 웹 websvr01(192.168.131.11) Apache 균형기(byrequests, JSESSIONID 고정, connectiontimeout=3 retry=30). S 는 syslog 를 보내지 않아 운영자 줄은 auth.log 감시의 sudo COMMAND 줄로, 유닛 줄은 /var/log/syslog 감시의 패턴에 맞는 줄로만 119 에 간다. 평시(2026-12-11 11:00 ~ 17:00 KST 119 조회): dbsvr01 postgres 프로세스 표본마다 약 16(주 프로세스 pid 하나), sms.netstat.listen_count 7, 5432 들어온 연결 WAS 주소마다 5 ~ 6, dbsvr01 CPU 5분 평균 중앙 약 22 ~ 27%(기록, 날마다 흔들림. 12-11 11:00 ~ 17:00 KST 중앙 22.5%, 평가 때 12-11 15:00 ~ 21:00 KST 중앙 26.9%), ICMP 1, /pgdata 약 9%. dbsvr01 auth.log 감시 sudo 줄 14일에 운영자 systemctl status, tail 각 71, psql 조회 몇 줄(키, 인증서, postgresql.conf 를 바꾼 줄 없음), syslog 감시 14일 ERROR 560(fwupd 536, update-notifier 24, postgresql 줄 없음), PostgreSQL 로그 감시는 12-11 01:17 KST F87-R 녹화에서 처음 전달(그 전 0줄), 녹화 사이 websvr01 접근 로그 5xx 와 두 WAS 앱 로그 ERROR 0줄."
+   },
+   "must_support": [
+    "dbsvr01 auth.log 감시(WARN)에 운영자 sysop 의 sudo 줄이 장애 시작 무렵에 있다: 새 키와 인증서를 만드는 'openssl req -x509 ... -keyout /etc/postgresql/16/main/server.key -out /etc/postgresql/16/main/server.crt', 'cp -p /etc/postgresql/16/main/postgresql.conf /etc/postgresql/16/main/postgresql.conf.bak', 두 식이 snakeoil 인증서와 키 경로(/etc/ssl/certs/ssl-cert-snakeoil.pem, /etc/ssl/private/ssl-cert-snakeoil.key)를 새 두 경로로 바꾸는 'sed -i' 줄, 'systemctl restart postgresql@16-main'. 녹화 앞 구간(pre_window)의 dbsvr01 sudo 줄에는 키나 인증서를 만들거나 postgresql.conf 를 바꾸거나 PostgreSQL 을 재시작한 줄이 없다(평시에도 운영자의 systemctl status, 로그 읽기, psql 조회 sudo 줄은 있으므로 줄이 있다는 것이 아니라 그 내용이 근거다)",
+    "재시작 뒤 cleanup 까지 dbsvr01 프로세스 표본에 postgres 프로세스가 없고(녹화 앞 구간에는 표본마다 있다), cleanup 뒤 새 pid 와 시작 시각으로 다시 생긴다",
+    "같은 동안 dbsvr01 의 sms.netstat.listen_count 가 녹화 앞 구간보다 줄었다가 cleanup 뒤 돌아오고, 연결 표본의 dbsvr01 쪽 5432 에 두 WAS 어느 쪽에서도 이어지는 연결이 없다",
+    "dbsvr01 syslog 감시(ERROR)에 postgresql@16-main 유닛이 시작에 실패했다는 systemd 줄(Failed 를 담은 줄)이 장애 시작 무렵 생긴다(첫 실행에서 줄 꼴을 확인한다). 이 감시에는 평시에도 다른 프로그램(fwupd, update-notifier)의 failed 줄이 있고, 장애 동안 30분 주기 표 통계 작업(pg-table-stats, 매시 5분과 35분)의 실패 줄이 함께 올 수 있으므로(PostgreSQL 이 없어서 나는 결과) postgresql@16-main 을 가리키는 줄인지가 근거다",
+    "dbsvr01 PostgreSQL 로그 감시(FATAL)에 재시작의 'terminating connection due to administrator command' 줄과 개인 키 파일 /etc/postgresql/16/main/server.key 를 읽지 못했다는 FATAL 줄이 생긴다(이 감시는 12-11 녹화에서 처음 줄을 보냈다. 전달이 확인되면 녹화 앞 구간에는 이 꼴이 없다. 경로 뒤 문구는 OpenSSL 판에 따라 다를 수 있다)",
+    "wassvr01, wassvr02 앱 로그 감시 둘 다에 'database access failed' ERROR 와 192.168.131.31:5432 로의 연결이 거부됐다는 원인 줄이 cleanup 까지 이어지고, websvr01 접근 로그 감시에 /petition/api 요청의 5xx 줄이 cleanup 까지 이어진다",
+    "장애 동안 dbsvr01 은 ICMP 가 내려간 채로 있지 않고(평시처럼 한 표본씩 0 이 날 수 있다) SMS 보고가 이어지며, CPU 가 포화되지 않고 메모리가 바닥나지 않으며(PostgreSQL 이 내려가 줄 수 있다) /pgdata 사용률이 가득 참 근처로 가지 않는다(평시처럼 조금 늘 수 있다)"
+   ],
+   "must_rule_out": [
+    "DB 서버 자원 탓에 PostgreSQL 이 죽은 장애가 아님: dbsvr01 syslog 감시에 커널 메모리 부족 줄('Out of memory', 'oom-kill')이 없고 메모리가 바닥나지 않으며 큰 작업 프로세스가 생기지 않고, postgres 가 사라진 것이 운영자의 인증서 교체와 restart 줄이 있는 장애 시작 무렵이다(F80-P 는 커널 OOM 이 PostgreSQL 을 죽이고 메모리 급등과 OOM 줄, 작업 프로세스가 있으며 dbsvr01 에 운영자 변경 줄이 없다)",
+    "WAS 쪽 설정 배포가 아님: 두 WAS 와 websvr01 auth.log 감시에 설정 파일을 바꾸거나 tomcat10, apache2 를 재시작한 sudo 줄이 없고 java pid 와 apache2 주 프로세스(root) pid 가 그대로이며, 앱 원인 줄이 가리키는 곳이 DB 서버의 맞는 포트 5432 이고 dbsvr01 쪽에서 듣는 소켓과 postgres 프로세스가 사라졌다(F84-R 은 운영자가 두 WAS 의 petition.xml 을 5433 으로 바꿔 'Connection to 192.168.131.31:5433 refused' 가 나고 dbsvr01 은 그대로다)",
+    "DB 접속 규칙이나 계정 문제가 아님: 두 WAS 가 함께 실패하고, 앱 원인 줄이 PostgreSQL 이 쓴 인증 단계 FATAL('no pg_hba.conf entry', 'password authentication failed', 'is not permitted to log in')이 아니라 TCP 연결 거부이며 postgres 프로세스가 없다(F87-R 은 PostgreSQL 이 떠 있고 wassvr02 만 'no pg_hba.conf entry' 로 거부된다)",
+    "운영자가 PostgreSQL 을 일부러 멈춘 장애가 아님: dbsvr01 sudo 줄은 systemctl stop 이 아니라 새 키와 인증서 만들기, postgresql.conf 의 두 경로 바꾸기, restart 이고, syslog 감시에 유닛이 시작에 실패했다는 줄이 남는다(전달이 확인되면 PostgreSQL 로그에 개인 키를 읽지 못했다는 FATAL 도 남는다)",
+    "망이나 DB 서버 전체 장애가 아님: dbsvr01 ICMP 가 내려간 채로 있지 않고 SMS 보고가 이어지며, 앱 원인 줄이 연결 시간 초과가 아니라 연결 거부다"
+   ],
+   "beyond_data": {
+    "detail": "Why the operator replaced the certificate and did not give the new key to the postgres account (the rebuild assumes a manual replacement of the default self-signed certificate that skipped setting the key's owner and mode), and the key file's owner and mode themselves",
+    "missing_data": "the operator's intent and change ticket, the shell history beyond the sudo lines, file owners and modes (the SMS agent does not collect them), the content of postgresql.conf itself (the sed line shows only the two expressions), the load generator's step results and request rates",
+    "confirmed_by": "the executor contract (vm_service_executor.py CONTRACTS F98-R), the operator session the runner opened, a local PostgreSQL 16 reproduction (design sheet §4) and the runner's load summary"
+   },
+   "beyond_data_ko": {
+    "detail": "운영자가 왜 인증서를 바꾸면서 새 키를 postgres 계정에 넘기지 않았는지(재구성은 기본 자체 서명 인증서를 손으로 바꾸며 키 소유와 권한 맞추기를 빠뜨린 작업을 가정)와 키 파일의 소유와 권한 자체",
+    "missing_data": "운영자의 의도와 변경 기록, sudo 줄 밖의 셸 기록, 파일 소유와 권한(SMS 에이전트가 수집하지 않는다), postgresql.conf 내용 자체(sed 줄은 두 식만 보인다), 부하 생성기의 단계별 결과와 요청률",
+    "confirmed_by": "실행기 계약(vm_service_executor.py CONTRACTS F98-R), 러너가 연 운영자 세션, 로컬 PostgreSQL 16 재현(설계 시트 §4), 러너 부하 요약"
+   },
+   "difficulty": "medium",
+   "related_scenarios": {
+    "contrast_with": [
+     "F80-P (같은 SMS 전용 포털, 같은 'dbsvr01 의 PostgreSQL 이 내려가 두 WAS 모두 연결 거부, 포털 5xx': 커널 OOM 이 PostgreSQL 을 죽이고 유닛이 멈춘 채 남는다. 메모리 급등과 OOM 줄, 큰 작업 프로세스가 있고 운영자 변경 줄이 없다. F98-R 은 메모리가 멀쩡하고 운영자의 인증서 교체와 restart 줄 뒤에 유닛 시작 실패 줄과 개인 키 FATAL 이 남는다(증상은 같고 원인이 다른 관계 H)",
+     "F84-R (같은 포털, 같은 '두 WAS 의 DB 연결이 바로 거부되어 포털 503, 500': 운영자가 두 WAS 의 앱 데이터소스를 5433 으로 바꿔 DB 서버는 그대로다. F98-R 은 앱이 맞는 포트 5432 로 거부되고 변경 줄과 사라진 프로세스, 소켓이 DB 서버에 있다)",
+     "F87-R (같은 포털 dbsvr01 에서 운영자의 PostgreSQL 설정 변경과 restart: pg_hba.conf 를 좁혀 PostgreSQL 은 다시 뜨고 wassvr02 만 인증 단계 FATAL 로 거부된다. F98-R 은 PostgreSQL 이 다시 뜨지 못해 두 WAS 모두 TCP 거부다)",
+     "F80-H (SMS + NMS 포털에서 운영자가 db01 PostgreSQL 유닛을 systemctl stop 으로 멈춰 두 WAS 모두 즉시 거부. F98-R 은 운영자가 멈출 뜻 없이 restart 했고 시작이 실패했다)",
+     "F89-R (SMS + NMS 포털에서 운영자의 자격 증명 회전 단계가 앱 계정을 로그인 불가로 바꿔 PostgreSQL 은 떠 있고 인증 단계에서 거절. F98-R 은 서버 쪽 TLS 자격 증명 교체가 서버 기동을 막는다)"
+    ]
+   },
+   "scoring": {
+    "granularity": "node",
+    "accept": [
+     "dbsvr01",
+     "ef2e9ef9-936c-4a8e-afc8-b4e1a19b715d",
+     "fb2b26aa-3056-4c45-a0c9-eea0d766271e",
+     "0fb375aa-e758-4101-a680-6cfb43b719a1",
+     "4127c038-fb5f-424d-8749-43b15cf6125c"
+    ],
+    "partial": [
+     "wassvr01",
+     "ad2f807f-49ec-4527-bb88-9325bdeb4a9b",
+     "d2063720-6a36-4452-b3d5-64a2d2167207",
+     "wassvr02",
+     "ae050ba5-a15b-45d9-a346-f947ffe1a764",
+     "c97d51e4-d004-407c-bc55-31b3aaf45c92",
+     "websvr01",
+     "dc676773-1fe4-4aae-899f-966f6677d37a"
+    ]
+   },
+   "title_ko": "SMS 전용 민원 포털에서 운영자가 DB 서버 PostgreSQL 의 TLS 인증서를 손으로 바꾸며 새 개인 키를 root 만 읽게 둠: dbsvr01 에서 'sudo openssl req' 로 /etc/postgresql/16/main/ 에 새 키와 인증서를 만들고 postgresql.conf 의 ssl_cert_file, ssl_key_file 을 sed 로 그 쌍으로 돌린 뒤 재시작하자, PostgreSQL 이 개인 키를 읽지 못해 FATAL 로 멈추고 systemd 가 postgresql@16-main 을 실패로 둬 5432 에 듣는 쪽이 없어, 운영자가 옛 파일을 되돌려 다시 켤 때까지 두 WAS 의 새 연결이 모두 거부되고 포털이 503, 500 을 낸다",
+   "description_ko": "SMS 전용 민원 포털은 SMS 에이전트로만 관제되는 VM 3계층 테스트베드다. websvr01(192.168.131.11)의 Apache httpd 가 /petition/ 을 wassvr01, wassvr02(192.168.131.21, .22)의 Tomcat 으로 나누고(연결이 실패한 구성원만 30초 빼고 응답한 구성원은 무엇을 응답하든 빼지 않는다), 두 앱은 Tomcat JDBC 풀(minIdle 5, maxActive 40, maxWait 3초, 연결과 로그인 상한 3초)로 dbsvr01(192.168.131.31:5432)의 PostgreSQL 16 에 붙는다. PostgreSQL 은 클러스터를 만들 때의 기본 자체 서명 쌍으로 TLS 를 낸다: postgresql.conf 에 ssl = on, ssl_cert_file = '/etc/ssl/certs/ssl-cert-snakeoil.pem', ssl_key_file = '/etc/ssl/private/ssl-cert-snakeoil.key' 가 있고(키는 root 소유, ssl-cert 무리이며 postgres 계정이 그 무리다), PostgreSQL 은 이 파일들을 기동할 때 읽는다(reload 에서 못 읽으면 'SSL configuration was not reloaded' 로 옛 설정을 남기고, 기동에서 못 읽으면 FATAL 로 멈춘다). 운영자(sysop)가 기본 인증서를 서버 이름이 든 인증서로 바꾼다: dbsvr01 에서 'sudo openssl req -x509 -newkey rsa:2048 -nodes -days 825 -subj /CN=dbsvr01 -keyout /etc/postgresql/16/main/server.key -out /etc/postgresql/16/main/server.crt' 를 치고(openssl 은 개인 키를 만든 계정만 읽는 0600 으로 쓰고 sudo 아래 그 계정은 root 라 postgres 가 읽지 못한다), postgresql.conf 를 옆에 백업한 뒤('sudo cp -p') 두 경로를 새 쌍으로 바꾸고('sudo sed -i -e s|...snakeoil.pem|...server.crt| -e s|...snakeoil.key|...server.key|') 'sudo systemctl restart postgresql@16-main' 을 친다. 왜 키 소유와 권한을 맞추지 않았는지는 데이터에 없다. 재시작의 멈춤 단계가 열린 풀 연결을 모두 끊고('terminating connection due to administrator command'), 시작 단계가 /etc/postgresql/16/main/server.key 를 읽지 못해 PostgreSQL 이 FATAL 을 쓰고 끝나며 systemd 가 유닛을 실패로 둔다(유닛은 스스로 다시 뜨지 않는다). postgres 프로세스가 없고 5432 에 듣는 쪽이 없어 두 WAS 의 새 연결이 모두 바로 거부된다: 읽기 경로는 원인이 192.168.131.31:5432 연결 거부인 ERROR 'database access failed' 와 함께 503 'database unavailable' 을, 신청과 처리는 500 을 내고 websvr01 이 그대로 돌려준다. 바꾼 채 둔 10분 동안 포털 요청 거의 모두가 실패하고, 운영자가 백업을 되돌리고 새 쌍을 지운 뒤 재시작하면 PostgreSQL 이 옛 인증서로 떠 돌아온다. dbsvr01 자체, 디스크와 망, 두 WAS, websvr01, 앱 설정과 WAR 는 그대로다.",
+   "cause_ko": "운영자가 dbsvr01 PostgreSQL 의 TLS 인증서를 'sudo openssl req' 로 만든 새 쌍으로 바꾸며 새 개인 키를 root 소유 0600 으로 둠 → postgresql.conf 의 ssl_key_file 이 postgres 계정이 읽을 수 없는 파일을 가리킴 → 재시작이 열린 풀 연결을 모두 끊고 시작이 FATAL(개인 키를 읽지 못함)로 실패, systemd 가 postgresql@16-main 을 실패로 둠 → 5432 에 듣는 쪽이 없어 wassvr01, wassvr02 의 새 연결이 모두 바로 거부 → 운영자가 postgresql.conf 를 되돌리고 새 쌍을 지운 뒤 재시작할 때까지 포털이 503(신청과 처리 500)과 요청마다 ERROR 줄을 냄.",
+   "injection_summary_ko": "vm.service 실행기가 dbsvr01 에서 action certificate(유닛 postgresql@16-main, 파일 /etc/postgresql/16/main/postgresql.conf, 옛 경로 /etc/ssl/certs/ssl-cert-snakeoil.pem 과 /etc/ssl/private/ssl-cert-snakeoil.key, 새 경로 /etc/postgresql/16/main/server.crt 와 /etc/postgresql/16/main/server.key)로 러너에서 돈다. preflight 는 실행기 상시 관리 연결(192.168.133.31)로 운영자 홈, openssl, 유닛 활성, 옛 경로가 파일에 각각 꼭 한 줄인지, 새 쌍이 아직 없는지 본다. run 은 서버 자기 되돌림 가드(백업 되돌리기, 새 쌍 지우기, 재시작)를 먼저 건 뒤, 러너가 운영자 단말 주소에서 운영자 ssh 세션을 열어 'sudo openssl req -x509 -newkey rsa:2048 -nodes -days 825 -subj /CN=dbsvr01 -keyout <새 키> -out <새 인증서>', 'sudo cp -p <파일> <파일>.bak', 'sudo sed -i -e s|<옛 인증서>|<새 인증서>| -e s|<옛 키>|<새 키>| <파일>', 'sudo systemctl restart postgresql@16-main'(실패해도 세션은 이어진다)을 치고 'systemctl status' 를 읽는다. 10분 둔다. cleanup 은 운영자가 'sudo cp <파일>.bak <파일>', 'sudo rm -f <새 키> <새 인증서>', 'sudo systemctl restart postgresql@16-main', 'sudo rm -f <파일>.bak' 을 치며, 운영자 세션이 못 하면 root 가, cleanup 이 오지 않으면 가드가 같은 일을 한다.",
+   "user_impact_ko": "재시작부터 운영자가 옛 인증서 설정을 되돌릴 때까지 DB 를 쓰는 포털 요청 거의 모두가 두 WAS 어느 쪽에서든 5xx 로 실패한다: 민원인은 로그인, 신청, 접수번호 조회, 내 민원 목록, 공개 민원 검색을, 담당자는 함 열기와 처리를 못 하고 부서별 통계도 뜨지 않는다. 정적 첫 화면은 뜬다. 커밋된 것을 잃지 않으며 거절된 신청은 민원인이 다시 한다.",
+   "distinguishing_evidence_ko": "바꿈이 DB 서버에서 쳐지고 거기 남는다: dbsvr01 auth.log 감시에 운영자의 sudo 줄 'openssl req -x509 ... -keyout /etc/postgresql/16/main/server.key -out /etc/postgresql/16/main/server.crt', 'cp -p /etc/postgresql/16/main/postgresql.conf .../postgresql.conf.bak', 두 식이 snakeoil 인증서와 키 경로를 새 쌍으로 바꾸는 sed 줄, 'systemctl restart postgresql@16-main'(WARN)이 들어온다(평시 이 감시에도 운영자의 systemctl status, 로그 읽기, psql 조회 줄은 있지만 키나 인증서를 만들거나 postgresql.conf 를 바꾸거나 PostgreSQL 을 재시작한 줄은 없다). 그 뒤 cleanup 까지 dbsvr01 프로세스 표본에 postgres 가 없고 듣는 소켓 수가 녹화 앞 구간보다 주는데, 서버는 ICMP 와 SMS 보고를 이어 간다. dbsvr01 syslog 감시에 postgresql@16-main 이 시작에 실패했다는 systemd 줄이 들어오고(이 감시에는 평시에도 다른 프로그램의 failed 줄이 있어 유닛 이름이 근거다), PostgreSQL 로그 감시가 전달하면 개인 키 파일 /etc/postgresql/16/main/server.key 를 읽지 못했다는 FATAL 이 들어온다(경로 뒤 문구는 OpenSSL 판을 따른다). 두 WAS 앱 로그 감시에 원인이 192.168.131.31:5432 연결 거부(맞는 포트, 인증 FATAL 아님)인 'database access failed' ERROR 가, websvr01 접근 로그 감시에 /petition/api 요청의 5xx 가 들어온다. 두 WAS 와 websvr01 에는 변경 줄이 없고, dbsvr01 에는 커널 메모리 부족 줄이 없고 메모리가 바닥나지 않는다.",
+   "injected_fault": {
+    "profile": "vm.service",
+    "companions": [],
+    "levels": [
+     {
+      "id": "approved-fixed-f98-r",
+      "parameters": {
+       "host": "192.168.133.31",
+       "node": "dbsvr01",
+       "unit": "postgresql@16-main",
+       "action": "certificate",
+       "file": "/etc/postgresql/16/main/postgresql.conf",
+       "match": "/etc/ssl/certs/ssl-cert-snakeoil.pem;/etc/ssl/private/ssl-cert-snakeoil.key",
+       "replace": "/etc/postgresql/16/main/server.crt;/etc/postgresql/16/main/server.key",
+       "release": "-",
+       "release_sha256": "-"
+      }
+     }
+    ]
+   },
+   "story_ko": {
+    "overview": "운영자가 DB 서버(PostgreSQL, dbsvr01, 192.168.131.31)의 TLS 인증서를 손으로 바꾸며 새 개인 키를 PostgreSQL 이 읽을 수 없게 둔 채 재시작하자 PostgreSQL 이 다시 뜨지 못해, WAS 두 대(Tomcat, wassvr01, 192.168.131.21 과 wassvr02, 192.168.131.22)의 DB 연결이 모두 거부되고 웹 서버(Apache, websvr01, 192.168.131.11)를 거친 민원 포털 요청 거의 모두가 실패한다.",
+    "injected_fault": "운영자가 sudo openssl req 로 새 키와 인증서를 만들고 postgresql.conf 의 인증서, 키 경로를 sed 로 그 쌍으로 바꾼 뒤 PostgreSQL 을 재시작하며, 약 10분 뒤 백업을 되돌리고 새 쌍을 지운 뒤 다시 재시작한다.",
+    "propagation": [
+     {
+      "stage": "인증서 교체",
+      "text": "DB 서버에 운영자가 새 인증서를 만들고 PostgreSQL 설정을 바꿔 재시작한 기록이 남고, 그 재시작으로 두 WAS 의 열린 DB 연결이 끊긴다."
+     },
+     {
+      "stage": "기동 실패",
+      "text": "다시 뜨던 PostgreSQL 이 root 만 읽는 새 개인 키를 읽지 못해 FATAL 로 멈추고, systemd 가 postgresql@16-main 을 실패로 둔 채 postgres 프로세스와 5432 에 듣는 소켓이 사라진다."
+     },
+     {
+      "stage": "포털 장애",
+      "text": "두 WAS 의 새 연결이 모두 바로 거부되어 두 앱이 'database access failed' ERROR 와 5xx 를 내고, 웹 서버 균형기는 응답한 5xx 를 빼지 않아 포털 요청 거의 모두가 실패한다."
+     },
+     {
+      "stage": "회복",
+      "text": "운영자가 postgresql.conf 백업을 되돌리고 새 쌍을 지운 뒤 재시작하면 PostgreSQL 이 옛 인증서로 떠 두 풀이 다시 붙는다."
+     }
+    ],
+    "root_cause": "근본 원인은 DB 서버에서 운영자가 바꾼 PostgreSQL 인증서 설정이 PostgreSQL 이 읽을 수 없는 새 개인 키를 가리키게 된 것이다. 두 WAS 앱과 웹 서버는 오류를 드러낸 피해자이고, PostgreSQL 은 받은 설정으로는 TLS 를 켤 수 없어 멈췄다.",
+    "design_notes": [
+     "주입: vm.service 에 새 동작 certificate 와 첫 계약(파일 끝에 더해 기존 줄 그대로). 실행기 opsjob 이 가드를 먼저 건 뒤 러너가 운영자 단말 주소에서 운영자 sysop 세션을 열어 openssl req, cp -p 백업, sed, systemctl restart postgresql@16-main, systemctl status 를 친다. cleanup 은 백업 되돌리기, 새 쌍 지우기, 재시작",
+     "실패 꼴: openssl 은 개인 키를 만든 계정만 읽는 0600 으로 쓰고 sudo 아래 그 계정은 root 다. PostgreSQL 16 은 reload 에서 키를 못 읽으면 'SSL configuration was not reloaded' 로 옛 설정을 남기고, 기동에서 못 읽으면 'could not load private key file ...: Permission denied' FATAL 로 멈춘다(2026-12-11 로컬 postgres:16 재현, 설계 시트 §4). 운영자의 restart 가 기동을 다시 일으켜 장애가 바로 난다",
+     "피해: postgres 가 없어 5432 연결이 TCP 단계에서 바로 거부되므로 두 WAS 의 DB 를 쓰는 요청이 몇 ms 안에 503(신청, 처리 500)으로 끝나고 웹 작업자를 붙잡지 않는다(필수 중단 entry_status 0 에 닿지 않음). 러너 성공 조건은 쿠키 없이 두 WAS 에 나뉘는 접수번호 조회 비정상 비율 0.6 이상(설계 예상 약 1.0)",
+     "관측 예상: dbsvr01 auth.log 감시의 운영자 줄, 프로세스 표본의 postgres 사라짐과 cleanup 뒤 새 pid, listen_count 줄어듦, syslog 감시의 유닛 시작 실패 줄, PostgreSQL 로그 감시의 재시작 FATAL 과 개인 키 FATAL, 두 WAS 앱 로그 ERROR(원인 5432 연결 거부), websvr01 접근 로그 5xx. 녹화 전이라 모두 설계 예상이다",
+     "원본 사례: Open Build Service 2023-02-23(인증서 갱신 도구 dehydrated 설정을 Salt 생성 배포로 바꾼 뒤 post-run hook 과 파일 시스템 ACL 이 잘못되어 웹 서버가 다시 뜨지 못하고 약 20분 API 와 웹을 쓸 수 없었다. hook 과 ACL 을 고쳐 복구, 예비 기계는 keepalived 가 꺼져 넘겨받지 못했다)",
+     "대조: F80-P 는 같은 포털에서 커널 OOM 이 PostgreSQL 을 죽여 같은 증상(관계 H), F84-R 은 두 WAS 앱 설정 5433 배포, F87-R 은 같은 dbsvr01 에서 운영자의 pg_hba.conf 변경과 restart 로 PostgreSQL 은 뜨고 wassvr02 만 거부, F80-H 는 SMS + NMS 포털에서 운영자의 stop",
+     "기록(근거 칸에 쓰지 않는 설계 수치): 평시(2026-12-11 11:00 ~ 17:00 KST 119) dbsvr01 postgres 프로세스 표본마다 약 16, sms.netstat.listen_count 7(PostgreSQL 이 5432 에 두 주소로 듣는다, 장애 때 줄어드는 폭은 첫 실행에서 확인), 5432 들어온 연결 WAS 주소마다 5 ~ 6, dbsvr01 CPU 5분 평균 중앙 약 22 ~ 27%(기록, 날마다 흔들림), 실패 몫 설계 예상 약 1.0(DB 를 쓰는 요청 전부), 실패 요청 초당 약 15 ~ 90(새 평시 합계, 부하기 기준이라 119 에 없음), 되돌릴 때까지 약 10분, 상태코드 설계 예상 503(읽기)과 500(신청, 처리). 녹화 시각 조건: start_not_before_kst 05:00, start_not_after_kst 23:39(02:00 ~ 05:00 야간 보관 배치와 백업, 01:10 통계 배치를 피한다)",
+     "화면 이야기의 '인증서 교체' 단계가 가리키는 원문: dbsvr01 auth.log 감시의 운영자 sudo 줄 openssl req, cp -p, sed -i, systemctl restart postgresql@16-main 과, 재시작의 멈춤 단계가 열린 풀 연결을 끊을 때 PostgreSQL 로그에 남는 FATAL 'terminating connection due to administrator command'(평가 14a 권고로 propagation 에서 옮김). 장애 구간이 매시 5분, 35분을 지나면 dbsvr01 의 표 통계 작업(pg-table-stats)도 PostgreSQL 이 없어 실패하고 그 실패 줄이 syslog 감시에 함께 올 수 있다(구간 약 12분이라 약 40% 확률)"
+    ]
+   }
   }
  }
 }
