@@ -153,7 +153,7 @@ reads() { pq "SELECT coalesce(sum(idx_scan), 0) FROM pg_stat_user_indexes WHERE 
 check() {
   local a b ms t0 t1 cores need have per_min
   command -v psql >/dev/null
-  [[ "$(pq 'SELECT 1')" == 1 ]] || { echo "psql cannot reach $db" >&2; exit 1; }
+  [[ "$(pq 'SELECT 1')" == 1 ]] || { echo "psql cannot reach $db" >&2; exit 1; }; op_ddl_refuse_waiting
   if [[ ! -s "$deffile" ]] && ! present; then echo "$index is not on $table" >&2; exit 1; fi
   if ! present; then return 0; fi
   if [[ -z "$op_home" || ! -d "$op_home" ]]; then echo "no home for $operator" >&2; exit 1; fi
@@ -547,7 +547,7 @@ long_xacts() { op_ddl_long_xacts "$long_s"; }
 check() {
   local c a b t0 t1 rate n
   command -v psql >/dev/null
-  [[ "$(pq 'SELECT 1')" == 1 ]] || { echo "psql cannot reach $db" >&2; exit 1; }
+  [[ "$(pq 'SELECT 1')" == 1 ]] || { echo "psql cannot reach $db" >&2; exit 1; }; op_ddl_refuse_waiting
   c=$(cols) || { echo "cannot read the columns of $table" >&2; exit 1; }
   # Renamed already: not_default refuses next.
   if [[ "$c" == "0|1" ]]; then return 0; fi
@@ -560,7 +560,7 @@ check() {
   echo "reads of $table through $index $(( b - a )) in $(( (t1 - t0) / 1000000 )) ms, ${rate}/min (needs ${min_reads}/min)" >&2
   if (( rate < min_reads )); then echo "the portal reads $table through $index too little now; try at a busier hour" >&2; exit 1; fi
   n=$(long_xacts)
-  if (( n > 0 )); then echo "$n sessions hold a transaction open longer than $long_s s; the rename would queue behind them" >&2; exit 1; fi
+  if (( n > 0 )); then echo "$n sessions hold a transaction open longer than $long_s s (or a lock on its tables for over $op_ddl_hold_s s); the rename would queue behind them" >&2; exit 1; fi
 }
 undo_body() {
   op_ddl_end_script; printf 'if [[ "$(%q --reuid=postgres --regid=postgres --init-groups --reset-env -- psql -X -q -At -d %q -c %q)" == "0|1" ]]; then\n' \
@@ -743,7 +743,7 @@ backends() { pq "SELECT count(*) FROM pg_stat_activity WHERE application_name = 
 holds() { pq "SELECT count(*) FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid WHERE a.application_name = '$app' AND l.relation = '$table'::regclass AND l.mode = 'AccessShareLock' AND l.granted"; }
 migrating() { pq "SELECT count(*) FILTER (WHERE query = '$alter') FROM pg_stat_activity WHERE pid <> pg_backend_pid()"; }
 has_column() { pq "$column_sql"; }
-long_xacts() { pq "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() AND backend_type = 'client backend' AND xact_start < now() - interval '$long_s seconds'"; }
+long_xacts() { pq "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() AND (backend_type = 'client backend' OR (backend_type = 'autovacuum worker' AND query LIKE '%(to prevent wraparound)%')) AND xact_start < now() - interval '$long_s seconds'"; }
 accesses() { pq "SELECT coalesce(sum(seq_scan + idx_scan), 0) FROM pg_stat_user_tables WHERE relname = '$table'"; }
 state() {
   local c m b
@@ -962,7 +962,7 @@ TABLE_PROBE_SECONDS = 15
 
 # set -- <act> <table> <index> <min reads per minute> <probe seconds> <long transaction seconds>
 TABLE_DROP_BODY = vm.OPERATOR_FUNCTIONS + br'''act="$1"; table="$2"; index="$3"; min_reads="$4"; probe="$5"; long_s="$6"
-job="tbl-$table"; op_ddls=("DROP TABLE $table CASCADE")
+job="tbl-$table"; op_ddls=("DROP TABLE $table CASCADE"); op_ddl_referencing=1
 db="${PETITION_DB:-petition}"
 pg_setpriv="${PG_SETPRIV:-setpriv}"
 probe="${TABLE_PROBE_SECONDS:-$probe}"
@@ -996,7 +996,7 @@ check() {
   local p n a b t0 t1 rate
   command -v psql >/dev/null
   command -v pg_dump >/dev/null || { echo "pg_dump is not installed" >&2; exit 1; }
-  [[ "$(pq 'SELECT 1')" == 1 ]] || { echo "psql cannot reach $db" >&2; exit 1; }
+  [[ "$(pq 'SELECT 1')" == 1 ]] || { echo "psql cannot reach $db" >&2; exit 1; }; op_ddl_refuse_waiting
   p=$(present) || { echo "cannot read the catalog for $table" >&2; exit 1; }
   # Gone already: not_default refuses next.
   if [[ "$p" != t ]]; then return 0; fi
@@ -1013,7 +1013,7 @@ check() {
   echo "reads through $index $(( b - a )) in $(( (t1 - t0) / 1000000 )) ms, ${rate}/min (needs ${min_reads}/min)" >&2
   if (( rate < min_reads )); then echo "the portal reads through $index too little now; try at a busier hour" >&2; exit 1; fi
   n=$(long_xacts)
-  if (( n > 0 )); then echo "$n sessions hold a transaction open longer than $long_s s; the drop would queue behind them" >&2; exit 1; fi
+  if (( n > 0 )); then echo "$n sessions hold a transaction open longer than $long_s s (or a lock on its tables for over $op_ddl_hold_s s); the drop would queue behind them" >&2; exit 1; fi
 }
 # Before the guard is armed: the copy the database's own account restores from, and the list of foreign keys.
 prepare() {
@@ -1216,15 +1216,19 @@ op_remove_script() {
 #    before it reads and repairs the catalog; if one outlives the wait the take-back fails and the guard stays armed;
 #  - files the take-back needs (F96-R's copy and key list, F81-R's definition) go only after that.
 # A reboot ends the waiting backend itself (nothing commits). Matching is on the statement text, as F92-R does; F86-R
-# ends its own sessions by application_name. The long-transaction preflight (op_ddl_long_xacts) counts client
-# backends only: an autovacuum worker gives way to an ACCESS EXCLUSIVE request by itself (except an anti-wraparound one)
-# and its open transaction used to refuse a run for nothing (F92-R keeps its own query with the same filter).
+# ends its own sessions by application_name. The long-transaction preflight (op_ddl_long_xacts) counts client backends
+# and anti-wraparound autovacuum workers: an ordinary autovacuum gives way to an ACCESS EXCLUSIVE request by itself and
+# its open transaction used to refuse a run for nothing (F92-R keeps its own query with the same filter). It also counts,
+# since 2026-12-11, a younger transaction that has held a lock on the statement's tables for more than 5 seconds, and
+# preflight refuses first of all while a statement of the change still waits (review fix05 of 2026-12-10).
 OP_DDL_WAIT_FUNCTIONS = br'''op_ddl_end_seconds="${OP_DDL_END_SECONDS:-10}"
-# The client backends other than this one running one of the operator's statements (or waiting for its lock).
+op_ddl_hold_s="${OP_DDL_HOLD_SECONDS:-5}"
+# The client backends of this database other than this one running one of the operator's statements (or waiting for
+# its lock).
 op_ddl_where() {
   local s list="" sq="'" q2="''"
   for s in "${op_ddls[@]}"; do list+="${list:+, }'${s//$sq/$q2}'"; done
-  printf "backend_type = 'client backend' AND state = 'active' AND pid <> pg_backend_pid() AND query IN (%s)" "$list"
+  printf "backend_type = 'client backend' AND state = 'active' AND datname = current_database() AND pid <> pg_backend_pid() AND query IN (%s)" "$list"
 }
 op_ddl_waiting() { pq "SELECT count(*) FROM pg_stat_activity WHERE $(op_ddl_where)"; }
 # None of them: the catalog tells the whole state. False while one runs or waits, and when psql cannot read the view.
@@ -1235,8 +1239,16 @@ op_ddl_end() {
   if op_ddl_settled; then return 0; fi
   pq "SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE $(op_ddl_where)" >/dev/null
   for _ in $(seq 1 $(( op_ddl_end_seconds * 2 ))); do if op_ddl_settled; then return 0; fi; sleep 0.5; done
+  if op_ddl_settled; then return 0; fi
   echo "a waiting statement is still there after ${op_ddl_end_seconds}s" >&2
   return 1
+}
+# Preflight and run, before anything else is read: a statement of the change still waiting from an earlier run refuses
+# at once (the reads that follow would queue behind its lock request until the executor's time limit).
+op_ddl_refuse_waiting() {
+  local n
+  n=$(op_ddl_waiting) || { echo "cannot read pg_stat_activity" >&2; exit 1; }
+  if [[ "$n" != 0 ]]; then echo "the change is ours: $n statements of it still wait for their lock" >&2; exit 1; fi
 }
 # The same as the first lines of the guard's undo (run as root, set -euo pipefail): it stops there when one is left.
 op_ddl_end_script() {
@@ -1250,14 +1262,34 @@ op_ddl_end_script() {
   printf '  ddl_none || { echo %q >&2; exit 1; }\n' "a waiting statement is still there after ${op_ddl_end_seconds}s"
   printf 'fi\n'
 }
-# Client sessions of the database with a transaction open for longer than $1 seconds (the server's own workers left out).
+# Sessions the statement would wait behind: client backends and anti-wraparound autovacuum workers (an ordinary
+# autovacuum gives way to an ACCESS EXCLUSIVE request by itself, an anti-wraparound one does not).
+op_ddl_blockers="(backend_type = 'client backend' OR (backend_type = 'autovacuum worker' AND query LIKE '%(to prevent wraparound)%'))"
+# The relations the statement locks: the table, and with op_ddl_referencing the tables whose foreign keys point at it.
+op_ddl_relations() {
+  printf "SELECT to_regclass('public.%s')" "$table"
+  if [[ -n "${op_ddl_referencing:-}" ]]; then
+    printf " UNION SELECT c.conrelid FROM pg_constraint c WHERE c.contype = 'f' AND c.confrelid = to_regclass('public.%s')" "$table"
+  fi
+}
+# Such sessions with a transaction open for longer than $1 seconds, plus (said on stderr) those whose younger transaction
+# has held a lock on one of the statement's relations for more than op_ddl_hold_s seconds: the application's own hold
+# them for well under a second, so a longer holder would keep the statement waiting just the same.
+# A count psql cannot read counts as one such session (fail closed: the run is refused, nothing changes).
 op_ddl_long_xacts() {
-  pq "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() AND backend_type = 'client backend' AND xact_start < now() - interval '$1 seconds'"
+  local long held
+  if ! long=$(pq "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() AND $op_ddl_blockers AND xact_start < now() - interval '$1 seconds'") \
+    || ! held=$(pq "SELECT count(*) FROM pg_stat_activity a WHERE a.datname = current_database() AND a.pid <> pg_backend_pid() AND $op_ddl_blockers AND a.xact_start >= now() - interval '$1 seconds' AND a.xact_start < now() - interval '$op_ddl_hold_s seconds' AND EXISTS (SELECT 1 FROM pg_locks l WHERE l.pid = a.pid AND l.granted AND l.relation IN ($(op_ddl_relations)))") \
+    || [[ ! "$long" =~ ^[0-9]+$ || ! "$held" =~ ^[0-9]+$ ]]; then
+    echo "cannot read pg_stat_activity" >&2; echo 1; return 0
+  fi
+  if (( held > 0 )); then echo "$held sessions have held a lock on the change's tables for more than ${op_ddl_hold_s} s" >&2; fi
+  echo $(( long + held ))
 }
 op_ddl_refuse_long_xacts() {
   local n
   n=$(op_ddl_long_xacts "$1")
-  if (( n > 0 )); then echo "$n sessions hold a transaction open longer than $1 s; the change would queue behind them" >&2; exit 1; fi
+  if (( n > 0 )); then echo "$n sessions hold a transaction open longer than $1 s (or a lock on its tables for over $op_ddl_hold_s s); the change would queue behind them" >&2; exit 1; fi
 }
 '''
 # Put in front of the three bodies here, so that the bodies above keep their line numbers (other scenarios' code anchors

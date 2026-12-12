@@ -282,4 +282,5 @@ sudo -u postgres psql -X -At -d petition -c "SELECT reltuples::bigint FROM pg_cl
 
 ## 14. 긴 트랜잭션 검사 변경 (2026-12-10, F90-R, F96-R, F81-R 잠금 대기 수정에 함께 들어감)
 
-- preflight 의 30초 넘게 열린 트랜잭션 검사(`vmdb_executor_common.py` QUEUE_BODY long_xacts)가 클라이언트 백엔드만 센다(`backend_type = 'client backend'`). autovacuum 의 열린 트랜잭션이 헛거절을 만들던 것을 없앴다. 반 랩어라운드 autovacuum(ACCESS EXCLUSIVE 요청에도 물러나지 않음)도 함께 빠진다. 그런 autovacuum 이 petition 에서 돌고 있으면 운영자 ALTER 가 그 뒤에서도 기다릴 수 있다. 이 모드의 다른 동작과 검사 위치(탐침 앞)는 그대로다.
+- preflight 의 30초 넘게 열린 트랜잭션 검사(`vmdb_executor_common.py` QUEUE_BODY long_xacts)가 클라이언트 백엔드만 센다(`backend_type = 'client backend'`, 반 랩어라운드 제외, 아래 항목). autovacuum 의 열린 트랜잭션이 헛거절을 만들던 것을 없앴다. 이 모드의 다른 동작과 검사 위치(탐침 앞)는 그대로다.
+- 반 랩어라운드 autovacuum 은 다시 센다(2026-12-11, 리뷰 fix05 권고 판단): 보통 autovacuum 과 달리 ACCESS EXCLUSIVE 요청에도 물러나지 않아, petition 에서 30초 넘게 돌고 있으면 운영자 ALTER 가 내보내기가 아니라 그 뒤에서 기다리게 된다(다른 장애). 조건은 `backend_type = 'client backend' OR (backend_type = 'autovacuum worker' AND query LIKE '%(to prevent wraparound)%')` 다. pg_stat_activity 의 autovacuum query 는 'autovacuum: VACUUM public.petition (to prevent wraparound)' 꼴이다. 보통 autovacuum 은 여전히 세지 않는다.

@@ -335,9 +335,15 @@ case "$sql" in
   *"RENAME COLUMN category TO "*) echo "0|1" >"$VM_SANDBOX/col-state"; echo "ALTER TABLE" ;;
   *"RENAME COLUMN "*" TO category") echo "1|0" >"$VM_SANDBOX/col-state"; echo "ALTER TABLE" ;;
   # FAKE_AUTOVACUUM_XACTS autovacuum workers with an old transaction: only a query that does not keep to client
-  # backends counts them.
-  *"xact_start < now()"*) n="${FAKE_LONG_XACTS:-0}"
-    if [[ "$sql" != *"backend_type = 'client backend'"* ]]; then n=$(( n + ${FAKE_AUTOVACUUM_XACTS:-0} )); fi
+  # backends counts them. FAKE_WRAPAROUND_XACTS anti-wraparound ones: counted by such a query and by one that names them.
+  # FAKE_LOCK_HOLDERS younger transactions that have held a lock on the statement's tables (the query with pg_locks).
+  # FAKE_XACTS_UNREADABLE: psql cannot read these counts.
+  *"xact_start < now()"*)
+    if [[ -n "${FAKE_XACTS_UNREADABLE:-}" ]]; then exit 2; fi
+    if [[ "$sql" == *"l.relation IN ("* ]]; then echo "${FAKE_LOCK_HOLDERS:-0}"; exit 0; fi
+    n="${FAKE_LONG_XACTS:-0}"
+    if [[ "$sql" != *"backend_type = 'client backend'"* ]]; then n=$(( n + ${FAKE_AUTOVACUUM_XACTS:-0} + ${FAKE_WRAPAROUND_XACTS:-0} ));
+    elif [[ "$sql" == *"to prevent wraparound"* ]]; then n=$(( n + ${FAKE_WRAPAROUND_XACTS:-0} )); fi
     echo "$n" ;;
   # vmdb.lock mode read-only-default: the setting in force is the file ro-live (absent = off), its lines in
   # postgresql.auto.conf the file ro-file (absent = 0); ALTER SYSTEM writes the file, pg_reload_conf() makes it the
@@ -378,8 +384,10 @@ case "$sql" in
   # vmdb.lock mode drop-index: one index whose presence is the file index-present (absent = present), its owning
   # constraint, its first column, a read counter that grows by FAKE_IDX_STEP per read, and a short full scan.
   *indisvalid*) cat "$VM_SANDBOX/index-present" 2>/dev/null || echo 1 ;;
-  *pg_get_indexdef*) echo "ALTER TABLE petition ADD CONSTRAINT petition_receipt_no_key UNIQUE (receipt_no)" ;;
-  *"FROM pg_constraint WHERE conname"*) echo 1 ;;
+  # FAKE_INDEX_PLAIN: an index no constraint owns (its definition is CREATE UNIQUE INDEX, the drop DROP INDEX).
+  *pg_get_indexdef*) if [[ -n "${FAKE_INDEX_PLAIN:-}" ]]; then echo "CREATE UNIQUE INDEX petition_receipt_no_key ON public.petition USING btree (receipt_no)"
+    else echo "ALTER TABLE petition ADD CONSTRAINT petition_receipt_no_key UNIQUE (receipt_no)"; fi ;;
+  *"FROM pg_constraint WHERE conname"*) if [[ -n "${FAKE_INDEX_PLAIN:-}" ]]; then echo 0; else echo 1; fi ;;
   *a.attname*) echo receipt_no ;;
   *idx_scan*) n=$(cat "$VM_SANDBOX/idx-scans" 2>/dev/null || echo 0); n=$(( n + ${FAKE_IDX_STEP:-0} )); echo "$n" >"$VM_SANDBOX/idx-scans"; echo "$n" ;;
   *enable_indexscan*) sleep "${FAKE_SCAN_SECONDS:-0.05}"; echo 0 ;;
