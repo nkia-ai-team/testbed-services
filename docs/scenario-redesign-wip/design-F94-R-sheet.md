@@ -96,9 +96,9 @@ SMS 전용 민원 포털(civil-petition-sms)의 웹 서버(Apache, websvr01, 192
 
 | 단계 | 읽는 곳(표, 칸, 대상) | 평시 | 장애 때(설계 예상, 첫 실행에서 확인) |
 |---|---|---|---|
-| 1. 사용자 피해 | `lucida_logs_local`, `event_source='log_monitor'`, websvr01 접근 로그 감시 `d4394f56-...`(ERROR = 5xx 줄) | 11-29 ~ 12-09 14줄(12-08 WAS 재시작 때 502 묶음, 12-09 502 한 줄, 11-30 WARN 한 줄) | /petition/api 여러 경로의 5xx 가 장애 동안 이어짐. 바쁜 시간에는 분당 수천 줄이라 감시의 분당 전달 상한(약 1,450줄)을 넘어 늦게 옴 |
-| 2. 어디서 5xx 가 났나 | 같은 표, websvr01 Apache 오류 로그 감시 `b5d1b809-...`(ERROR ':error]') | 22줄(12-08, 12-09 WAS 재시작 때 AH00957 연결 거부 2, AH00959, AH01114, AH01102, AH00898). AH01170, failonstatus 0줄 | 'balancer://wascluster: All workers are in error state'(AH01170): 웹 서버가 WAS 로 보내지 않고 직접 503. 503 마다 한 줄이라 바쁜 시간에는 분당 수천 줄로 감시 한 대상의 분당 전달 상한(119 실측 최대 1,455, 2026-12-08 11:57 UTC)을 넘어 늦게 들어오거나 일부 빠질 수 있다 |
-| 3. 왜 구성원이 빠졌나 | 같은 오류 로그 줄 본문 | 0 | 'Forcing worker (http://192.168.131.21:8080) into error state due to status code 404 matching 'failonstatus' balancer parameter'(AH01174)꼴 줄이 하나 이상의 WAS 주소로: 연결 실패가 아니라 정상 응답 404 를 실패로 세는 설정. 드문 줄이 AH01170 흐름에 섞여 바쁜 시간에는 늦게 들어오거나 일부 빠질 수 있다 |
+| 1. 사용자 피해 | `lucida_logs_local`, `event_source='log_monitor'`, websvr01 접근 로그 감시 `d4394f56-...`(ERROR = 5xx 줄) | 11-29 ~ 12-09 14줄(12-08 WAS 재시작 때 502 묶음, 12-09 502 한 줄, 11-30 WARN 한 줄) | /petition/api 여러 경로의 5xx 가 장애 동안 이어짐. 바쁜 시간에 분당 수천 줄이어도 제때 들어올 수 있다(첫 녹화 2026-12-12 에서 밀리지 않음. 늦게 오는 쪽은 단계 2, 3 의 오류 로그) |
+| 2. 어디서 5xx 가 났나 | 같은 표, websvr01 Apache 오류 로그 감시 `b5d1b809-...`(ERROR ':error]') | 22줄(12-08, 12-09 WAS 재시작 때 AH00957 연결 거부 2, AH00959, AH01114, AH01102, AH00898). AH01170, failonstatus 0줄 | 'balancer://wascluster: All workers are in error state'(AH01170): 웹 서버가 WAS 로 보내지 않고 직접 503. 503 마다 한 줄이라 바쁜 시간에는 분당 수천 줄로 감시 한 대상의 분당 전달 상한(119 실측 최대 1,455, 2026-12-08 11:57 UTC)을 넘어 늦게 들어오거나 일부 빠질 수 있다. 첫 녹화(2026-12-12)에서는 이 감시의 전달이 몇 분씩 묶여 밀려 cleanup 뒤 녹화 끝(post_window 20분)을 넘겨서까지 들어와, 녹화본에는 장애 앞쪽 몫만 담겼다(실측은 §9-4) |
+| 3. 왜 구성원이 빠졌나 | 같은 오류 로그 줄 본문 | 0 | 'Forcing worker (http://192.168.131.21:8080) into error state due to status code 404 matching 'failonstatus' balancer parameter'(AH01174)꼴 줄이 하나 이상의 WAS 주소로: 연결 실패가 아니라 정상 응답 404 를 실패로 세는 설정. 드문 줄이 AH01170 흐름에 섞여 바쁜 시간에는 함께 늦게 들어와, 녹화본에는 장애 앞쪽 몫의 줄만 있을 수 있다 |
 | 4. 누가 무엇을 바꿨나 | websvr01 auth.log 감시 `fe9ee207-...`(WARN, 'COMMAND=') | KST 날짜별 줄 12-01 ~ 12-09: 188, 195, 199, 191, 191, 189, 191, 215, 191. COMMAND 줄은 날마다 6 ~ 22개이고 모두 운영자 sysop 의 'tail -n 20 /var/log/apache2/error.log' 와 'systemctl status apache2 --no-pager'(각 56), failonstatus 0 | 운영자 sysop(TTY 있음)의 'cp -p .../petition.conf .../petition.conf.bak', 둘째 값에 'failonstatus=404 forcerecovery=Off' 가 붙은 awk 줄, 'cp /home/sysop/petition.conf.new .../petition.conf', 'systemctl restart apache2' 가 장애 시작 무렵 |
 | 5. 변경이 적용됐나 | `process_snapshot`(websvr01 `dc676773-...`, name apache2, user root, ppid 1) | 7일 동안 주 프로세스 pid 하나(시작 2026-11-26 01:58 UTC), www-data 작업 프로세스 pid 16개 | 주 pid 와 시작 시각이 바뀜(재시작). cleanup 때 한 번 더 |
 | 6. WAS 와 DB 는 멀쩡한가 | `process_snapshot`(wassvr01 `ad2f807f-...`, wassvr02 `ae050ba5-...`, name java), wassvr02 앱 로그 감시 `c97d51e4-...`, dbsvr01 `process_snapshot` postmaster, `host_connections`(dbsvr01 5432), VM `sms.cpu.utilization` | java pid 7일 wassvr01 4개, wassvr02 2개(12-08 재시작들), postmaster pid 하나(11-27 12:41 UTC 시작). wassvr02 앱 로그 11-29 뒤 WARN 13, ERROR 0, 'database access failed' 0. CPU(12-10 00:44 KST 1시간 평균) websvr01 2.1%, wassvr01 2.3%, wassvr02 2.3%, dbsvr01 15.8%(새 평시 14:40 ~ 15:41 KST 약 26 ~ 31%) | java pid, postmaster pid 그대로, 앱 DB 오류 없음, DB CPU 포화 아님(일이 줄어 내려갈 수 있음), 5432 연결이 풀 상한 쪽으로 쌓이지 않음 |
@@ -131,7 +131,7 @@ SELECT name, user, ppid=1, count(), uniqExact(ts), uniqExact(pid), min(create_ti
 ## 7-1. 119 보강 후보 (고치지 않음, 기록)
 
 - 접근 로그 감시가 5xx 줄만 보내 404 응답 자체(차단 조건을 켠 요청)는 119 에 없다. 그래서 "404 가 났다" 는 오류 로그의 AH01174 줄로만 보인다.
-- 바쁜 시간 5xx 줄이 감시 한 대상의 분당 전달 상한(약 1,450줄)을 넘어 늦게 온다. 이벤트 시각이 실제보다 늦게 찍힐 수 있다.
+- 바쁜 시간에 늦게 오는 것은 접근 로그 5xx 줄이 아니라 Apache 오류 로그 줄이다(첫 녹화 2026-12-12: 접근 로그는 제때, 오류 로그는 몇 분씩 묶여 밀려 cleanup 뒤 녹화 끝을 넘김). 이벤트 시각이 실제보다 늦게 찍힐 수 있고, 녹화본에 장애 뒤쪽 몫이 빠질 수 있다(로그 꼬리 칸 `receive_tail_log_monitors` 는 지휘가 정한다).
 - 이벤트가 구조적으로 안 생길 근거는 없다(5xx 와 ERROR 급증은 평시 0 근처라 로그 이상 탐지 대상).
 
 ## 8. 감별
@@ -180,7 +180,7 @@ Apache 동작 실측(104 docker, ubuntu:24.04 에 apt apache2 2.4.58, 2026-12-09
 - 강도 하나로 고정: /petition/ 균형기 줄의 `timeout=30` 자리에 `failonstatus=404 forcerecovery=Off`, 10분 유지(min_hold 10m, timeout 15m, max_injection 20m).
 - 성공: `lookup_nonok_rate`(loadgen.read_step_status_rate, 접수번호 조회, 로그인 없는 공개 경로) ≥ 0.3 이 3틱. 신청 단계는 쓰지 않는다(토막 동안 로그인이 풀린 가상 사용자는 신청을 안 보냄).
 - 배제: `achieved_rps` < 2.0 이 2틱(부하가 실제로 끊겼을 때만, 빠른 503 은 도착률을 바꾸지 않음).
-- 필수 중단: `entry_status` = 0 이 2틱. Apache 가 바로 503 을 주고(균형기 timeout 을 뺀 까닭, §9-1 실측) WAS 로 가는 요청은 평시처럼 빨라 부하기 10초 시간 초과가 없다. apache2 재시작 순간은 연결 거부로 바로 끝난다(F39-P 와 같은 꼴). 모의 밖이지만 0 이 날 길이 없어 중단 확률은 0 에 가깝다. 웹 서버 작업자 한도(설치 템플릿은 MPM 설정을 바꾸지 않아 Ubuntu event 기본 MaxRequestWorkers 150, `civil-petition/deploy/steps/web.sh:2-3`)는 빠른 503 과 평시 요청이라 차지 않는다.
+- 필수 중단: `entry_status` = 0 이 2틱. Apache 가 바로 503 을 주고(균형기 timeout 을 뺀 까닭, §9-1 실측) WAS 로 가는 요청은 평시처럼 빨라 부하기 10초 시간 초과가 없다. apache2 재시작 순간은 연결 거부로 바로 끝나지만 부하기는 연결 거부도 0 으로 적으므로, 그 순간에 틱이 걸리면 0 이 한 틱 나올 수 있다(첫 녹화 2026-12-12 에서 cleanup 재시작 틱에 한 번, 주입 재시작은 틱 사이라 없음). 1초 남짓이라 연속 2틱이 되지 않아 중단 확률은 0 에 가깝다. 웹 서버 작업자 한도(설치 템플릿은 MPM 설정을 바꾸지 않아 Ubuntu event 기본 MaxRequestWorkers 150, `civil-petition/deploy/steps/web.sh:2-3`)는 빠른 503 과 평시 요청이라 차지 않는다.
 - 회복: target_health 200, entry_status 200, lookup_nonok_rate < 0.1 이 2틱(10분). 되돌린 Apache 는 재시작으로 구성원 상태가 새로 시작해 다음 요청부터 정상.
 
 모의(스크립트 `f94r_breaker_sim.py`, 결과 `f94r_breaker_sim.out.json`, 각 300회 15분, 지휘 세션 scratchpad `/home/sjbang/tmp/claude-1008/s/481730496879/scratchpad/f94/`): 조회만 포아송으로 넣고 404 확률 p(없는 번호 1% 와 보수적인 0.6% 두 값), 두 WAS byrequests, 404 면 그 WAS 를 30초 오류, 둘 다 오류면 503. 틱 15초, 조회 창 30초.
@@ -200,6 +200,10 @@ Apache 동작 실측(104 docker, ubuntu:24.04 에 apt apache2 2.4.58, 2026-12-09
 ### 9-3. 되살리기 길
 
 cleanup 은 운영자가 sudo cp 로 백업을 되돌리고 sudo systemctl restart apache2, sudo rm -f 백업. 운영자 세션이 못 하면 root 가 같은 일, cleanup 이 안 오면 가드(max_injection 20m + 600초)가 같은 일을 한다. 상태를 바꾸는 새 동작이 없고(기존 config 동작), cleanup 네 경우(정상, 재부팅 뒤 가드 파일 없음, 운영자가 먼저 되돌린 뒤 가드 발동, 앞 실행이 남긴 백업)와 cleanup 이 안 올 때, 운영자 세션 실패 때를 `tests/test_ready_profile_executors.py` SmsVmExecutorTests.test_f94r_contract_adds_a_breaker_condition_to_the_web_balancer_and_puts_it_back 이 시험한다.
+
+### 9-4. 첫 녹화 실측 (case-f94-r-v4-0d11224d, 2026-12-12)
+
+큐 note 의 첫 실행 확인 (1) ~ (7) 결과(검증 보고서 `~/dev/testbed-ops/verifications/2026-12-12-1614-F94-R-run-0d11224d.md` 4절, 6절). 주입은 KST 15:13(약 85 rps). (1) 운영자 sudo 네 줄과 cleanup 세 줄이 WARN 으로 옴, awk 줄의 탭은 syslog 8진 표기 `#011`, 큰따옴표는 그대로, 줄 잘림 없음. (2) AH01174 가 두 WAS 주소로 번갈아(한 WAS 가 빠지고 몇 초 안에 다른 WAS, 그 짝이 retry 30초 주기), AH01170 은 접근 로그 503 수와 같다. 전달은 주입 뒤 약 13분 0줄, 그 뒤 몇 분마다 묶음(분당 약 950줄)으로 밀려 cleanup 뒤 39.5분에 끝났고 skipped 안내 줄은 없었다. 녹화 끝(post_window 20분) 안에 받은 몫은 장애 앞 약 6분 치뿐이다. (3) 접근 로그 5xx 는 분당 4,000 ~ 4,800줄을 다음 분 안에 받았다(설계가 걱정한 분당 상한 약 1,450줄에 묶이지 않음). (4) apache2 주 pid 가 주입과 cleanup 에 바뀜. (5) 503 마다 AH01170 한 줄, 부하기 시간 초과 0(timeout=30 붙잡힘 없음), 조회 비정상 비율 장애 38틱 중앙 0.863(모의 피크 위 끝), 성공 연속 3 은 적용 뒤 78초. entry_status 는 장애 중 0 없음, cleanup 재시작 틱에 한 번 0(§9-2). (6) 두 WAS java pid 그대로, wassvr02 앱 로그 0줄, dbsvr01 CPU 오히려 내려감(평시 1분 값 중앙 약 22%), 5432 연결 평시 수준. (7) cleanup 뒤 차단 줄과 503 이 그치고 회복 확인 46초. 로그 꼬리: 오류 로그 감시 b5d1b809 가 cleanup 뒤 39.5분이라 다음 같은 테스트베드 녹화에 섞일 수 있다. controller `receive_tail_log_monitors` 칸은 아직 없다(검증 덧줄 '로그 꼬리 칸 필요', 지휘가 정한다).
 
 ## 10. 설계 원칙 §5 점검표
 
