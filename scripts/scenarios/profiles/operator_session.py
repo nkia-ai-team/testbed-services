@@ -174,9 +174,21 @@ def ssh_argv(host: str) -> list[str]:
             "-b", vm.OPERATOR_BIND_ADDR, f"{OPERATOR}@{host}"]
 
 
+# The session's first line (2026-12-11, F88-R DIRTY): `ssh -tt -n` from the runner gives the pty a size of 0 rows and 0
+# columns, so psql (and sudo's own pty under use_pty, which copies the size) took any result as longer than the screen and
+# opened its pager, which waited for a key until the session's time limit. A terminal size, as a real operator terminal
+# sends, keeps every short result on the screen; the PAGER variables cover the operator's own commands (sudo's env_reset
+# may drop them for the commands it runs, so the size is what fixes psql). No log line carries either, and the operator's
+# command lines (the sudo COMMAND= lines the answer keys quote) stay as they were. It holds while an operator line writes
+# fewer than 1000 lines to the terminal (more and the pager opens again; the longest now is F89-R's terminate, one line
+# per application session).
+SESSION_PROLOGUE = "stty rows 1000 cols 250 2>/dev/null || true; export PAGER=cat PSQL_PAGER=cat SYSTEMD_PAGER=cat\n"
+
+
 def session_text(lines: list[str]) -> str:
-    """What op_session runs: set -e, the operator's lines, exit 0 (op_session builds the same text)."""
-    return "set -e\n" + "\n".join(lines) + "\nexit 0"
+    """What op_session runs: the terminal size and pagers, set -e, the operator's lines, exit 0 (op_session builds the
+    same text)."""
+    return SESSION_PROLOGUE + "set -e\n" + "\n".join(lines) + "\nexit 0"
 
 
 def remote_command(text: str) -> str:

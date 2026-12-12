@@ -8576,7 +8576,7 @@ truncate -s $(( off + bytes )) "$f"
         self.assertEqual(argv[-2], "sysop@192.168.127.31")
         self.assertEqual(argv[-1], "bash -c " + shlex.quote(text))
         self.assertEqual(shlex.split(argv[-1]), ["bash", "-c", text])
-        self.assertTrue(text.startswith("set -e\n") and text.endswith("\nexit 0"))
+        self.assertTrue(text.startswith(sess.SESSION_PROLOGUE + "set -e\n") and text.endswith("\nexit 0"))
         self.assertIn("sudo systemctl status tomcat10 --no-pager", text)
         # Read-only on every role (review rv-t4o M4 V4): no word that changes a VM in any role's lines.
         changing = (" rm ", " cp ", " mv ", " tee ", ">", "restart", "stop", "start", "kill", "flush", "delete",
@@ -8597,7 +8597,9 @@ truncate -s $(( off + bytes )) "$f"
         self.assertIn('8>"$ctl/operator-$node.lock"', head)
         functions = re.search(r"^op_quote\(\).*?^\}\n", head, re.S | re.M).group(0)
         typed = "\n".join(sess.ROLE_CHECKS["was"])
-        done = subprocess.run(["bash", "-c", functions + 'op_session() { printf "%s" "set -e"$\'\\n\'"$(cat)"$\'\\n\'"exit 0"; }\n'
+        # op_session's own text line, run as it stands in the head (the prologue, set -e, the lines, exit 0).
+        text_line = re.search(r'^  text=.*$', head, re.M).group(0)
+        done = subprocess.run(["bash", "-c", functions + 'op_session() { local text\n' + text_line + '\nprintf "%s" "$text"; }\n'
                                'text=$(printf "%s\\n" "$1" | op_session); printf "bash -c %s" "$(op_quote "$text")"', "_", typed],
                               capture_output=True, text=True, check=True)
         self.assertEqual(done.stdout, argv[-1])
@@ -8682,6 +8684,38 @@ truncate -s $(( off + bytes )) "$f"
         root = str(self.tmp)
         return [l.split(" ; COMMAND=")[1].replace(root, "{root}") for l in vm_sandbox.logged(self.tmp, "sudo-syslog")[before:]
                 if l.startswith("sysop : TTY=pts/0")]
+
+    def test_the_operator_session_gives_its_terminal_a_size_so_no_pager_waits(self) -> None:
+        """F88-R DIRTY (2026-12-11): `ssh -tt -n` gives the operator's pty 0 rows and 0 columns; psql then takes any result
+        as longer than the screen and its pager waits for a key until the session's time limit. The session's first line
+        gives the terminal a size (and sets the pagers to cat), so a result goes straight out. The stand-in below decides
+        as psql does (a terminal on stdout and more lines than the screen's rows: the pager, which reads a key from the
+        terminal); the fake ssh runs the session on a real pty that starts at 0 rows, as sshd's does here."""
+        sess = load("operator_session")
+        select = self.tmp / "long-select"
+        select.write_text("#!/usr/bin/env bash\n"
+                          "read -r rows cols < <(stty size </dev/tty)\n"
+                          "if [[ -t 1 ]] && (( rows < 60 )); then echo \"(pager, ${rows} rows)\"; read -r _ </dev/tty; fi\n"
+                          "seq 1 60\n")
+        select.chmod(0o755)
+        ssh = self.tmp / "vm-bin" / "ssh"
+        line = f"sudo -u postgres {select}"
+        env = {**self.env, "FAKE_PTY_LIMIT": "5"}
+        run = lambda text: subprocess.run([str(ssh), "-tt", "-n", "sysop@192.168.133.31", sess.remote_command(text)],  # noqa: E731
+                                          env=env, capture_output=True, text=True, timeout=60)
+        # Without the size (the old session text): the pager waits and the session ends at its limit.
+        old = run("set -e\n" + line + "\nexit 0")
+        self.assertEqual(old.returncode, 124, old.stdout + old.stderr)
+        self.assertIn("(pager, 0 rows)", old.stdout)
+        # The session as it is now: the whole result, no pager, exit 0.
+        new = run(sess.session_text([line]))
+        self.assertEqual(new.returncode, 0, new.stdout + new.stderr)
+        self.assertNotIn("(pager", new.stdout)
+        self.assertEqual(new.stdout.split()[-60:], [str(i) for i in range(1, 61)])
+        # The sudo COMMAND= line is the operator's line as before: nothing of the prologue reaches it.
+        self.assertEqual(vm_sandbox.logged(self.tmp, "sudo-syslog")[-1].split("COMMAND=")[1], str(select))
+        # The executors' op_session builds the same text (the prologue first).
+        self.assertIn(sess.SESSION_PROLOGUE.rstrip("\n"), vm_common.RUNNER_HEAD.decode())
 
     def test_decoys_are_vm_service_changes_with_harmless_values(self) -> None:
         """T4U, review rv-t4u R1 (가): a decoy is the vm.service executor's own change and undo, so its sudo COMMAND

@@ -553,7 +553,7 @@ op_ssh=(ssh -tt -n -F none -i "$keys/t4-operator" -o IdentitiesOnly=yes -o Batch
 op_quote() { local sq="'" rep="'\"'\"'"; printf "'%s'" "${1//$sq/$rep}"; }
 op_session() {
   local text
-  text="set -e"$'\n'"$(cat)"$'\n'"exit 0"
+  text="stty rows 1000 cols 250 2>/dev/null || true; export PAGER=cat PSQL_PAGER=cat SYSTEMD_PAGER=cat"$'\n'"set -e"$'\n'"$(cat)"$'\n'"exit 0"
   mkdir -p "$ctl"
   {
     if ! flock -w 600 8; then echo "operator session on $node is busy" >&2; return 1; fi
