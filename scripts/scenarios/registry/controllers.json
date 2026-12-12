@@ -28098,6 +28098,9 @@
       "tick_interval": "15s",
       "settle_after_change": "30s",
       "max_injection_duration": "20m",
+      "loadgen_restart_sensitive_recovery": [
+        "lookups-recovered"
+      ],
       "preflight": [
         "coordinator-clean",
         "clean-window",
@@ -28276,6 +28279,9 @@
       "tick_interval": "15s",
       "settle_after_change": "30s",
       "max_injection_duration": "20m",
+      "loadgen_restart_sensitive_recovery": [
+        "lookups-recovered"
+      ],
       "preflight": [
         "coordinator-clean",
         "clean-window",
@@ -28446,6 +28452,9 @@
       "tick_interval": "15s",
       "settle_after_change": "30s",
       "max_injection_duration": "20m",
+      "loadgen_restart_sensitive_recovery": [
+        "lookups-recovered"
+      ],
       "preflight": [
         "coordinator-clean",
         "clean-window",
@@ -28616,6 +28625,9 @@
       "max_injection_duration": "20m",
       "start_not_before_kst": "05:40",
       "start_not_after_kst": "06:40",
+      "loadgen_restart_sensitive_recovery": [
+        "lookups-recovered"
+      ],
       "preflight": [
         "coordinator-clean",
         "clean-window",
@@ -28786,6 +28798,9 @@
       "tick_interval": "15s",
       "settle_after_change": "30s",
       "max_injection_duration": "20m",
+      "loadgen_restart_sensitive_recovery": [
+        "lookups-recovered"
+      ],
       "preflight": [
         "coordinator-clean",
         "clean-window",
@@ -28976,6 +28991,9 @@
       "tick_interval": "15s",
       "settle_after_change": "30s",
       "max_injection_duration": "20m",
+      "loadgen_restart_sensitive_recovery": [
+        "lookups-recovered"
+      ],
       "preflight": [
         "coordinator-clean",
         "clean-window",
@@ -29150,6 +29168,9 @@
       "tick_interval": "15s",
       "settle_after_change": "30s",
       "max_injection_duration": "20m",
+      "loadgen_restart_sensitive_recovery": [
+        "lookups-recovered"
+      ],
       "preflight": [
         "coordinator-clean",
         "clean-window",
@@ -29322,6 +29343,9 @@
       "tick_interval": "15s",
       "settle_after_change": "30s",
       "max_injection_duration": "20m",
+      "loadgen_restart_sensitive_recovery": [
+        "lookups-recovered"
+      ],
       "preflight": [
         "coordinator-clean",
         "clean-window",
@@ -29494,6 +29518,9 @@
       "tick_interval": "15s",
       "settle_after_change": "30s",
       "max_injection_duration": "25m",
+      "loadgen_restart_sensitive_recovery": [
+        "lookups-recovered"
+      ],
       "preflight": [
         "coordinator-clean",
         "clean-window",
@@ -29687,6 +29714,9 @@
       "max_injection_duration": "20m",
       "start_not_before_kst": "05:40",
       "start_not_after_kst": "06:14",
+      "loadgen_restart_sensitive_recovery": [
+        "lookups-recovered"
+      ],
       "preflight": [
         "coordinator-clean",
         "clean-window",
@@ -29863,6 +29893,9 @@
       "tick_interval": "15s",
       "settle_after_change": "30s",
       "max_injection_duration": "20m",
+      "loadgen_restart_sensitive_recovery": [
+        "lookups-recovered"
+      ],
       "preflight": [
         "coordinator-clean",
         "clean-window",
@@ -30035,6 +30068,12 @@
       "tick_interval": "15s",
       "settle_after_change": "30s",
       "max_injection_duration": "20m",
+      "receive_tail_log_monitors": [
+        "66b554a1-5bdd-4452-bbbf-ed2a24877701"
+      ],
+      "loadgen_restart_sensitive_recovery": [
+        "lookups-recovered"
+      ],
       "preflight": [
         "coordinator-clean",
         "clean-window",
@@ -30207,6 +30246,9 @@
       "tick_interval": "15s",
       "settle_after_change": "30s",
       "max_injection_duration": "20m",
+      "loadgen_restart_sensitive_recovery": [
+        "lookups-recovered"
+      ],
       "preflight": [
         "coordinator-clean",
         "clean-window",
@@ -30394,6 +30436,9 @@
       "tick_interval": "15s",
       "settle_after_change": "30s",
       "max_injection_duration": "20m",
+      "loadgen_restart_sensitive_recovery": [
+        "lookups-recovered"
+      ],
       "preflight": [
         "coordinator-clean",
         "clean-window",
@@ -30562,6 +30607,9 @@
       "tick_interval": "15s",
       "settle_after_change": "30s",
       "max_injection_duration": "20m",
+      "loadgen_restart_sensitive_recovery": [
+        "lookups-recovered"
+      ],
       "preflight": [
         "coordinator-clean",
         "clean-window",
@@ -30750,6 +30798,9 @@
       "tick_interval": "15s",
       "settle_after_change": "30s",
       "max_injection_duration": "20m",
+      "loadgen_restart_sensitive_recovery": [
+        "lookups-recovered"
+      ],
       "preflight": [
         "coordinator-clean",
         "clean-window",
@@ -30938,6 +30989,9 @@
       "max_injection_duration": "20m",
       "start_not_before_kst": "05:10",
       "start_not_after_kst": "07:00",
+      "loadgen_restart_sensitive_recovery": [
+        "lookups-recovered"
+      ],
       "preflight": [
         "coordinator-clean",
         "clean-window",
@@ -31133,6 +31187,9 @@
       "tick_interval": "15s",
       "settle_after_change": "30s",
       "max_injection_duration": "20m",
+      "loadgen_restart_sensitive_recovery": [
+        "lookups-recovered"
+      ],
       "preflight": [
         "coordinator-clean",
         "clean-window",
@@ -31305,6 +31362,12 @@
       "tick_interval": "15s",
       "settle_after_change": "30s",
       "max_injection_duration": "20m",
+      "receive_tail_log_monitors": [
+        "b5d1b809-bd0d-4217-b463-8a79092a5ce6"
+      ],
+      "loadgen_restart_sensitive_recovery": [
+        "lookups-recovered"
+      ],
       "preflight": [
         "coordinator-clean",
         "clean-window",
@@ -31477,6 +31540,12 @@
       "tick_interval": "15s",
       "settle_after_change": "30s",
       "max_injection_duration": "20m",
+      "receive_tail_log_monitors": [
+        "66b554a1-5bdd-4452-bbbf-ed2a24877701"
+      ],
+      "loadgen_restart_sensitive_recovery": [
+        "lookups-recovered"
+      ],
       "preflight": [
         "coordinator-clean",
         "clean-window",
@@ -31653,6 +31722,9 @@
       "tick_interval": "15s",
       "settle_after_change": "30s",
       "max_injection_duration": "20m",
+      "loadgen_restart_sensitive_recovery": [
+        "lookups-recovered"
+      ],
       "preflight": [
         "coordinator-clean",
         "clean-window",
@@ -31841,6 +31913,9 @@
       "max_injection_duration": "20m",
       "start_not_before_kst": "05:00",
       "start_not_after_kst": "23:39",
+      "loadgen_restart_sensitive_recovery": [
+        "lookups-recovered"
+      ],
       "preflight": [
         "coordinator-clean",
         "clean-window",
@@ -32030,6 +32105,9 @@
       "max_injection_duration": "20m",
       "start_not_before_kst": "05:00",
       "start_not_after_kst": "23:39",
+      "loadgen_restart_sensitive_recovery": [
+        "lookups-recovered"
+      ],
       "preflight": [
         "coordinator-clean",
         "clean-window",
@@ -32204,6 +32282,9 @@
       "max_injection_duration": "20m",
       "start_not_before_kst": "05:00",
       "start_not_after_kst": "23:39",
+      "loadgen_restart_sensitive_recovery": [
+        "lookups-recovered"
+      ],
       "preflight": [
         "coordinator-clean",
         "clean-window",

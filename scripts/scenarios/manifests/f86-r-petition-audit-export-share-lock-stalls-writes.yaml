@@ -42,6 +42,9 @@
         "max_injection_duration": "20m",
         "start_not_before_kst": "05:40",
         "start_not_after_kst": "06:14",
+        "loadgen_restart_sensitive_recovery": [
+          "lookups-recovered"
+        ],
         "preflight": [
           "coordinator-clean",
           "clean-window",

@@ -32,6 +32,71 @@ START_FLOOR_KEY = "start_not_before_kst"
 START_WINDOW_KEYS = (START_FLOOR_KEY, START_CAP_KEY)
 KST = timezone(timedelta(hours=9), "KST")
 
+# Receive-time log tail (tb-master decision, 2026-12-12): a controller may list the lucida log-monitor target ids
+# ("receive_tail_log_monitors": ["<uuid>", ...]) that its fault fills with a line per failed request faster than the
+# monitor delivers them. 119 stamps a log line with the time it was received, not the time in its body, and a log
+# monitor that falls behind sends the backlog in batches (measured 2026-12-11 on the petition testbed: about 61,000
+# web01 Apache error log lines written in 11 minutes arrived in 3-minute batches, the last 64 minutes after cleanup;
+# about 3,850 lines a minute at the daily low arrived without delay). Those lines would land
+# in the next recording of the same testbed with its own receive times. The runner ignores the key; the operating
+# harness (testbed-operate, step 4) reads it from the deployed manifest and does not start the next recording on the
+# same testbed until each listed monitor has caught up past the cleanup. Mark a monitor when the tail after cleanup was
+# measured, or is computed at the busiest hour the scenario may run, to outlast 30 minutes: the next recording cannot
+# start before this run's dump, which begins 30 minutes after cleanup, so a shorter tail never reaches it. Values are
+# full lowercase target ids; the registry test checks them against the testbed inventory.
+RECEIVE_TAIL_KEY = "receive_tail_log_monitors"
+_TARGET_ID_PATTERN = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+
+
+def validate_receive_tail(scenario_id: str, value: Any) -> None:
+    """Refuse a receive_tail_log_monitors value that is not a non-empty list of unique lowercase target ids."""
+    if (
+        not isinstance(value, list)
+        or not value
+        or len(value) != len(set(map(str, value)))
+        or not all(isinstance(item, str) and _TARGET_ID_PATTERN.fullmatch(item) for item in value)
+    ):
+        raise ContractError(
+            f"controller {scenario_id} {RECEIVE_TAIL_KEY} must be a non-empty list of unique lowercase "
+            f"log-monitor target ids, got {value!r}"
+        )
+
+
+# Load generator k6 rerun (tb-master decision, 2026-12-12): the petition testbeds' resident load runs k6 in one-hour
+# runs back to back (civil-petition/loadgen/entrypoint.sh, DURATION=1h), so a new run starts at the minute the unit
+# last started plus whole hours, not at a configured clock. Each run's setup() reads the newest receipt number once
+# (loadgen/script.js setup) and falls back to the seed value when the portal fails, after which a whole hour of lookups
+# asks for numbers the archive has moved away (404), read_nonok_rate stays near 0.7 and a recovery condition on it
+# cannot pass. A controller lists here the recovery condition ids that such a rerun inside its fault would hold up
+# ("loadgen_restart_sensitive_recovery": ["lookups-recovered"]); the operating harness (testbed-operate, step 4) does
+# not start the scenario when its expected fault window would contain a rerun. Each id must be a recovery condition of
+# this controller that reads the resident load (loadgen_summary); the registry test keeps the list complete.
+LOADGEN_RESTART_KEY = "loadgen_restart_sensitive_recovery"
+
+
+def validate_loadgen_restart(scenario_id: str, controller: dict[str, Any]) -> None:
+    """Refuse a loadgen_restart_sensitive_recovery value that does not name this controller's load-reading recovery."""
+    value = controller[LOADGEN_RESTART_KEY]
+    adapters = {item.get("id"): item.get("adapter") for item in controller.get("observations", [])}
+    recovery = controller.get("recovery") or {}
+    load_conditions = {
+        item.get("id")
+        for key in ("all", "any")
+        for item in recovery.get(key, []) or []
+        if adapters.get(item.get("observation")) == "loadgen_summary"
+    }
+    if (
+        not isinstance(value, list)
+        or not value
+        or not all(isinstance(item, str) and item for item in value)
+        or len(value) != len(set(value))
+        or not set(value) <= load_conditions
+    ):
+        raise ContractError(
+            f"controller {scenario_id} {LOADGEN_RESTART_KEY} must be a non-empty list of unique recovery condition ids "
+            f"that read the resident load ({sorted(c for c in load_conditions if c)}), got {value!r}"
+        )
+
 
 class ContractError(ValueError):
     pass
@@ -341,6 +406,10 @@ def validate_controllers(
                     parse_kst_clock(controller[key], key)
                 except ContractError as exc:
                     raise ContractError(f"controller {scenario_id} {exc}") from None
+        if RECEIVE_TAIL_KEY in controller:
+            validate_receive_tail(scenario_id, controller[RECEIVE_TAIL_KEY])
+        if LOADGEN_RESTART_KEY in controller:
+            validate_loadgen_restart(scenario_id, controller)
         capture = controller.get("capture", {})
         if capture != {
             "enabled": True,

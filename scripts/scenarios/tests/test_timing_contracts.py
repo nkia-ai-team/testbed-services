@@ -452,5 +452,119 @@ class StartCapContracts(unittest.TestCase):
         self.assertEqual(remote, ["preflight"])
 
 
+INVENTORY = SCENARIOS.parent.parent / "civil-petition" / "deploy" / "inventory"
+# Scenarios checked against 119 (2026-12-12, ops06) whose fault fills a quiet web server error log with a line per
+# failed request: measured (F39-P, 61,182 lines, the last 64 minutes after cleanup) or computed from the sheet's
+# per-request line and the monitor's batch delivery (F94-R, F95-R). Other scenarios may add the key; these must keep it.
+EXPECTED_RECEIVE_TAILS = {
+    "F39-P": ["66b554a1-5bdd-4452-bbbf-ed2a24877701"],
+    "F94-R": ["b5d1b809-bd0d-4217-b463-8a79092a5ce6"],
+    "F95-R": ["66b554a1-5bdd-4452-bbbf-ed2a24877701"],
+}
+
+
+class ReceiveTailContracts(unittest.TestCase):
+    """compile-plan RECEIVE_TAIL_KEY: which log monitors keep receiving a fault's lines after cleanup."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.contracts = compiler.load_contracts()
+        cls.controllers = cls.contracts[4]["controllers"]
+        cls.monitors_by_domain: dict[str, set[str]] = {}
+        for path in sorted(INVENTORY.glob("*.targets.json")):
+            doc = json.loads(path.read_text(encoding="utf-8"))
+            monitors = cls.monitors_by_domain.setdefault(doc["domain"], set())
+            for server in doc.get("servers", []):
+                monitors.update((server.get("log_monitors") or {}).values())
+
+    def test_known_tail_scenarios_carry_their_monitors(self) -> None:
+        for scenario_id, expected in EXPECTED_RECEIVE_TAILS.items():
+            with self.subTest(scenario=scenario_id):
+                self.assertEqual(self.controllers[scenario_id].get(compiler.RECEIVE_TAIL_KEY), expected)
+
+    def test_every_marked_monitor_is_a_log_monitor_of_the_scenario_testbed(self) -> None:
+        catalog, locations = self.contracts[0], self.contracts[1]
+        scenarios = {item["id"]: item for item in catalog["scenarios"]}
+        marked = {sid: c[compiler.RECEIVE_TAIL_KEY] for sid, c in self.controllers.items() if compiler.RECEIVE_TAIL_KEY in c}
+        self.assertTrue(set(EXPECTED_RECEIVE_TAILS) <= set(marked))
+        for scenario_id, monitors in marked.items():
+            domain = compiler.scenario_location_domain(scenarios[scenario_id], locations)
+            with self.subTest(scenario=scenario_id, domain=domain):
+                self.assertIn(domain, self.monitors_by_domain, "the testbed inventory has no log monitors")
+                self.assertLessEqual(set(monitors), self.monitors_by_domain[domain])
+
+    def test_the_two_testbeds_do_not_share_a_monitor(self) -> None:
+        # The operating harness waits per testbed: a monitor listed under both would make one testbed wait for the other.
+        self.assertEqual(self.monitors_by_domain["civil-petition"] & self.monitors_by_domain["civil-petition-sms"], set())
+
+    def test_malformed_values_are_refused_by_the_registry_check(self) -> None:
+        catalog, locations, profiles, queries, controllers = self.contracts
+        good = "66b554a1-5bdd-4452-bbbf-ed2a24877701"
+        for bad in ([], [good, good], [good.upper()], ["66b554a1"], "66b554a1-5bdd-4452-bbbf-ed2a24877701", [None],
+                    None, {"id": good}):
+            doc = json.loads(json.dumps(controllers))
+            doc["controllers"]["F92-R"][compiler.RECEIVE_TAIL_KEY] = bad
+            with self.subTest(value=bad), self.assertRaisesRegex(
+                    compiler.ContractError, "controller F92-R receive_tail_log_monitors must be"):
+                compiler.validate_controllers(catalog, profiles, queries, doc, locations)
+
+    def test_a_well_formed_value_passes_and_absence_is_allowed(self) -> None:
+        catalog, locations, profiles, queries, controllers = self.contracts
+        doc = json.loads(json.dumps(controllers))
+        doc["controllers"]["F92-R"][compiler.RECEIVE_TAIL_KEY] = [
+            "b5d1b809-bd0d-4217-b463-8a79092a5ce6", "d4394f56-01ae-48fe-a0e5-25d6c308db36"]
+        compiler.validate_controllers(catalog, profiles, queries, doc, locations)
+        doc["controllers"]["F92-R"].pop(compiler.RECEIVE_TAIL_KEY)
+        compiler.validate_controllers(catalog, profiles, queries, doc, locations)
+
+
+class LoadgenRestartContracts(unittest.TestCase):
+    """compile-plan LOADGEN_RESTART_KEY: which recovery conditions a petition load k6 rerun inside the fault holds up."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.contracts = compiler.load_contracts()
+        catalog, locations = cls.contracts[0], cls.contracts[1]
+        cls.controllers = cls.contracts[4]["controllers"]
+        scenarios = {item["id"]: item for item in catalog["scenarios"]}
+        cls.domains = {sid: compiler.scenario_location_domain(scenarios[sid], locations) for sid in cls.controllers}
+
+    def lookup_recovery(self, controller: dict) -> list[str]:
+        observations = {item["id"]: item for item in controller["observations"]}
+        return [item["id"] for key in ("all", "any") for item in controller["recovery"].get(key, [])
+                if observations[item["observation"]].get("query_id") == "loadgen.read_step_status_rate"]
+
+    def test_every_petition_scenario_recovering_on_lookups_is_marked_and_nothing_else(self) -> None:
+        # setup() 이 시드 값으로 떨어지면 조회(read step)만 404 가 된다(loadgen/script.js). 신청(write step)은 아니다.
+        for scenario_id, controller in self.controllers.items():
+            expected = (self.lookup_recovery(controller) or None) if self.domains[scenario_id] in compiler.VM_DOMAINS else None
+            with self.subTest(scenario=scenario_id):
+                self.assertEqual(controller.get(compiler.LOADGEN_RESTART_KEY), expected,
+                                 "a petition controller whose recovery reads lookups must list those condition ids")
+        self.assertGreaterEqual(sum(compiler.LOADGEN_RESTART_KEY in c for c in self.controllers.values()), 23)
+
+    def test_the_loop_the_harness_reads_is_still_back_to_back_one_hour_runs(self) -> None:
+        # 운영 하네스(loadgen-rerun-gate.py)가 주기를 이 줄에서 읽는다. 바뀌면 하네스 판정도 같이 본다.
+        entry = (SCENARIOS.parent.parent / "civil-petition" / "loadgen" / "entrypoint.sh").read_text(encoding="utf-8")
+        self.assertRegex(entry, r"--env DURATION=1h\b")
+        self.assertIn("while true; do", entry)
+
+    def test_malformed_values_are_refused_by_the_registry_check(self) -> None:
+        catalog, locations, profiles, queries, controllers = self.contracts
+        for bad in ([], ["lookups-recovered", "lookups-recovered"], ["target-recovered"], ["no-such-condition"],
+                    "lookups-recovered", [None], None, {"id": "lookups-recovered"}):
+            doc = json.loads(json.dumps(controllers))
+            doc["controllers"]["F92-R"][compiler.LOADGEN_RESTART_KEY] = bad
+            with self.subTest(value=bad), self.assertRaisesRegex(
+                    compiler.ContractError, "controller F92-R loadgen_restart_sensitive_recovery must be"):
+                compiler.validate_controllers(catalog, profiles, queries, doc, locations)
+
+    def test_both_load_reading_recovery_conditions_are_accepted(self) -> None:
+        catalog, locations, profiles, queries, controllers = self.contracts
+        doc = json.loads(json.dumps(controllers))
+        doc["controllers"]["F92-R"][compiler.LOADGEN_RESTART_KEY] = ["lookups-recovered", "submissions-recovered"]
+        compiler.validate_controllers(catalog, profiles, queries, doc, locations)
+
+
 if __name__ == "__main__":
     unittest.main()

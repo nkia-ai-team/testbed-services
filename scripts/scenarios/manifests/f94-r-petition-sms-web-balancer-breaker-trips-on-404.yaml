@@ -40,6 +40,12 @@
         "tick_interval": "15s",
         "settle_after_change": "30s",
         "max_injection_duration": "20m",
+        "receive_tail_log_monitors": [
+          "b5d1b809-bd0d-4217-b463-8a79092a5ce6"
+        ],
+        "loadgen_restart_sensitive_recovery": [
+          "lookups-recovered"
+        ],
         "preflight": [
           "coordinator-clean",
           "clean-window",

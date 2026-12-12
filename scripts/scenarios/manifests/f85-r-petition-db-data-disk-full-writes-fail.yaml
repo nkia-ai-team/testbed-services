@@ -44,6 +44,9 @@
         "tick_interval": "15s",
         "settle_after_change": "30s",
         "max_injection_duration": "25m",
+        "loadgen_restart_sensitive_recovery": [
+          "lookups-recovered"
+        ],
         "preflight": [
           "coordinator-clean",
           "clean-window",

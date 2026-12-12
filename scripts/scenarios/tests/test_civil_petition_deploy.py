@@ -252,6 +252,61 @@ def site_normalize(text: str, inv: dict) -> str:
     return render.IPV4.sub(swap, text)
 
 
+class LoadgenStartRecordTests(unittest.TestCase):
+    """apply.sh --start-load 가 부하기 시작을 운영 기록에 남긴다(녹화 하네스가 k6 반복 분을 다시 찾게, 2026-12-12)."""
+
+    def start_load(self, home: Path, *extra: str, ssh_rc: int = 0) -> subprocess.CompletedProcess:
+        fake = home / "bin"
+        fake.mkdir(exist_ok=True)
+        (fake / "ssh").write_text(f"#!/bin/sh\necho \"$@\" >> \"$HOME/ssh-calls\"\nexit {ssh_rc}\n", encoding="utf-8")
+        (fake / "ssh").chmod(0o755)
+        env = dict(os.environ, HOME=str(home), PATH=f"{fake}:{os.environ['PATH']}")
+        env.pop("LOADGEN_RESTART_LOG", None)
+        return subprocess.run(["bash", str(DEPLOY / "apply.sh"), "--inventory", str(T_INV), "--start-load", *extra],
+                              env=env, capture_output=True, text=True, timeout=60)
+
+    def test_start_load_appends_a_restart_record_when_the_ops_folder_exists(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            (home / "dev/testbed-ops/operator").mkdir(parents=True)
+            proc = self.start_load(home)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            lines = (home / "dev/testbed-ops/operator/loadgen-restarts.log").read_text(encoding="utf-8").splitlines()
+            self.assertEqual(len(lines), 1)
+            self.assertRegex(lines[0], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ civil-petition apply\.sh --start-load$")
+            self.assertIn("systemctl start loadgen.service", (home / "ssh-calls").read_text(encoding="utf-8"))
+
+    def test_a_failed_start_is_still_recorded_and_keeps_its_exit_code(self) -> None:
+        # 시작 뒤 확인(is-active, 요약 파일)이 실패해도 부하기는 다시 떴을 수 있다: 결과와 상관없이 기록하고 원래 종료 코드.
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            (home / "dev/testbed-ops/operator").mkdir(parents=True)
+            proc = self.start_load(home, ssh_rc=3)
+            self.assertEqual(proc.returncode, 3, proc.stderr)
+            lines = (home / "dev/testbed-ops/operator/loadgen-restarts.log").read_text(encoding="utf-8").splitlines()
+            self.assertEqual(len(lines), 1)
+            self.assertRegex(lines[0], r" civil-petition apply\.sh --start-load 시작 시도, 결과 rc 3$")
+
+    def test_a_failed_record_warns_and_the_start_still_succeeds(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            (home / "dev/testbed-ops/operator/loadgen-restarts.log").mkdir(parents=True)  # 쓸 수 없는 자리
+            proc = self.start_load(home)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn("경고: 부하기 재시작 기록 실패", proc.stderr)
+            self.assertIn("systemctl start loadgen.service", (home / "ssh-calls").read_text(encoding="utf-8"))
+
+    def test_no_record_without_the_ops_folder_or_on_a_dry_run(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            self.assertEqual(self.start_load(home).returncode, 0)
+            self.assertFalse((home / "dev").exists())
+            (home / "dev/testbed-ops/operator").mkdir(parents=True)
+            proc = self.start_load(home, "--dry-run")
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertFalse((home / "dev/testbed-ops/operator/loadgen-restarts.log").exists())
+
+
 class SharedCodeTests(unittest.TestCase):
     """설계 §10 T2 "S 와 같이 쓰는 코드" (1)~(4)."""
 

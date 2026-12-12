@@ -252,6 +252,8 @@ deploy/apply.sh --inventory $I --start-load
 
 부하기는 `loadgen.service`(k6, 사용자 k6) 하나이고 관제 서버로 아무것도 보내지 않는다. 요약은 `/tmp/k6-civil-petition-live.json`(30초 창, `http_abnormal_rate`, `http_p95_ms` 포함), 5분 창 기록은 `/var/lib/k6/k6-civil-petition-windows.jsonl`(창마다 공개 민원 검색 `search`, 내 민원 목록 `my-list`, 담당자 함 `inbox` 의 p95 도 `step_p95_ms` 로 싣는다).
 
+**부하기를 다시 띄우면 기록한다.** k6 는 유닛이 뜬 때부터 1시간씩 되풀이하므로 반복 시작 분이 그때 정해진다. `apply.sh --start-load` 는 104 의 `~/dev/testbed-ops/operator/loadgen-restarts.log` 에 스스로 한 줄을 남긴다. 손으로 다시 띄우면(`systemctl restart`, `stop` 뒤 `start`, 아래 규모 축 포함) 같은 파일에 `<UTC 시각, 예 2026-12-09T05:36:15Z> <도메인> <사유>` 한 줄을 직접 남긴다. 녹화 하네스가 그 뒤 새 분을 다시 확인하기 전까지 조회 회복 조건이 있는 민원 시나리오를 시작하지 않게 하려는 것이다.
+
 **평시 24시간(Q3).** 시작과 끝에 서버마다 사실을 모은다.
 
 ```

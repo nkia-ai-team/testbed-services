@@ -96,8 +96,21 @@ if [[ $start_load == 1 ]]; then
     addr=$(host_field "$load" mgmt)
     cmd="sudo systemctl start loadgen.service && sleep 30 && systemctl is-active loadgen.service && ls /tmp/k6-*-live.json"
     if [[ $dry_run == 1 ]]; then echo "ssh ${ssh_opts[*]} $operator@$addr '$cmd'"; exit 0; fi
-    ssh "${ssh_opts[@]}" "$operator@$addr" "$cmd"
-    exit 0
+    rc=0
+    ssh "${ssh_opts[@]}" "$operator@$addr" "$cmd" || rc=$?
+    # 부하기 k6 는 유닛이 뜬 때부터 1시간씩 되풀이해 반복 시작 분이 이때 정해진다. 녹화 하네스(testbed-operate
+    # loadgen-rerun-gate.py)가 그 분을 다시 찾을 때까지 기다리도록 운영 기록에 한 줄 남긴다(그 폴더가 있는 곳에서만).
+    # 시작 뒤 확인(is-active, 요약 파일)이 실패해도 부하기는 다시 떴을 수 있으므로 결과와 상관없이 남긴다(기록은 게이트를
+    # 기다리게만 하는 보수적인 신호다).
+    restart_log="${LOADGEN_RESTART_LOG:-$HOME/dev/testbed-ops/operator/loadgen-restarts.log}"
+    if [[ -d "$(dirname "$restart_log")" ]]; then
+        note="apply.sh --start-load"
+        [[ $rc == 0 ]] || note="apply.sh --start-load 시작 시도, 결과 rc $rc"
+        # 기록 실패가 부하기 시작 결과를 바꾸지 않게 경고만 낸다.
+        printf '%s %s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$(field domain)" "$note" >> "$restart_log" \
+            || echo "apply: 경고: 부하기 재시작 기록 실패: $restart_log" >&2
+    fi
+    exit "$rc"
 fi
 [[ ${#hosts[@]} -gt 0 ]] || { echo "apply: --host 필요" >&2; exit 2; }
 
