@@ -77,7 +77,8 @@
       "requested_by": "testbed-scenario-create",
       "requested_at": "2026-11-30",
       "attempts": 0,
-      "status": "waiting"
+      "status": "hold",
+      "hold_reason": "F85-R-run-0e6e0c59(2026-12-12 19:43 KST 주입) evaluation_level_timeout: 성공 조건 submit_nonok_rate>=0.5 연속 3틱이 15분 동안 0틱(최대 0.044, PANIC 재시작 순간만 튐). 주입은 먹음(db01 PostgreSQL 10:51:26Z, 10:57:24Z 검사점 PANIC No space left on device, 10:57Z pg_internal.init 공간 부족 WARN 190줄, 119 lucida_logs). 민원 신청 INSERT 가 표 안 빈자리로 계속 성공해 설계 전제(새 쪽 필요한 쓰기부터 실패)가 실환경에서 안 맞음. 성공 신호 또는 채움 방식 재설계 필요(tb-create). 근거 ~/dev/testbed-ops/operator/log.md 2026-12-12T11:15Z 줄"
     },
     {
       "scenario_id": "F88-R",
