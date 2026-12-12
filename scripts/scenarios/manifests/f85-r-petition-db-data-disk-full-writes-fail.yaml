@@ -3,7 +3,7 @@
   "id": "F85-R",
   "slug": "f85-r-petition-db-data-disk-full-writes-fail",
   "readiness": "ready",
-  "stage": "candidate",
+  "stage": "official",
   "authoritative_sources": {
     "catalog": "scripts/scenarios/catalog.json",
     "execution_matrix": "docs/spec-scenario-execution-matrix.md"
