@@ -131,7 +131,7 @@ SMS 전용 민원 포털은 웹 서버(Apache, websvr01, 192.168.131.11), WAS �
 | 4. 듣는 쪽 | VictoriaMetrics `sms.netstat.listen_count{host_target_id=dbsvr01}`, `host_connections`(host_name 192.168.131.31, local_port 5432) | listen_count 6시간 361표본 모두 7. 5432 들어온 ESTABLISHED 연결 WAS 주소마다 5 ~ 6(2시간 240표본) | listen_count 가 녹화 앞 구간보다 줄고 cleanup 뒤 돌아옴. 5432 에 이어지는 연결 없음 |
 | 5. 왜 PostgreSQL 이 없나 | dbsvr01 syslog 감시 `4127c038-...`(ERROR), PostgreSQL 로그 감시 `0fb375aa-...`(FATAL) | syslog 14일 ERROR 560(fwupd 'failed to add device' 536, update-notifier 'failed at package install' 24, postgresql 줄 없음). PostgreSQL 로그 감시는 12-11 01:17 KST F87-R 녹화에서 처음 전달(FATAL 21,212줄, 'SSL encryption' 과 'no encryption' 두 꼴 = 서버 TLS 켜짐) | syslog 에 postgresql@16-main 시작 실패 systemd 줄. PostgreSQL 로그에 재시작의 'terminating connection due to administrator command' 와 개인 키 /etc/postgresql/16/main/server.key 를 읽지 못했다는 FATAL |
 | 6. 누가 무엇을 바꿨나 | dbsvr01 auth.log 감시 `fb2b26aa-...`(WARN, 'COMMAND=') | 14일 sudo COMMAND 줄: 운영자의 `systemctl status postgresql@16-main --no-pager` 71, `tail -n N .../postgresql-16-main.log` 71, psql 조회와 표본 COPY 몇 줄, F87-R 녹화의 pg_hba 변경 줄. openssl, postgresql.conf 를 바꾼 줄 없음 | 운영자 sysop 의 `openssl req -x509 ... -keyout /etc/postgresql/16/main/server.key -out .../server.crt`, `cp -p .../postgresql.conf .../postgresql.conf.bak`, `sed -i -e s|...snakeoil.pem|...server.crt| -e s|...snakeoil.key|...server.key| ...`, `systemctl restart postgresql@16-main`, `systemctl status ...` |
-| 7. 다른 원인 배제 | VM `sms.cpu.utilization`, `sms.memory.*`, `sms.file_system.utilization{/pgdata}`, `sms.server.icmp_status`(dbsvr01), syslog 감시의 OOM 패턴, 두 WAS 와 websvr01 auth.log 감시 | dbsvr01 CPU 5분 평균 361표본 13.7 ~ 28.4%(중앙 22.5%), /pgdata 9.0%, ICMP 361표본 모두 1, syslog 감시 OOM 줄 14일 0 | 메모리 바닥나지 않음, OOM 줄 없음(F80-P 아님), ICMP 와 SMS 보고 이어짐(망, 서버 단절 아님), 두 WAS, websvr01 변경 줄 없음(F84-R 아님), 실패가 인증 FATAL 이 아니라 TCP 거부(F87-R, F89-R 아님). CPU 는 PostgreSQL 이 없어 내려갈 수 있다 |
+| 7. 다른 원인 배제 | VM `sms.cpu.utilization`, `sms.memory.*`, `sms.file_system.utilization{/pgdata}`, `sms.server.icmp_status`(dbsvr01), syslog 감시의 OOM 패턴, 두 WAS 와 websvr01 auth.log 감시 | dbsvr01 CPU 5분 평균 361표본 13.7 ~ 28.4%(중앙 22.5%. 오후 창 값이고 녹화 시각에 따라 다르다: 첫 녹화의 아침 평시는 이보다 훨씬 낮았다, 검증 보고서 `~/dev/testbed-ops/verifications/2026-12-12-0956-F98-R-run-fcaa01c8.md` 3단계 7), /pgdata 9.0%, ICMP 361표본 모두 1, syslog 감시 OOM 줄 14일 0 | 메모리 바닥나지 않음, OOM 줄 없음(F80-P 아님), ICMP 와 SMS 보고 이어짐(망, 서버 단절 아님), 두 WAS, websvr01 변경 줄 없음(F84-R 아님), 실패가 인증 FATAL 이 아니라 TCP 거부(F87-R, F89-R 아님). CPU 는 PostgreSQL 이 없어 내려갈 수 있다 |
 
 조회 예:
 ```
@@ -178,7 +178,7 @@ sms.file_system.utilization{target_id="4cde88d8-..."}(/pgdata) → 8.96 / 8.97 /
 
 정답지 `scenario-metadata.json` F98-R 에 적었다. must_support 일곱(운영자 줄, postgres 사라짐과 새 pid, listen_count 와 5432 연결, syslog 유닛 실패 줄, PostgreSQL 개인 키 FATAL, 두 WAS ERROR 와 접근 로그 5xx, 자원과 도달성 멀쩡). must_rule_out 다섯: 자원 탓 아님(F80-P), WAS 설정 배포 아님(F84-R), 접속 규칙이나 계정 아님(F87-R, F89-R), 운영자가 일부러 멈춘 것 아님(F80-H 꼴), 망이나 서버 전체 장애 아님.
 
-근거 칸 규칙(2026-12-09 사용자 결정) 점검: 숫자는 방향과 문턱으로만('녹화 앞 구간보다 준다', '이어진다'), 상태코드는 5xx, 순서는 '장애 시작 무렵', 'cleanup 까지' 만 쓰고 서버가 다른 로그 사이의 앞뒤를 정하지 않았다. 주입이 덜어 내는 자원(dbsvr01 CPU, 메모리, 연결 수)은 '포화되지 않는다, 바닥나지 않는다(내려갈 수 있다)' 로 썼다. 전달 실측이 적은 PostgreSQL 로그 감시는 '전달이 확인되면' 조건을 달고, 같은 원인을 보이는 syslog 감시와 auth.log 감시, 프로세스 표본을 함께 두었다. syslog 감시의 유닛 실패 줄 꼴은 실측이 없어 '첫 실행에서 줄 꼴을 확인' 을 달았다. 119 에 없는 부하기 원천(도착률, 단계 결과)은 쓰지 않았다. 평시 잡음: dbsvr01 auth.log 의 운영자 systemctl status 줄(평시 71)과 syslog 의 다른 프로그램 failed 줄은 '내용이 근거' 로 좁혔다.
+근거 칸 규칙(2026-12-09 사용자 결정) 점검: 숫자는 방향과 문턱으로만('녹화 앞 구간보다 준다', '이어진다'), 상태코드는 5xx, 순서는 '장애 시작 무렵', 'cleanup 까지' 만 쓰고 서버가 다른 로그 사이의 앞뒤를 정하지 않았다. 주입이 덜어 내는 자원(dbsvr01 CPU, 메모리, 연결 수)은 '포화되지 않는다, 바닥나지 않는다(내려갈 수 있다)' 로 썼다. 전달 실측이 적은 PostgreSQL 로그 감시는 '전달이 확인되면' 조건을 달고, 같은 원인을 보이는 syslog 감시와 auth.log 감시, 프로세스 표본을 함께 두었다. syslog 감시의 유닛 실패 줄 꼴은 실측이 없어 '첫 실행에서 줄 꼴을 확인' 을 달았다가, 첫 녹화(case-f98-r-v4-fcaa01c8)에서 꼴이 정해져 systemd 'Failed with result' 꼴과 'Failed to start' 꼴(pg_ctlcluster 'Error:' 줄이 함께 옴)로 고쳤다(장부 §6). 두 WAS 앱 로그 줄은 첫 녹화에서 전달 상한에 밀려 본문 시각 일부 구간이 빠져, must_support 6 의 '앱 로그 줄이 cleanup 까지 이어진다' 를 '받은 시각으로 이어지고 밀리면 본문 시각 일부 구간이 빠질 수 있다' 로 고쳤다(장부 §6). 119 에 없는 부하기 원천(도착률, 단계 결과)은 쓰지 않았다. 평시 잡음: dbsvr01 auth.log 의 운영자 systemctl status 줄(평시 71)과 syslog 의 다른 프로그램 failed 줄은 '내용이 근거' 로 좁혔다.
 
 ### 8-3. 미끼와 "운영자 변경 줄 = 정답" 지름길
 
@@ -209,14 +209,16 @@ sms.file_system.utilization{target_id="4cde88d8-..."}(/pgdata) → 8.96 / 8.97 /
 - 녹화 시각: controller `start_not_before_kst` 05:00, `start_not_after_kst` 23:39 로 강제(F97-R 과 같은 창). 장애 구간이 01:10 통계 배치, 02:20 ~ 05:00 야간 보관 배치, 03:30 백업과 겹치면 그 작업이 PostgreSQL 이 없는 동안 실패해 원인 흔적이 섞인다. dbsvr01 의 30분 주기 표 통계 작업(pg-table-stats, `templates/db/pg-table-stats.timer:5` `*:05,35`)은 하루 내내 돌아 피할 수 없다: 장애 구간(약 12분)이 매시 5분, 35분을 지나면(약 40%) 그 작업도 PostgreSQL 이 없어 실패하고 syslog 감시에 그 실패 줄이 함께 올 수 있다(PostgreSQL 이 없어서 나는 결과, 평가 14a 권고 반영). 정답지는 postgresql@16-main 을 가리키는 줄만 근거로 쓴다. 23:39 + 20분 + 1분 = 24:00. 피해가 비율이라 그 밖의 시각은 어디든 선다(k6 시각 위상 약 37분 어긋남과 무관).
 - 잠금: 이 변경은 DDL 이 아니라 잠금을 잡지 않는다(lock_timeout 문제 없음). 재시작의 fast shutdown 은 열린 트랜잭션을 끊고 기다리지 않는다.
 
-### 9-4. 첫 실행 확인 항목 (아직 실측 없음)
+### 9-4. 첫 실행 확인 항목 (첫 녹화 case-f98-r-v4-fcaa01c8 에서 확인, 2026-12-12)
+
+첫 녹화 결과(검증 보고서 `~/dev/testbed-ops/verifications/2026-12-12-0956-F98-R-run-fcaa01c8.md` 4절): 1 ~ 4, 7, 8 은 설계대로 왔다. 3 의 줄 꼴은 systemd 'Failed with result' 줄과 'Failed to start postgresql@16-main.service' 줄이고 pg_ctlcluster 'Error:' 줄도 왔다. 5 는 아래 고친 대로 PostgreSQL 이 듣는 소켓이 셋이었다. 6 은 두 감시 모두 전달 상한에 밀려 건너뛰었다는 안내 줄과 함께 본문 시각 일부 구간이 빠졌다(설계 때 가정한 상한 값은 관측과 달랐다). 정답지 문장은 장부 §6 대로 고쳤다.
 
 1. dbsvr01 auth.log 감시의 sudo 줄 꼴(openssl req 줄의 -keyout, -out 경로, sed 줄의 두 식, restart, status)과 cleanup 의 네 줄.
 2. 운영자 restart 가 실패해도 세션이 이어져 run 이 성공하는지(run 은 백업이 있는지로 선다), 실제로 기동이 실패해 postgres 가 표본에서 사라지는지.
 3. dbsvr01 syslog 감시(4127c038)에 postgresql@16-main 시작 실패 systemd 줄(Failed 를 담은 줄)이 오는지와 그 꼴, pg_ctlcluster 의 'Error:' 줄이 오는지. 30분 주기 표 통계 작업(pg-table-stats, *:05, *:35)의 실패 줄이 함께 오는지(PostgreSQL 이 없어서 나는 결과).
 4. dbsvr01 PostgreSQL 로그 감시(0fb375aa)에 개인 키 FATAL 이 오는지와 OpenSSL 3.0.13 의 문구. 안 오면 정답지 accept 의 0fb375aa 와 must_support 5 를 사람이 다시 본다(원인 추적 길은 auth.log, syslog, 프로세스 표본으로도 이어진다).
-5. listen_count 가 7 에서 얼마나 줄어드는지(PostgreSQL 이 localhost 와 업무 주소로 듣는다), 연결 표본에 5432 연결이 남지 않는지.
-6. 두 WAS 앱 로그 감시의 'database access failed' ERROR 와 원인 줄 문구(PgJDBC 'Connection to 192.168.131.31:5432 refused'), 분당 전달 상한(약 1,450줄)으로 밀리는지.
+5. listen_count 가 7 에서 얼마나 줄어드는지(설계 때는 PostgreSQL 이 localhost 와 업무 주소 둘로 듣는다고 보았으나 첫 녹화에서 셋이 함께 빠졌다. 주소는 SMS 가 나누지 않아 미확인), 연결 표본에 5432 연결이 남지 않는지.
+6. 두 WAS 앱 로그 감시의 'database access failed' ERROR 와 원인 줄 문구(PgJDBC 'Connection to 192.168.131.31:5432 refused'), 분당 전달 상한으로 밀리는지(설계 때 가정한 상한 약 1,450줄은 관측과 달랐다. 상한에 밀리면 받은 시각이 본문 시각보다 늦어지고, 밀림이 커지면 건너뛰었다는 안내 줄과 함께 본문 시각 일부 구간의 줄이 빠질 수 있다).
 7. 조회 비정상 비율이 장애 중 1.0 근처인지, 재시작 순간에 entry_status 0 이 없는지.
 8. cleanup 뒤 postgresql.conf 가 설치 때 내용으로 돌아오고 server.key, server.crt, postgresql.conf.bak 이 없으며(state default) PostgreSQL 이 snakeoil 인증서로 다시 떠 두 풀이 다시 붙는지.
 

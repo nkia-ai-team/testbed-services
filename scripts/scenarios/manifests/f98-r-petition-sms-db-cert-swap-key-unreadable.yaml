@@ -3,7 +3,7 @@
   "id": "F98-R",
   "slug": "f98-r-petition-sms-db-cert-swap-key-unreadable",
   "readiness": "ready",
-  "stage": "candidate",
+  "stage": "official",
   "authoritative_sources": {
     "catalog": "scripts/scenarios/catalog.json",
     "execution_matrix": "docs/spec-scenario-execution-matrix.md"
