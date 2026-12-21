@@ -152,7 +152,8 @@ class DataNetworkExecutorFoundationTests(unittest.TestCase):
             # 2026-12-12: F88-P(후보, 고정 evaluation, 민원 포털 운영자 민원 표 키 생성기 되돌림)가 끝에 붙어 F55-P 가 끝 6개에서 빠졌다.
             # 2026-12-12: F96-H(후보, 고정 evaluation, SMS 전용 민원 포털 운영자 앱 계정 권한 정합화에서 부서 표 빠짐)가 끝에 붙어 F94-R 이 끝 6개에서 빠졌다.
             # 2026-12-21: F86-H(후보, 고정 evaluation, 민원 포털 db01 이관 대조 작업이 DB 연결 자리를 다 씀)가 끝에 붙어 F95-R 이 끝 6개에서 빠졌다.
-            ["F96-R", "F97-R", "F98-R", "F88-P", "F96-H", "F86-H"],
+            # 2026-12-21: F86-P(후보, 고정 evaluation, SMS 전용 민원 포털 dbsvr01 이관 대조 작업이 DB 연결 자리를 다 씀)가 끝에 붙어 F96-R 이 끝 6개에서 빠졌다.
+            ["F97-R", "F98-R", "F88-P", "F96-H", "F86-H", "F86-P"],
         )
 
         # F02-P was parked on 2026-07-27 (nothing in food queries

@@ -57,6 +57,24 @@ def check_slot_fill(p: dict[str, Any]) -> list[str]:
             str(db.SLOT_FILL_PROBE_SECONDS), str(free), str(runtime)]
 
 
+# F86-P (added 2026-12-21, after F86-H's lines so they stay where its answer cites them): F86-H's job on the SMS testbed's
+# database server dbsvr01 (civil-petition-sms), the same unit, statement, workers and bounds, only the place differs, so
+# that a recording of each makes a pair that differs only in what is monitored (docs/spec-testbed-sms-only.md §2-4).
+CONTRACTS["F86-P"] = {
+    "host": "192.168.133.31",
+    "node": "dbsvr01",
+    "mode": "slot-fill",
+    "unit": "legacy-import-match",
+    "description": "Legacy petition import duplicate check",
+    "app_name": "import-match",
+    "statement": "petition-title-scan",
+    "workers": 200,
+    "min_reads_per_min": 1500,
+    "min_available_mib": 2048,
+    "runtime_seconds": 1200,
+}
+
+
 def check_parameters(p: dict[str, Any]) -> list[str]:
     if isinstance(p, dict) and "mode" in p:
         if p["mode"] not in MODES:

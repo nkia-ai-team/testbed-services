@@ -178,6 +178,15 @@
       "requested_at": "2026-12-21",
       "attempts": 0,
       "status": "waiting"
+    },
+    {
+      "scenario_id": "F86-P",
+      "reason": "new",
+      "note": "새 시나리오 첫 검증. 녹화 시각: 실행기 시작 시각 창이 강제한다: controller start_not_before_kst 12:45, start_not_after_kst 21:14(S 부하기 반복 xx:41:16 기준 12:41 반복부터 20:41 반복까지, 하루 모양 75% 이상. 상한 21:14 는 주입부터 회복 확인까지 약 26분 45초(부하기 재실행 게이트 구간)가 21:41 반복 전에 끝나는 마지막 시각). preflight 는 접수번호 조회 분당 1,500 미만이면 거절한다. F86-H(T)와 쌍 후보(S 문서 §2-4): 두 녹화 사이 119 패치가 없고 같은 KST 시간대면 좋다(쌍 조건은 기록만, 녹화 순서를 막지 않는다). 첫 실행 확인: entry_status 가 0 으로 떨어지지 않는지, 프로세스 표본에 postgres 계정 psql 이 많이 잡히는지, PostgreSQL 로그 감시에 앱 계정 연결 자리 거절 FATAL 이 오는지, 감시 여섯의 밀린 줄 꼬리 길이(receive_tail_log_monitors)",
+      "requested_by": "testbed-scenario-create",
+      "requested_at": "2026-12-21",
+      "attempts": 0,
+      "status": "waiting"
     }
   ]
 }

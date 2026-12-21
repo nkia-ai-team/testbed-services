@@ -4556,6 +4556,8 @@ else:
             "F96-H",
             # 2026-12-21: 민원 포털(civil-petition) DB 서버 db01 에서 이관 자료 중복 대조 작업(유닛 legacy-import-match)이 작업자 200 으로 PostgreSQL 연결 자리를 다 써 두 WAS 풀이 새 연결을 열지 못하고 포털 요청의 큰 몫이 5xx(트랜잭션 밖 경로는 503)(GitHub 2026-10-06 재구성, F86-R 과 같은 증상 다른 원인, vmdb.workload 새 모드 slot-fill 과 첫 계약). 새 후보, 설계 강도 1단 고정 evaluation.
             "F86-H",
+            # 2026-12-21: SMS 전용 민원 포털(civil-petition-sms) DB 서버 dbsvr01 에서 F86-H 와 같은 이관 자료 중복 대조 작업(유닛 legacy-import-match)이 작업자 200 으로 PostgreSQL 연결 자리를 다 써 두 WAS 풀이 새 연결을 열지 못하고 포털 요청의 큰 몫이 5xx(트랜잭션 밖 경로는 503)(GitHub 2026-10-06 재구성, F86-H 의 S 판, vmdb.workload slot-fill 둘째 계약). 새 후보, 설계 강도 1단 고정 evaluation.
+            "F86-P",
         }
         catalog = json.loads((ROOT / "catalog.json").read_text())
         actual = {row["id"] for row in catalog["scenarios"] if compiler.compile_plan(row["slug"])["live_allowed"]}
@@ -12313,6 +12315,62 @@ class SmsVmExecutorTests(unittest.TestCase):
         self.assertEqual([l.split(" bind=")[0] for l in logins], ["login sysop@192.168.133.21"] * 2 + ["login sysop@192.168.133.11"] * 2)
         self.assertTrue(all("known_hosts_civil-petition-sms" in l for l in logins), logins)
         self.assertFalse([l for l in log if "192.168.127." in l], log)
+
+    # ------------------------------------------------- vmdb.workload slot-fill on dbsvr01 (F86-P)
+
+    def test_s_slot_fill_job_takes_the_slots_and_is_taken_back(self) -> None:
+        """vmdb.workload mode slot-fill on S (F86-P, F86-H's job on dbsvr01): the contract is F86-H's but the place, so a
+        recording of each can make a pair (docs/spec-testbed-sms-only.md 2-4); db01's place is refused for it. On S the
+        quiet-portal refusal holds, run starts the named job over dbsvr01's control connection with 200 workers that
+        each keep one connection, cleanup stops the unit and ends the job's sessions while the first connections are
+        still refused, and the run recovers. Nothing on the VM names the case."""
+        wl = self.module("vmdb.workload")
+        contract = wl.CONTRACTS["F86-P"]
+        self.assertEqual({k: v for k, v in contract.items() if k not in ("host", "node")},
+                         {k: v for k, v in wl.CONTRACTS["F86-H"].items() if k not in ("host", "node")})
+        self.assertEqual((contract["host"], contract["node"]), ("192.168.133.31", "dbsvr01"))
+        self.assertEqual(wl.check_parameters(contract), wl.check_parameters(wl.CONTRACTS["F86-H"]))
+        with self.assertRaises(ExecutorError):
+            wl.validate("F86-P", dict(contract, host="192.168.127.41", node="db01"), {})
+        _, stdin = wl.build_invocation(vm_sandbox.plan("vmdb.workload", "F86-P", contract), "run")
+        self.assertNotIn(b"F86-P", stdin)
+        params = json.loads(json.dumps(contract))
+        env = CivilPetitionVmExecutorTests.slot_fill_env(self)
+        call = lambda action: vm_sandbox.runner_call(wl, "vmdb.workload", params, action, env)  # noqa: E731
+        env["FAKE_IDX_STEP"] = "5"
+        rc, _, err = call("preflight")
+        self.assertEqual(rc, 1)
+        self.assertIn("too quiet now", err)
+        env["FAKE_IDX_STEP"] = "60"
+        rc, _, err = call("preflight")
+        self.assertEqual(rc, 0, err)
+        self.assertIn("workers 200", err)
+        # Run needs dbsvr01's control connection; db01's does not serve it.
+        vm_sandbox.master(self.tmp, "192.168.127.41")
+        self.assertEqual(call("run")[0], 1)
+        vm_sandbox.master(self.tmp, "192.168.133.31")
+        rc, _, err = call("run")
+        self.assertEqual(rc, 0, err)
+        start = [l for l in vm_sandbox.logged(self.tmp, "unit-log") if l.startswith("start ")][-1]
+        self.assertTrue(start.startswith("start legacy-import-match|Legacy petition import duplicate check|"
+                                         "RuntimeMaxSec=1200|/usr/bin/env PGAPPNAME=import-match "), start)
+        worker = "import-match|SELECT count(*) FROM petition WHERE title LIKE '%' || md5(random()::text) || '%' \\watch 1"
+        for _ in range(600):
+            if vm_sandbox.logged(self.tmp, "psql-log").count(worker) >= 200:
+                break
+            time.sleep(0.1)
+        self.assertEqual(vm_sandbox.logged(self.tmp, "psql-log").count(worker), 200)
+        self.assertEqual(call("recovery")[0], 1)
+        self.assertEqual(call("run")[0], 1)
+        (self.tmp / "psql-refuse").write_text("3\n")
+        rc, _, err = call("cleanup")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual((self.tmp / "psql-refuse").read_text().strip(), "0")
+        self.assertIn("ctl stop legacy-import-match.service", vm_sandbox.logged(self.tmp, "unit-log"))
+        self.assertEqual(call("recovery")[0], 0)
+        self.assertEqual(call("cleanup")[0], 0)
+        self.assertFalse([l for l in vm_sandbox.logged(self.tmp, "ssh-log") if "192.168.127." in l and "opsjob" in l
+                          and l.startswith("call ")])
 
 
 
