@@ -85,7 +85,8 @@
       "requested_by": "testbed-scenario-create",
       "requested_at": "2026-12-08",
       "attempts": 0,
-      "status": "waiting"
+      "status": "hold",
+      "hold_reason": "실행기 경쟁 조건(2026-12-21, 실행기 결함, 사람이 고친 뒤 waiting 으로 되돌린다, hold_reason 삭제). F88-R-run-1cba66e8(12:47:03Z~12:47:24Z, exit 2) 이 운영자 세션 전 preflight 에서 거절: 'profile preflight failed: newest history_id 13229062, 100000 of the 100000 keys below it taken, writes to petition_history 289/min (needs 60/min) the change is behind failed at line 294'. check 는 통과했고 바로 뒤 not_default 의 state() 가 behind 를 냈다. vmdb_executor_common.py SEQUENCE_BODY 의 ahead() 가 n=$(next_key) 를 먼저, t=$(newest) 를 따로 된 psql 로 읽어, 그 사이 포털 쓰기(분당 약 290행)가 한 줄 커밋되면 next_key == max 가 되어 멀쩡한 시퀀스를 behind 로 본다. dbsvr01 에서 같은 두 읽기를 200번 되풀이한 실측(읽기 전용, 2026-12-21 13:3xZ)에서 24번(12%) behind 로 나왔다. 첫 cleanup 도 같은 까닭으로 'failed at line 315: [[ \"$s\" == default ]]' 로 실패해 DIRTY, 러너 자동 cleanup 재시도(13:22:46Z)가 풀었다. setval 은 실행되지 않았다(운영자 세션 없음, 119 duplicate key 줄 12-11 11:36Z 뒤 0, 13:2xZ 시퀀스 last_value == max(history_id) 13238473). 12-11 실패(pager 로 운영자 세션 끊김, fix-05 로 고침)와 다른 원인이다. 한 실행에 ahead() 판정이 여러 번이라 다시 돌리면 같은 일이 날 수 있다. 고칠 곳 추정: ahead() 에서 newest 를 먼저 읽고 next_key 를 나중에 읽기(시퀀스는 되돌아가지 않으므로 멀쩡하면 늘 n > t), 또는 한 SQL 로 비교. 같은 모드를 쓰는 F88-P(db01 petition_id)도 같은 결함을 품는다. 근거: tb-ops /root/rca-scenario-runner/runs/F88-R-run-1cba66e8/{state,mutations,cleanup,dirty-retry}.json, testbed-ops/operator/log.md 2026-12-21T13:27Z 줄"
     },
     {
       "scenario_id": "F89-R",
