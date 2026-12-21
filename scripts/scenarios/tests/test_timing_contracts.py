@@ -184,6 +184,11 @@ EXPECTED_START_CAPS = {"F72-H": "06:05", "F81-R": "06:40", "F86-R": "06:14", "F9
 # F90-R, F96-R (2026-12-11): 05:00, the end of the night batches, as F97-R.
 # F96-H (2026-12-12): 05:00, the end of the night batches (window 05:00-10:00 with the cap above).
 # F72-H (2026-12-12): 05:40, after the 4 am k6 iteration ends at about 05:37 (as F81-R, F86-R).
+# Phase (2026-12-21, measured after ld-01 a99fc84 fixed the k6 OOM; kept as a fixed value, tb-master): the loadgen
+# journal "starting 1h k6 run" puts the iteration start at xx:41:18 on T (civil-petition: F72-H, F86-R) and xx:41:16 on S
+# (civil-petition-sms: F81-R, F92-R), 0-1 s later each run. The xx:37 derivations above are the phase before that and
+# the pinned values are unchanged (existing scenario entries): the 05:40 floors now sit about 1 min before the 5 am
+# iteration start, and the operator loadgen rerun gate (2 min margins) holds an injection that would contain it.
 EXPECTED_START_FLOORS = {"F72-H": "05:40", "F81-R": "05:40", "F86-R": "05:40", "F92-R": "05:10", "F97-R": "05:00",
                          "F98-R": "05:00", "F88-P": "05:00", "F90-R": "05:00", "F96-R": "05:00",
                          "F96-H": "05:00"}
