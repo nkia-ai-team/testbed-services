@@ -10648,6 +10648,36 @@ class SmsVmExecutorTests(unittest.TestCase):
         self.assertEqual(next_key(), "7000004")
         self.assertEqual(call("recovery")[0], 0)
 
+    def test_s_sequence_rewind_is_not_seen_behind_while_the_portal_writes(self) -> None:
+        """vmdb.lock mode sequence-rewind (F88-R, 2026-12-21): the portal commits a history row between any two
+        statements. A sound generator must still read ahead: preflight passes (not "the change is behind"), a cleanup with
+        nothing changed finishes, and a run rewinds and is set forward again. The check that read the generator and the
+        newest key in two psql calls saw the generator caught up after every such commit and refused or failed."""
+        lock = self.module("vmdb.lock")
+        params = json.loads(json.dumps(lock.CONTRACTS["F88-R"]))
+        env = {**self.env, "SEQUENCE_PROBE_SECONDS": "1", "FAKE_WRITE_STEP": "20", "FAKE_SEQ_TAKEN": "99800",
+               "FAKE_SEQ_WRITER": "1"}
+        call = lambda action: vm_sandbox.runner_call(lock, "vmdb.lock", params, action, env)  # noqa: E731
+        vm_sandbox.master(self.tmp, "192.168.133.31")
+        (self.tmp / "seq-newest").write_text("7000000\n")
+        rc, _, err = call("preflight")
+        self.assertEqual(rc, 0, err)
+        self.assertNotIn("behind", err)
+        self.assertIn("writes to petition_history", err)
+        rc, _, err = call("cleanup")
+        self.assertEqual(rc, 0, err)
+        self.assertFalse([l for l in vm_sandbox.logged(self.tmp, "ssh-log") if l.startswith("login ")])
+        self.assertEqual(call("recovery")[0], 0)
+        rc, _, err = call("run")
+        self.assertEqual(rc, 0, err)
+        newest = int((self.tmp / "seq-newest").read_text())
+        self.assertLess(int((self.tmp / "seq-next").read_text()), newest)  # rewound: the portal's inserts collide
+        self.assertEqual(call("recovery")[0], 1)
+        rc, _, err = call("cleanup")
+        self.assertEqual(rc, 0, err)
+        self.assertGreater(int((self.tmp / "seq-next").read_text()), int((self.tmp / "seq-newest").read_text()))
+        self.assertEqual(call("recovery")[0], 0)
+
     def test_s_sequence_rewind_parameters(self) -> None:
         lock = self.module("vmdb.lock")
         contract = lock.CONTRACTS["F88-R"]

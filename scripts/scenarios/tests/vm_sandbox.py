@@ -211,6 +211,14 @@ if [[ -s "$VM_SANDBOX/psql-refuse" ]]; then
   fi
 fi
 printf '%s|%s\n' "${PGAPPNAME:-}" "$sql" >>"$VM_SANDBOX/psql-log"
+# vmdb.lock mode sequence-rewind, FAKE_SEQ_WRITER: the portal commits one insert just before every statement that reads
+# the table's newest key, its key drawn from the generator (refused, the key still spent, while the generator is behind),
+# so a check that reads the generator and the newest key in two statements sees a sound generator caught up.
+if [[ -n "${FAKE_SEQ_WRITER:-}" && "$sql" == *"coalesce(max("* ]]; then
+  t=$(cat "$VM_SANDBOX/seq-newest" 2>/dev/null || echo 7000000); n=$(cat "$VM_SANDBOX/seq-next" 2>/dev/null || echo $(( t + 1 )))
+  if (( n > t )); then echo "$n" >"$VM_SANDBOX/seq-newest"; fi
+  echo $(( n + 1 )) >"$VM_SANDBOX/seq-next"
+fi
 # The operator's DDL (drop-index, column-rename, table-drop) behind a transaction that holds its table (the file
 # ddl-blocker): the statement waits for its lock in a server backend of its own (setsid) that outlives the client, as a
 # real backend does when the operator's session ends (client_connection_check_interval 0). ddl-waiting holds 1 while it
@@ -393,6 +401,9 @@ case "$sql" in
     if [[ "$sql" == *"WHERE (SELECT CASE WHEN is_called THEN last_value + 1"* ]] && (( c + 1 > t )); then exit 0; fi
     echo $(( v + 1 )) >"$VM_SANDBOX/seq-next"; echo "$v" ;;
   *"pg_catalog.setval("*) v=$(printf '%s' "$sql" | sed -E 's/.*, ([0-9]+), true.*/\1/'); echo $(( v + 1 )) >"$VM_SANDBOX/seq-next"; echo "$v" ;;
+  # The generator ahead of the newest key, compared in one statement: t or f.
+  *"END FROM "*") > (SELECT coalesce(max("*) t=$(cat "$VM_SANDBOX/seq-newest" 2>/dev/null || echo 7000000)
+    n=$(cat "$VM_SANDBOX/seq-next" 2>/dev/null || echo $(( t + 1 ))); if (( n > t )); then echo t; else echo f; fi ;;
   *"last_value + 1"*) t=$(cat "$VM_SANDBOX/seq-newest" 2>/dev/null || echo 7000000); cat "$VM_SANDBOX/seq-next" 2>/dev/null || echo $(( t + 1 )) ;;
   *"last_value - 1 END FROM"*) t=$(cat "$VM_SANDBOX/seq-newest" 2>/dev/null || echo 7000000); n=$(cat "$VM_SANDBOX/seq-next" 2>/dev/null || echo $(( t + 1 ))); echo $(( n - 1 )) ;;
   *"max(history_id), 0) FROM petition_history"*) cat "$VM_SANDBOX/seq-newest" 2>/dev/null || echo 7000000 ;;

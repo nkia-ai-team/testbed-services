@@ -332,10 +332,10 @@ need_seq() {
   [[ -n "$seq" ]] || { echo "$table.$column has no sequence" >&2; exit 1; }
 }
 newest() { pq "SELECT coalesce(max($column), 0) FROM $table"; }
-# The next key the generator hands out, and the value that setval(v, true) needs to hand out the same next key.
-next_key() { need_seq; pq "SELECT CASE WHEN is_called THEN last_value + 1 ELSE last_value END FROM $seq"; }
+# The value that setval(v, true) needs to hand out the same next key the generator hands out now.
 current_value() { need_seq; pq "SELECT CASE WHEN is_called THEN last_value ELSE last_value - 1 END FROM $seq"; }
-ahead() { local n t; n=$(next_key); t=$(newest); (( n > t )); }
+# Ahead: the next key the generator hands out is above the table's newest key, compared by the database in one statement. Read in two (the generator, then the newest key), an insert committed in between made a sound generator look behind (dbsvr01, about 290 writes a minute: 12 % of reads). In one statement the table is read in the snapshot taken at its start and the generator (outside any snapshot) after that; every key the snapshot sees was drawn before its commit and the generator never goes back by itself, so a sound generator is always seen ahead; a key drawn but not yet committed only raises the generator side.
+ahead() { need_seq; [[ "$(pq "SELECT (SELECT CASE WHEN is_called THEN last_value + 1 ELSE last_value END FROM $seq) > (SELECT coalesce(max($column), 0) FROM $table)")" == t ]]; }
 state() {
   if ahead; then echo default; return 0; fi
   if [[ -s "$savefile" ]]; then echo ours; return 0; fi
