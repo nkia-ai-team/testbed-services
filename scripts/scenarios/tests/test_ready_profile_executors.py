@@ -4552,6 +4552,8 @@ else:
             "F98-R",
             # 2026-12-12: 민원 포털(civil-petition) DB 서버 db01 에서 운영자가 민원 표 재적재를 마무리하며 낡은 덤프의 시퀀스 맞춤 줄로 민원 표 키 생성기를 약 10만 키 되돌려(sudo -u postgres psql, SELECT pg_catalog.setval('public.petition_petition_id_seq', ...)) 민원 신청만 petition_pkey 위반으로 503(RevenueCat 2022-11-23 재구성, F88-R 의 T 판, vmdb.lock 기존 모드 sequence-rewind 의 둘째 계약). 새 후보, 설계 강도 1단 고정 evaluation.
             "F88-P",
+            # 2026-12-12: SMS 전용 민원 포털(civil-petition-sms) DB 서버 dbsvr01 에서 운영자가 앱 계정 표 권한을 선언된 정의대로 정합화하는데 정의에 부서 표가 빠져(sudo -u postgres psql, REVOKE ALL ON ALL TABLES IN SCHEMA public FROM petition_app; GRANT SELECT, INSERT, UPDATE, DELETE ON <표 아홉> TO petition_app) 접수번호 조회, 부서별 통계, 민원 신청이 'permission denied for table department' 로 503(Inngest 2026-07-16 재구성, F96-R 과 같은 증상 다른 원인, vmdb.lock 새 모드 grant-reconcile 과 계약). 새 후보, 설계 강도 1단 고정 evaluation.
+            "F96-H",
         }
         catalog = json.loads((ROOT / "catalog.json").read_text())
         actual = {row["id"] for row in catalog["scenarios"] if compiler.compile_plan(row["slug"])["live_allowed"]}
@@ -10985,6 +10987,183 @@ class SmsVmExecutorTests(unittest.TestCase):
         _, stdin = self.invocation("vmdb.lock", contract)
         self.assertIn(b"op_session", stdin)
         argv, stdin = lock.build_invocation(vm_sandbox.plan("vmdb.lock", "F96-R", contract), "run")
+        for word in (b"F96", b"f96"):
+            self.assertNotIn(word, stdin)
+            self.assertNotIn(word.decode(), " ".join(argv))
+
+    # ---------------------------------------------------------------- F96-H (vmdb.lock grant-reconcile)
+
+    def _grant_env(self) -> dict:
+        return {**self.env, "GRANT_PROBE_SECONDS": "1", "FAKE_IDX_STEP": "50"}
+
+    def _grant_missing(self) -> str:
+        path = self.tmp / "grant-missing"
+        return path.read_text().strip() if path.exists() else "0"
+
+    def test_s_grant_reconcile_goes_the_operator_way_and_grants_everything_back(self) -> None:
+        """vmdb.lock mode grant-reconcile (F96-H): preflight refuses while the portal reads too little through the probe
+        index, when the schema's tables are not the declared set, or when the role is not in the cluster; the operator logs
+        in and, with sudo -u postgres psql, reconciles the role's table privileges in one command (the auth.log COMMAND line
+        is the cause trace); cleanup has the operator grant everything back, root does what is left, and the guard does it
+        when cleanup never comes."""
+        lock = self.module("vmdb.lock")
+        params = json.loads(json.dumps(lock.CONTRACTS["F96-H"]))
+        env = self._grant_env()
+        call = lambda action: vm_sandbox.runner_call(lock, "vmdb.lock", params, action, env)  # noqa: E731
+        logins = lambda: [l for l in vm_sandbox.logged(self.tmp, "ssh-log") if l.startswith("login ")]  # noqa: E731
+        prefix = f"sysop : TTY=pts/0 ; PWD={self.tmp / 'home'} ; USER=postgres ; COMMAND=psql -X -d petition -c "
+        # A quiet hour: the lookups barely read through the index. Refused before anything changes.
+        env["FAKE_IDX_STEP"] = "0"
+        rc, _, err = call("preflight")
+        self.assertEqual(rc, 1)
+        self.assertIn("the portal reads through petition_receipt_no_key too little now; try at a busier hour", err)
+        env["FAKE_IDX_STEP"] = "50"
+        # A table the declaration does not know would lose its privileges too. Refused.
+        env["FAKE_GRANT_TABLES"] = "app_user batch_run department petition petition_answer petition_archive " \
+                                   "petition_attachment petition_history petition_history_archive petition_note stats_dept_monthly"
+        rc, _, err = call("preflight")
+        self.assertEqual(rc, 1)
+        self.assertIn("the tables of petition are not the declared set", err)
+        del env["FAKE_GRANT_TABLES"]
+        env["FAKE_GRANT_NO_ROLE"] = "1"
+        rc, _, err = call("preflight")
+        self.assertEqual(rc, 1)
+        self.assertIn("role petition_app is not in the cluster", err)
+        del env["FAKE_GRANT_NO_ROLE"]
+        rc, _, err = call("preflight")
+        self.assertEqual(rc, 0, err)
+        self.assertIn("(needs 60/min)", err)
+        self.assertFalse(logins())
+        # Run needs the control connection.
+        self.assertEqual(call("run")[0], 1)
+        vm_sandbox.master(self.tmp, "192.168.133.31")
+        rc, _, err = call("run")
+        self.assertEqual(rc, 0, err)
+        self.assertTrue(logins()[0].startswith("login sysop@192.168.133.31 bind=192.168.122.21 tty=yes "), logins()[0])
+        self.assertEqual(self._grant_missing(), "34")
+        # One command, one transaction: the revoke of every table and the grant of the declared tables, department left out.
+        self.assertEqual(vm_sandbox.logged(self.tmp, "sudo-syslog")[-1],
+                         prefix + "REVOKE ALL ON ALL TABLES IN SCHEMA public FROM petition_app; GRANT SELECT, INSERT, "
+                         "UPDATE, DELETE ON app_user, batch_run, petition, petition_answer, petition_archive, "
+                         "petition_attachment, petition_history, petition_history_archive, stats_dept_monthly TO petition_app")
+        # The guard is armed before the change; it grants everything back and never names the operator.
+        undo = Path(self.env["OPSJOB_STATE_ROOT"]) / "grant-petition_app.undo"
+        self.assertIn("GRANT\\ ALL\\ ON\\ ALL\\ TABLES\\ IN\\ SCHEMA\\ public\\ TO\\ petition_app", undo.read_text())
+        self.assertNotIn("sysop", undo.read_text())
+        self.assertEqual(call("recovery")[0], 1)
+        rc, _, err = call("preflight")  # the change is there: refused
+        self.assertEqual(rc, 1)
+        self.assertIn("the change is ours", err)
+        self.assertEqual(call("run")[0], 1)  # idempotent: a privilege is missing, the run refuses
+        self.assertEqual(len(logins()), 1)
+        rc, _, err = call("cleanup")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(vm_sandbox.logged(self.tmp, "sudo-syslog")[-1],
+                         prefix + "GRANT ALL ON ALL TABLES IN SCHEMA public TO petition_app")
+        self.assertEqual(self._grant_missing(), "0")
+        self.assertEqual(call("recovery")[0], 0)
+        self.assertEqual(call("cleanup")[0], 0)  # nothing left: no operator login
+        self.assertEqual(len(logins()), 2)
+        # Cleanup without the operator: root grants everything back.
+        self.assertEqual(call("run")[0], 0)
+        (self.tmp / "operator-down").touch()
+        rc, _, err = call("cleanup")
+        self.assertEqual(rc, 0, err)
+        self.assertIn("the executor takes the change back", err)
+        self.assertEqual(self._grant_missing(), "0")
+        self.assertEqual(call("recovery")[0], 0)
+        (self.tmp / "operator-down").unlink()
+        # Self-recovery: the change in, the connection lost, the guard (root) grants everything back.
+        self.assertEqual(call("run")[0], 0)
+        self.assertEqual(node_guard_fakes.fire(self.env, "grant-petition_app", extra_env=env).returncode, 0)
+        self.assertEqual(self._grant_missing(), "0")
+        self.assertEqual(call("recovery")[0], 0)
+        self.assertEqual(call("cleanup")[0], 0)
+
+    def test_s_grant_reconcile_is_taken_back_from_the_catalog_not_the_files(self) -> None:
+        """vmdb.lock mode grant-reconcile (F96-H), the cases the plain run and cleanup do not show: (1) a reboot of dbsvr01
+        during the run wipes the guard's files, yet the privileges are still missing (the catalog keeps them), so cleanup
+        grants them back and the run recovers; (2) the guard firing after the operator already granted them back issues no
+        GRANT; (3) guard files left over from an earlier run with every privilege held do not stop preflight from
+        measuring, and the next run arms anew; (4) a catalog psql cannot read keeps the guard armed: cleanup fails and
+        recovery waits."""
+        lock = self.module("vmdb.lock")
+        params = json.loads(json.dumps(lock.CONTRACTS["F96-H"]))
+        env = self._grant_env()
+        call = lambda action: vm_sandbox.runner_call(lock, "vmdb.lock", params, action, env)  # noqa: E731
+        grants = lambda: [l for l in vm_sandbox.logged(self.tmp, "psql-log") if "|GRANT ALL ON ALL TABLES" in l]  # noqa: E731
+        vm_sandbox.master(self.tmp, "192.168.133.31")
+        state = Path(self.env["OPSJOB_STATE_ROOT"])
+        # (1) The run lands, then a boot removes the guard's files; cleanup still grants everything back.
+        self.assertEqual(call("run")[0], 0)
+        self.assertEqual(self._grant_missing(), "34")
+        for name in ("grant-petition_app.undo", "grant-petition_app.unit"):
+            (state / name).unlink(missing_ok=True)
+        self.assertEqual(call("recovery")[0], 1)
+        rc, _, err = call("cleanup")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(self._grant_missing(), "0")
+        self.assertEqual(call("recovery")[0], 0)
+        rc, _, err = call("preflight")
+        self.assertEqual(rc, 0, err)
+        # (2) Reconciled, then granted back by hand before the guard fires: the guard reads the catalog and grants nothing.
+        self.assertEqual(call("run")[0], 0)
+        (self.tmp / "grant-missing").write_text("0\n")
+        before = len(grants())
+        self.assertEqual(node_guard_fakes.fire(self.env, "grant-petition_app", extra_env=env).returncode, 0)
+        self.assertEqual(grants()[before:], [])
+        self.assertEqual(self._grant_missing(), "0")
+        self.assertEqual(call("recovery")[0], 0)
+        self.assertEqual(call("cleanup")[0], 0)
+        # (3) Guard files left over with every privilege held: preflight still measures and refuses a quiet hour.
+        (state / "grant-petition_app.undo").write_text("#!/bin/bash\nexit 0\n")
+        env["FAKE_IDX_STEP"] = "0"
+        rc, _, err = call("preflight")
+        self.assertEqual(rc, 1)
+        self.assertIn("too little now; try at a busier hour", err)
+        env["FAKE_IDX_STEP"] = "50"
+        rc, _, err = call("preflight")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(call("run")[0], 0)
+        self.assertIn("GRANT\\ ALL\\ ON\\ ALL\\ TABLES", (state / "grant-petition_app.undo").read_text())
+        self.assertEqual(self._grant_missing(), "34")
+        # (4) The catalog cannot be read: cleanup keeps the guard armed and recovery waits; once readable it goes back.
+        env["FAKE_GRANT_UNREADABLE"] = "1"
+        self.assertNotEqual(call("cleanup")[0], 0)
+        self.assertTrue((state / "grant-petition_app.undo").exists())
+        self.assertEqual(call("recovery")[0], 1)
+        del env["FAKE_GRANT_UNREADABLE"]
+        rc, _, err = call("cleanup")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(self._grant_missing(), "0")
+        self.assertFalse((state / "grant-petition_app.undo").exists())
+        self.assertEqual(call("recovery")[0], 0)
+
+    def test_s_grant_reconcile_parameters(self) -> None:
+        lock = self.module("vmdb.lock")
+        contract = lock.CONTRACTS["F96-H"]
+        self.assertEqual(lock.check_parameters(contract),
+                         ["petition_app", "department", "app_user batch_run department petition petition_answer "
+                          "petition_archive petition_attachment petition_history petition_history_archive "
+                          "stats_dept_monthly", "petition_receipt_no_key", "60", "15"])
+        # The other modes keep their parameters and arguments.
+        self.assertEqual(lock.check_parameters(lock.CONTRACTS["F96-R"]), ["department", "petition_receipt_no_key", "60", "15", "30"])
+        self.assertEqual(lock.check_parameters(lock.CONTRACTS["F89-R"]), ["petition_app", "2"])
+        self.assertEqual(lock.check_parameters(lock.CONTRACTS["F88-R"]), ["petition_history", "history_id", "100000", "60", "15", "95"])
+        grant = lambda **c: {**contract, **c}  # noqa: E731
+        self.refused_because("vmdb.lock", grant(mode="grant-revoke"), "mode must be one of")
+        self.refused_because("vmdb.lock", grant(role="postgres"), "role must be one of")
+        self.refused_because("vmdb.lock", grant(role="petition_app; DROP"), "role must be one of")
+        self.refused_because("vmdb.lock", grant(leave_out="petition"), "leave_out must be one of")
+        self.refused_because("vmdb.lock", grant(leave_out="department; DROP"), "leave_out must be one of")
+        self.refused_because("vmdb.lock", grant(probe_index="petition_created_idx"), "probe_index must be one of")
+        self.refused_because("vmdb.lock", grant(min_reads_per_min=5), "min_reads_per_min must be an integer between 10")
+        self.refused_because("vmdb.lock", grant(host="192.168.133.21", node="wassvr01"), "not a db VM")
+        self.refused_because("vmdb.lock", {**grant(), "runtime_seconds": 300}, "parameters must be exactly")
+        _, stdin = self.invocation("vmdb.lock", contract)
+        self.assertIn(b"op_session", stdin)
+        self.assertIn(b"has_table_privilege", stdin)
+        argv, stdin = lock.build_invocation(vm_sandbox.plan("vmdb.lock", "F96-H", contract), "run")
         for word in (b"F96", b"f96"):
             self.assertNotIn(word, stdin)
             self.assertNotIn(word.decode(), " ".join(argv))

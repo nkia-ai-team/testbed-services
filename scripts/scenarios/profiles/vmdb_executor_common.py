@@ -1297,3 +1297,96 @@ op_ddl_refuse_long_xacts() {
 DDL_BODY = OP_DDL_WAIT_FUNCTIONS + DDL_BODY
 COLUMN_BODY = OP_DDL_WAIT_FUNCTIONS + COLUMN_BODY
 TABLE_DROP_BODY = OP_DDL_WAIT_FUNCTIONS + TABLE_DROP_BODY
+
+
+# vmdb.lock mode grant-reconcile (added for F96-H, the modes and bodies above stay as they were; added at the end so
+# their line numbers do not move): an operator reconciles the application role's table privileges with a declared set,
+# through the operator path. The operator logs in to the database VM and, with `sudo -u postgres psql`, runs one command
+# of two statements, which psql sends as one transaction: REVOKE ALL ON ALL TABLES IN SCHEMA public FROM <role>, then
+# GRANT SELECT, INSERT, UPDATE, DELETE ON <the declared tables> TO <role>. The declared tables are every table of the
+# schema but one (GRANT_LEAVE_OUT), so the role (the tables' owner on this testbed) keeps reading and writing the others
+# and loses every privilege on that one. Every statement of the running application that reads it fails at once with
+# 'permission denied for table <table>' (ERROR, in the server log the log monitor tails), and so does every insert into
+# a table whose foreign key points at it: the key check runs as that table's owner, which is the role. GRANT and REVOKE
+# take no table lock (local PostgreSQL 16 test, design sheet F96-H §4-1), so nothing queues. The sudo COMMAND= line in
+# auth.log is the change's own trace; GRANT and REVOKE are DDL lines of log_statement 'ddl' at LOG level, which stay in
+# the server's local log. The output is two command tags, no result table, so psql never opens a pager.
+#
+# No state file of its own: the change is the privileges in the catalog, which a reboot keeps, so state, cleanup and the
+# guard read the catalog (has_table_privilege of the role on every table of the schema, for the seven table privileges)
+# and grant everything back whenever one is missing: GRANT ALL ON ALL TABLES IN SCHEMA public TO <role>. As installed the
+# role owns every table and holds every privilege, so a missing one is this change. A catalog psql cannot read counts as
+# the change still there: cleanup then keeps the guard armed and recovery waits.
+#
+# Preflight measures whether the change will hurt (principle 9): the portal has to read through the probe index (the
+# receipt lookup, whose statement joins the left-out table) at the contract's rate now, from the index's idx_scan over
+# the probe window. It also refuses unless the schema's tables are exactly GRANT_TABLES (a table the declaration does not
+# know would lose its privileges too) and the role exists.
+GRANT_TABLES = ("app_user", "batch_run", "department", "petition", "petition_answer", "petition_archive",
+                "petition_attachment", "petition_history", "petition_history_archive", "stats_dept_monthly")
+GRANT_LEAVE_OUT = ("department",)
+GRANT_INDEXES = ("petition_receipt_no_key",)
+GRANT_PROBE_SECONDS = 15
+
+# set -- <act> <role> <left-out table> <the schema's tables, space separated> <probe index> <min reads per minute>
+#        <probe seconds>
+GRANT_BODY = vm.OPERATOR_FUNCTIONS + br'''act="$1"; role="$2"; leave_out="$3"; tables="$4"; index="$5"; min_reads="$6"; probe="$7"
+job="grant-$role"
+db="${PETITION_DB:-petition}"
+pg_setpriv="${PG_SETPRIV:-setpriv}"
+probe="${GRANT_PROBE_SECONDS:-$probe}"
+as_postgres() { "$pg_setpriv" --reuid=postgres --regid=postgres --init-groups --reset-env -- "$@"; }
+pq() { as_postgres psql -X -q -At -d "$db" -c "$1" </dev/null; }
+declared=""
+for t in $tables; do if [[ "$t" != "$leave_out" ]]; then declared+="${declared:+, }$t"; fi; done
+reconcile="REVOKE ALL ON ALL TABLES IN SCHEMA public FROM $role; GRANT SELECT, INSERT, UPDATE, DELETE ON $declared TO $role"
+restore="GRANT ALL ON ALL TABLES IN SCHEMA public TO $role"
+# The table privileges the role lacks, counted over every table of the schema: 0 as installed.
+missing_sql="SELECT count(*) FROM pg_class c CROSS JOIN unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER']) AS p(priv) WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p') AND NOT has_table_privilege('$role', c.oid, p.priv)"
+missing() { pq "$missing_sql"; }
+table_set() { pq "SELECT string_agg(relname, ' ' ORDER BY relname) FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind IN ('r', 'p')"; }
+state() {
+  local n
+  if ! n=$(missing); then echo ours; return 0; fi
+  if [[ "$n" == 0 ]]; then echo default; else echo ours; fi
+}
+reads() { pq "SELECT coalesce(sum(idx_scan), 0) FROM pg_stat_user_indexes WHERE indexrelname = '$index'"; }
+check() {
+  local n t a b t0 t1 rate
+  command -v psql >/dev/null
+  [[ "$(pq 'SELECT 1')" == 1 ]] || { echo "psql cannot reach $db" >&2; exit 1; }
+  [[ "$(pq "SELECT count(*) FROM pg_roles WHERE rolname = '$role'")" == 1 ]] || { echo "role $role is not in the cluster" >&2; exit 1; }
+  t=$(table_set) || { echo "cannot read the tables of $db" >&2; exit 1; }
+  if [[ "$t" != "$tables" ]]; then echo "the tables of $db are not the declared set: $t" >&2; exit 1; fi
+  n=$(missing) || { echo "cannot read the privileges of $role" >&2; exit 1; }
+  # A privilege missing already: not_default refuses next.
+  if [[ "$n" != 0 ]]; then return 0; fi
+  if [[ -z "$op_home" || ! -d "$op_home" ]]; then echo "no home for $operator" >&2; exit 1; fi
+  t0=$(date +%s%N); a=$(reads)
+  sleep "$probe"
+  b=$(reads); t1=$(date +%s%N)
+  rate=$(( (b - a) * 60000000000 / (t1 - t0) ))
+  echo "reads through $index $(( b - a )) in $(( (t1 - t0) / 1000000 )) ms, ${rate}/min (needs ${min_reads}/min)" >&2
+  if (( rate < min_reads )); then echo "the portal reads through $index too little now; try at a busier hour" >&2; exit 1; fi
+}
+# The guard's undo (root): grant everything back while a privilege is missing, and also when the catalog cannot be read
+# (granting what the role holds already changes nothing).
+undo_body() {
+  printf 'n=$(%q --reuid=postgres --regid=postgres --init-groups --reset-env -- psql -X -q -At -d %q -c %q </dev/null || true)\n' \
+    "$pg_setpriv" "$db" "$missing_sql"
+  printf 'if [[ "$n" != 0 ]]; then\n'
+  printf '  %q --reuid=postgres --regid=postgres --init-groups --reset-env -- psql -X -q -d %q -c %q </dev/null\n' "$pg_setpriv" "$db" "$restore"
+  printf 'fi\n'
+}
+apply() { echo "an operator change goes through the operator session" >&2; exit 2; }
+# What is left after the operator's undo (or all of it when the operator session could not run): root grants it back.
+remove() { local n; n=$(missing); if [[ "$n" != 0 ]]; then pq "$restore" >/dev/null; fi; }
+# The operator's commands: psql as the database's own account; the reconciliation is one command, one transaction.
+op_apply_script() {
+  op_line sudo -u postgres psql -X -d "$db" -c "$reconcile"
+}
+op_remove_script() {
+  local n
+  if n=$(missing) && [[ "$n" != 0 ]]; then op_line sudo -u postgres psql -X -d "$db" -c "$restore"; fi
+}
+'''

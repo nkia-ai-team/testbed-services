@@ -177,7 +177,8 @@ class RegistryContractTests(unittest.TestCase):
         # 2026-12-10: 164 → 165. F97-R(후보) 추가. vmdb.lock 에 새 모드 backfill-cancel 과 계약(프로파일 수는 그대로).
         # 2026-12-11: 165 → 166. F98-R(후보) 추가. vm.service 에 새 동작 certificate 와 계약(프로파일 수는 그대로).
         # 2026-12-12: 166 → 167. F88-P(후보) 추가. vmdb.lock 기존 모드 sequence-rewind 에 계약 하나(프로파일 수는 그대로).
-        self.assertEqual(len(self.catalog["scenarios"]), 167)
+        # 2026-12-12: 167 → 168. F96-H(후보) 추가. vmdb.lock 에 새 모드 grant-reconcile 과 계약(프로파일 수는 그대로).
+        self.assertEqual(len(self.catalog["scenarios"]), 168)
         # 2026-11-19: 시나리오 수는 그대로. 프로파일 36 → 48(civil-petition VM 실행기 12개 신설, v4 T4S. 계약 0개라 시나리오가 아직 쓰지 않는다).
         self.assertEqual(len(self.profiles["profiles"]), 48)
         known = set(self.profiles["profiles"])
@@ -435,6 +436,8 @@ class RegistryContractTests(unittest.TestCase):
             "F98-R",
             # 2026-12-12: 민원 포털(civil-petition) DB 서버 db01 에서 운영자가 민원 표 재적재를 마무리하며 낡은 덤프의 시퀀스 맞춤 줄(sudo -u postgres psql, SELECT pg_catalog.setval('public.petition_petition_id_seq', <가장 최근 키 - 100000>, true))을 실행해 민원 신청만 petition_pkey 위반으로 503(RevenueCat 2022-11-23 재구성, F88-R 의 T 판, vmdb.lock 기존 모드 sequence-rewind 의 둘째 계약). 새 후보, 설계 강도 1단 고정 evaluation.
             "F88-P",
+            # 2026-12-12: SMS 전용 민원 포털(civil-petition-sms) DB 서버 dbsvr01 에서 운영자가 앱 계정 표 권한을 선언된 정의대로 정합화하는데 정의에 부서 표가 빠져(sudo -u postgres psql, REVOKE ALL ON ALL TABLES IN SCHEMA public FROM petition_app; GRANT SELECT, INSERT, UPDATE, DELETE ON <표 아홉> TO petition_app) 접수번호 조회, 부서별 통계, 민원 신청이 'permission denied for table department' 로 503(Inngest 2026-07-16 재구성, F96-R 과 같은 증상 다른 원인, vmdb.lock 새 모드 grant-reconcile 과 계약). 새 후보, 설계 강도 1단 고정 evaluation.
+            "F96-H",
         }
         for scenario in self.catalog["scenarios"]:
             plan = compile_plan_module.compile_plan(scenario["slug"])
@@ -1047,6 +1050,8 @@ class RegistryContractTests(unittest.TestCase):
             "F98-R",
             # 2026-12-12: 민원 포털(civil-petition) DB 서버 db01 에서 운영자가 민원 표 재적재를 마무리하며 낡은 덤프의 시퀀스 맞춤 줄(sudo -u postgres psql, SELECT pg_catalog.setval('public.petition_petition_id_seq', <가장 최근 키 - 100000>, true))을 실행해 민원 신청만 petition_pkey 위반으로 503(RevenueCat 2022-11-23 재구성, F88-R 의 T 판, vmdb.lock 기존 모드 sequence-rewind 의 둘째 계약). 새 후보, 설계 강도 1단 고정 evaluation.
             "F88-P",
+            # 2026-12-12: SMS 전용 민원 포털(civil-petition-sms) DB 서버 dbsvr01 에서 운영자가 앱 계정 표 권한을 선언된 정의대로 정합화하는데 정의에 부서 표가 빠져(sudo -u postgres psql, REVOKE ALL ON ALL TABLES IN SCHEMA public FROM petition_app; GRANT SELECT, INSERT, UPDATE, DELETE ON <표 아홉> TO petition_app) 접수번호 조회, 부서별 통계, 민원 신청이 'permission denied for table department' 로 503(Inngest 2026-07-16 재구성, F96-R 과 같은 증상 다른 원인, vmdb.lock 새 모드 grant-reconcile 과 계약). 새 후보, 설계 강도 1단 고정 evaluation.
+            "F96-H",
             },
         )
         self.assertEqual(
@@ -1303,6 +1308,8 @@ class RegistryContractTests(unittest.TestCase):
             "F98-R",
             # 2026-12-12: 민원 포털(civil-petition) DB 서버 db01 에서 운영자가 민원 표 재적재를 마무리하며 낡은 덤프의 시퀀스 맞춤 줄(sudo -u postgres psql, SELECT pg_catalog.setval('public.petition_petition_id_seq', <가장 최근 키 - 100000>, true))을 실행해 민원 신청만 petition_pkey 위반으로 503(RevenueCat 2022-11-23 재구성, F88-R 의 T 판, vmdb.lock 기존 모드 sequence-rewind 의 둘째 계약). 새 후보, 설계 강도 1단 고정 evaluation.
             "F88-P",
+            # 2026-12-12: SMS 전용 민원 포털(civil-petition-sms) DB 서버 dbsvr01 에서 운영자가 앱 계정 표 권한을 선언된 정의대로 정합화하는데 정의에 부서 표가 빠져(sudo -u postgres psql, REVOKE ALL ON ALL TABLES IN SCHEMA public FROM petition_app; GRANT SELECT, INSERT, UPDATE, DELETE ON <표 아홉> TO petition_app) 접수번호 조회, 부서별 통계, 민원 신청이 'permission denied for table department' 로 503(Inngest 2026-07-16 재구성, F96-R 과 같은 증상 다른 원인, vmdb.lock 새 모드 grant-reconcile 과 계약). 새 후보, 설계 강도 1단 고정 evaluation.
+            "F96-H",
             ],
         )
         for scenario in self.catalog["scenarios"]:
@@ -1544,8 +1551,9 @@ class RegistryContractTests(unittest.TestCase):
         # 2026-12-10: F97-R(후보, 고정 evaluation, 민원 포털 운영자 백필 취소가 처리 이력 표를 보류 이름으로)이 끝에 붙어 F92-R 이 끝 5개에서 빠졌다.
         # 2026-12-11: F98-R(후보, 고정 evaluation, SMS 전용 민원 포털 운영자 DB 인증서 교체가 PostgreSQL 기동을 막음)이 끝에 붙어 F55-P 가 끝 5개에서 빠졌다.
         # 2026-12-12: F88-P(후보, 고정 evaluation, 민원 포털 운영자 민원 표 키 생성기 되돌림)가 끝에 붙어 F94-R 이 끝 5개에서 빠졌다.
+        # 2026-12-12: F96-H(후보, 고정 evaluation, SMS 전용 민원 포털 운영자 앱 계정 권한 정합화에서 부서 표 빠짐)가 끝에 붙어 F95-R 이 끝 5개에서 빠졌다.
         self.assertEqual(self.controllers["live_scenario_ids"][-5:],
-                         ["F95-R", "F96-R", "F97-R", "F98-R", "F88-P"])
+                         ["F96-R", "F97-R", "F98-R", "F88-P", "F96-H"])
 
     def test_every_live_primary_plan_binds_controller_levels_for_runtime_apply(self) -> None:
         catalog_by_id = {item["id"]: item for item in self.catalog["scenarios"]}

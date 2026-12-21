@@ -2096,6 +2096,18 @@
       "load_mode": "fixed",
       "injection_location": "civil-petition db01",
       "prerequisite": ""
+    },
+    {
+      "id": "F96-H",
+      "slug": "f96-h-civil-petition-sms-department-privileges-reconciled-away",
+      "profiles": [
+        "vmdb.lock"
+      ],
+      "readiness": "ready",
+      "stage": "candidate",
+      "load_mode": "fixed",
+      "injection_location": "civil-petition-sms dbsvr01",
+      "prerequisite": ""
     }
   ]
 }

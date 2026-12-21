@@ -113,7 +113,8 @@ total="$(jq '.scenarios | length' "$catalog")"
 # 2026-12-10: 164 → 165. F97-R(후보) 추가.
 # 2026-12-11: 165 → 166. F98-R(후보) 추가.
 # 2026-12-12: 166 → 167. F88-P(후보) 추가.
-[[ "$total" -eq 167 ]]
+# 2026-12-12: 167 → 168. F96-H(후보) 추가.
+[[ "$total" -eq 168 ]]
 # Internal consistency: ids, slugs and manifests track the catalog exactly, so
 # these are derived rather than pinned — a pinned copy is what went stale here
 # (the suite asserted 64 long after the catalog moved to 60, and failed silently
@@ -277,7 +278,8 @@ total="$(jq '.scenarios | length' "$catalog")"
 # 2026-12-10: ready 139→140. F97-R(민원 포털(civil-petition) DB 서버 db01 에서 운영자가 처리 이력 표에 색인을 더하는 온라인 백필을 손으로 시작했다가 취소하며 정리 단계에서 그림자 표 대신 살아 있는 표를 보류 이름으로 옮겨(sudo -u postgres psql, ALTER TABLE petition_history RENAME TO _petition_history_old) 민원 신청과 담당자 처리가 없는 relation 으로 503(GitHub 2026-07-24 재구성, F48-P 의 VM 판, vmdb.lock 새 모드 backfill-cancel 과 계약)) 추가.
 # 2026-12-11: ready 140→141. F98-R(SMS 전용 민원 포털(civil-petition-sms) DB 서버 dbsvr01 에서 운영자가 PostgreSQL TLS 인증서를 새 쌍으로 손으로 바꾸며 개인 키를 root 만 읽게 두고 재시작해 PostgreSQL 이 다시 뜨지 못하고 두 WAS 연결이 모두 거부, 포털 503, 500(Open Build Service 2023-02-23 재구성, vm.service 새 동작 certificate 와 첫 계약)) 후보 추가.
 # 2026-12-12: ready 141→142. F88-P(민원 포털(civil-petition) DB 서버 db01 에서 운영자가 낡은 덤프의 시퀀스 맞춤 줄로 민원 표 키 생성기를 되돌려 민원 신청만 기본 키 위반으로 503) 후보 추가.
-[[ "$(jq '[.scenarios[] | select(.readiness=="ready")] | length' "$catalog")" -eq 142 ]]
+# 2026-12-12: ready 142→143. F96-H(SMS 전용 민원 포털(civil-petition-sms) DB 서버 dbsvr01 에서 운영자가 앱 계정 표 권한을 부서 표가 빠진 선언 정의대로 정합화해(sudo -u postgres psql, REVOKE ALL ...; GRANT ...) 접수번호 조회, 부서별 통계, 민원 신청이 권한 없음으로 503, Inngest 2026-07-16 재구성, vmdb.lock 새 모드 grant-reconcile) 후보 추가.
+[[ "$(jq '[.scenarios[] | select(.readiness=="ready")] | length' "$catalog")" -eq 143 ]]
 [[ "$(jq '[.scenarios[] | select(.readiness=="parked")] | length' "$catalog")" -eq 20 ]]
 [[ "$(jq '[.scenarios[] | select(.readiness=="cut")] | length' "$catalog")" -eq 4 ]]
 [[ "$(jq '[.scenarios[] | select(.readiness=="blocked")] | length' "$catalog")" -eq 0 ]]
@@ -415,7 +417,8 @@ total="$(jq '.scenarios | length' "$catalog")"
 # 2026-12-10: 158 → 159. F97-R 이 설계 강도 1단 고정 evaluation(approved-fixed-f97-r)으로 들어왔다.
 # 2026-12-11: 159 → 160. F98-R 이 설계 강도 1단 고정 evaluation(approved-fixed-f98-r)으로 들어왔다.
 # 2026-12-12: 160 → 161. F88-P 가 설계 강도 1단 고정 evaluation(approved-fixed-f88-p)으로 들어왔다.
-[[ "$(jq '[.scenarios[] | select(.load_mode=="fixed")] | length' "$catalog")" -eq 161 ]]
+# 2026-12-12: 161 → 162. F96-H 가 설계 강도 1단 고정 evaluation(approved-fixed-f96-h)으로 들어왔다.
+[[ "$(jq '[.scenarios[] | select(.load_mode=="fixed")] | length' "$catalog")" -eq 162 ]]
 [[ "$(jq '[.scenarios[] | select(.load_mode=="no-load")] | length' "$catalog")" -eq 0 ]]
 # 2026-07-29: 알려진 profile 목록을 손으로 적어두던 것을 레지스트리에서 유도하도록
 # 바꿨다. 손으로 적힌 목록은 profile을 신설할 때마다 조용히 낡고, 그 결과가 0f40dd7의

@@ -140,6 +140,15 @@ CONTRACTS: dict[str, dict[str, Any]] = {
         "rewind_rows": 100000,
         "min_writes_per_min": 12,
     },
+    "F96-H": {
+        "host": "192.168.133.31",
+        "node": "dbsvr01",
+        "mode": "grant-reconcile",
+        "role": "petition_app",
+        "leave_out": "department",
+        "probe_index": "petition_receipt_no_key",
+        "min_reads_per_min": 60,
+    },
 }
 KEYS = {"host", "node", "unit", "description", "app_name", "table", "lock_mode", "runtime_seconds"}
 DROP_INDEX_KEYS = {"host", "node", "mode", "table", "index", "load_pct", "max_reads_per_min"}
@@ -155,8 +164,9 @@ EXPORT_PIN_KEYS = {"host", "node", "mode", "unit", "description", "app_name", "p
                    "min_pinned_rows", "max_reads_per_min", "runtime_seconds"}
 TABLE_DROP_KEYS = {"host", "node", "mode", "table", "probe_index", "min_reads_per_min"}
 BACKFILL_KEYS = {"host", "node", "mode", "table", "index_columns", "copy_rows", "min_writes_per_min"}
+GRANT_KEYS = {"host", "node", "mode", "role", "leave_out", "probe_index", "min_reads_per_min"}
 MODES = ("drop-index", "export", "sequence-rewind", "login-disable", "column-rename", "read-only-default",
-         "migration-queue", "export-pin", "table-drop", "backfill-cancel")
+         "migration-queue", "export-pin", "table-drop", "backfill-cancel", "grant-reconcile")
 
 
 # Mode drop-index (F81-R) since the lock-wait fix of 2026-12-10: preflight also refuses, last, while a client session has
@@ -445,6 +455,34 @@ def check_backfill_cancel(p: dict[str, Any]) -> list[str]:
             str(db.LONG_XACT_SECONDS)]
 
 
+# Mode grant-reconcile (added for F96-H, the modes above stay as they were): an operator reconciles the application
+# role's table privileges with a declared set, through the operator path. The operator logs in to the database VM and,
+# with `sudo -u postgres psql`, runs REVOKE ALL ON ALL TABLES IN SCHEMA public FROM <role>; GRANT SELECT, INSERT, UPDATE,
+# DELETE ON <every table but the left-out one> TO <role> as one command (vmdb_executor_common GRANT_BODY). Preflight
+# refuses unless the role holds every privilege on every table, the schema's tables are the known set, and the portal
+# reads through the probe index at the contract's rate now. The guard is armed first and grants everything back; cleanup
+# has the operator do it, and the executor does whatever is left as root. The state is read from the catalog.
+#
+# F96-H (Inngest 2026-07-16 rebuilt on the SMS testbed): the declared set leaves out the department table, so the role
+# loses every privilege on it. The receipt lookup (no login) and the department statistics join it, and a submission's
+# foreign key check reads it as its owner, the role: all three answer 503 within milliseconds ('permission denied for
+# table department'); lists, searches, staff work and logins run as before.
+def check_grant_reconcile(p: dict[str, Any]) -> list[str]:
+    vm.exact_keys(p, GRANT_KEYS, PROFILE_ID)
+    node = vm.vm_named(p, ("db",))
+    if node != vm.testbed_of(p).role_vm("db"):
+        raise ExecutorError("vmdb executors run on the testbed's database VM")
+    if p["role"] not in db.APP_ROLES:
+        raise ExecutorError(f"role must be one of {db.APP_ROLES}")
+    if p["leave_out"] not in db.GRANT_LEAVE_OUT:
+        raise ExecutorError(f"leave_out must be one of {db.GRANT_LEAVE_OUT}")
+    if p["probe_index"] not in db.GRANT_INDEXES:
+        raise ExecutorError(f"probe_index must be one of {db.GRANT_INDEXES}")
+    reads = vm.integer(p["min_reads_per_min"], "min_reads_per_min", 10, 3000)
+    return [p["role"], p["leave_out"], " ".join(db.GRANT_TABLES), p["probe_index"], str(reads),
+            str(db.GRANT_PROBE_SECONDS)]
+
+
 def check_parameters(p: dict[str, Any]) -> list[str]:
     if isinstance(p, dict) and "mode" in p:
         if p["mode"] not in MODES:
@@ -467,6 +505,8 @@ def check_parameters(p: dict[str, Any]) -> list[str]:
             return check_table_drop(p)
         if p["mode"] == "backfill-cancel":
             return check_backfill_cancel(p)
+        if p["mode"] == "grant-reconcile":
+            return check_grant_reconcile(p)
         return check_drop_index(p)
     vm.exact_keys(p, KEYS, PROFILE_ID)
     head = db.common_args(p)
@@ -510,6 +550,8 @@ def build_invocation(plan: dict[str, Any], action: str) -> tuple[list[str], byte
         return vm.vm_invocation(plan, action, p, db.TABLE_DROP_BODY, args, vm.operator_dispatch())
     if p.get("mode") == "backfill-cancel":
         return vm.vm_invocation(plan, action, p, db.BACKFILL_BODY, args, vm.operator_dispatch())
+    if p.get("mode") == "grant-reconcile":
+        return vm.vm_invocation(plan, action, p, db.GRANT_BODY, args, vm.operator_dispatch())
     return vm.vm_invocation(plan, action, p, db.NODE_BODY, args)
 
 

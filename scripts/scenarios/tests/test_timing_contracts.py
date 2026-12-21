@@ -165,8 +165,11 @@ class TimingContracts(unittest.TestCase):
 # F90-R, F96-R (2026-12-11, review fix05, tb-master): the same window as F97-R. Their operator DDL (RENAME COLUMN on
 # petition, DROP TABLE department CASCADE) would queue behind the 01:10 statistics batch, the 02:20-05:00 archive batch
 # and the 03:30 backup (queue notes, design sheets §9 and §15), so the fault interval stays inside 05:00-24:00.
+# F96-H (2026-12-12): 10:00, so that the fault (at most 20m) ends under the 9 o'clock load value, whose application log
+# watch tail still fits in the 30-minute cool-down (design sheet §9-2).
 EXPECTED_START_CAPS = {"F81-R": "06:40", "F86-R": "06:14", "F92-R": "07:00", "F97-R": "23:39", "F98-R": "23:39",
-                       "F88-P": "23:39", "F90-R": "23:39", "F96-R": "23:39"}
+                       "F88-P": "23:39", "F90-R": "23:39", "F96-R": "23:39",
+                       "F96-H": "10:00"}
 # Start-time floor (2026-12-10): the start of each allowed fault interval (queue note, design sheet): F92-R 05:10 (sheet
 # §9-2, after the 02:20-05:00 archive batch), F81-R 05:40 (sheet §0, after the 4 am k6 iteration that ends about 05:37),
 # F86-R 05:40 (sheet §9 injection 05:40-06:15).
@@ -174,8 +177,10 @@ EXPECTED_START_CAPS = {"F81-R": "06:40", "F86-R": "06:14", "F92-R": "07:00", "F9
 # F98-R (2026-12-11): 05:00, the end of the night batches (window 05:00-23:39 with the cap above).
 # F88-P (2026-12-12): 05:00, the end of the night batches (window 05:00-23:39 with the cap above).
 # F90-R, F96-R (2026-12-11): 05:00, the end of the night batches, as F97-R.
+# F96-H (2026-12-12): 05:00, the end of the night batches (window 05:00-10:00 with the cap above).
 EXPECTED_START_FLOORS = {"F81-R": "05:40", "F86-R": "05:40", "F92-R": "05:10", "F97-R": "05:00", "F98-R": "05:00",
-                         "F88-P": "05:00", "F90-R": "05:00", "F96-R": "05:00"}
+                         "F88-P": "05:00", "F90-R": "05:00", "F96-R": "05:00",
+                         "F96-H": "05:00"}
 KST = timezone(timedelta(hours=9))
 
 

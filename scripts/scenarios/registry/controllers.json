@@ -142,7 +142,8 @@
     "F96-R",
     "F97-R",
     "F98-R",
-    "F88-P"
+    "F88-P",
+    "F96-H"
   ],
   "controllers": {
     "F01-R": {
@@ -32455,6 +32456,198 @@
         "consecutive_ticks": 2,
         "timeout": "10m",
         "_note": "cleanup 은 운영자가 다시 로그인해 sudo -u postgres psql -X -d petition -c \"SELECT pg_catalog.setval('public.petition_petition_id_seq', <저장 값과 가장 최근 키 가운데 큰 값>, true)\" 를 치고, 운영자 세션이 실패했으면 실행기가 root 로 생성기를 앞으로만 세운 뒤 가드를 푼다. 다음 신청부터 키가 부딪히지 않아 바로 200 이다. entry_status 200 은 그 뒤의 첫 신청이다"
+      },
+      "cleanup": {
+        "required": true,
+        "order": "reverse",
+        "timeout": "10m"
+      },
+      "capture": {
+        "enabled": true,
+        "pre_window": "10m",
+        "post_window": "20m",
+        "model_snapshot": "/var/lib/lucida/ai-models/stream-anomaly/global/v1/model.json",
+        "create_golden_anomaly": false
+      }
+    },
+    "F96-H": {
+      "dispatcher_mode": "trusted",
+      "live_enabled": true,
+      "mode": "evaluation",
+      "tick_interval": "15s",
+      "settle_after_change": "30s",
+      "max_injection_duration": "20m",
+      "start_not_before_kst": "05:00",
+      "start_not_after_kst": "10:00",
+      "loadgen_restart_sensitive_recovery": [
+        "lookups-recovered"
+      ],
+      "preflight": [
+        "coordinator-clean",
+        "clean-window",
+        "baseline-traffic",
+        "target-health",
+        "vm-sms-entry-health"
+      ],
+      "baseline": {
+        "clean_window": "30m",
+        "required": [
+          {
+            "check": "coordinator-clean"
+          },
+          {
+            "check": "clean-window"
+          },
+          {
+            "check": "baseline-traffic"
+          },
+          {
+            "check": "target-health"
+          },
+          {
+            "check": "vm-sms-entry-health"
+          }
+        ]
+      },
+      "profile": {
+        "kind": "fixed",
+        "primary_ref": "vmdb.lock",
+        "companion_refs": [],
+        "approved_profile_id": "vmdb.lock",
+        "levels": [
+          {
+            "id": "approved-fixed-f96-h",
+            "parameters": {
+              "host": "192.168.133.31",
+              "node": "dbsvr01",
+              "mode": "grant-reconcile",
+              "role": "petition_app",
+              "leave_out": "department",
+              "probe_index": "petition_receipt_no_key",
+              "min_reads_per_min": 60
+            },
+            "min_hold": "10m",
+            "settle": "60s",
+            "timeout": "15m"
+          }
+        ]
+      },
+      "observations": [
+        {
+          "id": "entry_status",
+          "adapter": "http_probe",
+          "query_id": "http.entry_health",
+          "parameters": {
+            "domain": "civil-petition-sms"
+          },
+          "_note": "SMS 전용 민원 포털 상주 부하기(loadgen VM)의 마지막 민원 신청 상태. 정합화 뒤 신청은 민원 INSERT 의 부서 외래 키 검사(표 주인 petition_app 권한으로 도는 SELECT ... FOR KEY SHARE)가 'permission denied for table department' 로 거절되어 몇 ms 안에 503 이다. GRANT 와 REVOKE 는 표 잠금을 기다리지 않아 기다리는 꼴이 없으므로 0(10초 안에 응답 없음)은 웹 서버나 진입 경로가 죽었을 때만 나온다",
+          "freshness": "15s"
+        },
+        {
+          "id": "target_health",
+          "adapter": "http_probe",
+          "query_id": "http.target_health",
+          "freshness": "15s",
+          "_note": "전역 회복 조건(다른 테스트베드 진입). 이 시나리오는 건드리지 않는다"
+        },
+        {
+          "id": "submit_nonok_rate",
+          "adapter": "loadgen_summary",
+          "query_id": "loadgen.write_step_status_rate",
+          "parameters": {
+            "domain": "civil-petition-sms"
+          },
+          "_note": "상주 부하의 민원 신청(쓰기 단계 submit, baseline 여정 8%) 비정상 비율. 판정에 쓰지 않고 회복 조건과 기록에만 쓴다. 평시 약 0, 장애 중 거의 1.0(부서 외래 키 검사가 권한 없음으로 거절, 로컬 PostgreSQL 16 시험). 로그인(app_user)은 권한이 남아 가상 사용자가 장애 내내 신청을 보낸다",
+          "freshness": "30s"
+        },
+        {
+          "id": "lookup_nonok_rate",
+          "adapter": "loadgen_summary",
+          "query_id": "loadgen.read_step_status_rate",
+          "parameters": {
+            "domain": "civil-petition-sms"
+          },
+          "_note": "상주 부하의 접수번호 조회(읽기 단계 lookup, baseline 여정 30% 와 browse 여정 45%, 로그인 없음: SELECT 가 department 를 JOIN 해 부서 이름을 붙임) 비정상 비율. 로그인이 필요 없어 장애 중에도 가상 사용자가 조회를 계속 보낸다. 평시 창별 값은 없는 번호 1% 의 404 때문인데, 시작 시각 창의 가장 한가한 KST 5시에도 30초 창 조회가 약 190~200건이라 창별 최대가 약 0.04~0.05 다(F96-R 과 같은 관측). 권한이 없는 동안 1.0(없는 번호도 SELECT 가 먼저 거절되어 503)",
+          "freshness": "30s"
+        },
+        {
+          "id": "achieved_rps",
+          "adapter": "loadgen_summary",
+          "query_id": "loadgen.achieved_rps",
+          "parameters": {
+            "domain": "civil-petition-sms"
+          },
+          "freshness": "30s"
+        }
+      ],
+      "success": {
+        "all": [
+          {
+            "id": "lookups-failing",
+            "observation": "lookup_nonok_rate",
+            "op": "gte",
+            "value": 0.5,
+            "_note": "접수번호 조회가 부서 표 권한 없음(permission denied for table department)으로 503"
+          }
+        ],
+        "consecutive_ticks": 3,
+        "_note": "조회 SELECT 가 JOIN 하는 부서 표에 앱 계정 권한이 없으므로 조회는 모두 실패한다(설계 예상 1.0, 문턱 0.5 는 평시 창별 최대와 멀다). 조회는 로그인이 필요 없어 시작 시각 창의 가장 한가한 KST 5시 값(합계 약 16.5 rps)에도 30초 창에 약 190~200건, 창 끝 9시 값(합계 약 42.75 rps)에 약 510건이 들어온다. min_hold 10m 은 피해와 원인 흔적(dbsvr01 auth.log 감시의 운영자 sudo psql REVOKE/GRANT 줄, websvr01 접근 로그의 조회, 부서 통계, 신청 경로 5xx, 두 WAS 앱 로그와 PostgreSQL 로그 감시의 permission denied ERROR)이 쌓일 길이다"
+      },
+      "must_rule_out": {
+        "any": [
+          {
+            "id": "load-not-delivered",
+            "observation": "achieved_rps",
+            "op": "lt",
+            "value": 2.0,
+            "_note": "상주 부하 저점(KST 4시) 목표 5rps 의 40%. 부하가 실제로 끊겼을 때만 발화한다(빠른 503 은 도착률을 바꾸지 않는다)"
+          }
+        ],
+        "consecutive_ticks": 2
+      },
+      "abort": {
+        "any": [
+          {
+            "id": "entry-unreachable",
+            "observation": "entry_status",
+            "op": "eq",
+            "value": 0
+          }
+        ],
+        "consecutive_ticks": 2
+      },
+      "recovery": {
+        "all": [
+          {
+            "id": "target-recovered",
+            "observation": "target_health",
+            "op": "eq",
+            "value": 200
+          },
+          {
+            "id": "entry-recovered",
+            "observation": "entry_status",
+            "op": "eq",
+            "value": 200
+          },
+          {
+            "id": "submissions-recovered",
+            "observation": "submit_nonok_rate",
+            "op": "lt",
+            "value": 0.1,
+            "_note": "평시 신청 비정상은 약 0. 장애 중 값은 거의 1.0(부서 외래 키 검사 권한 없음)"
+          },
+          {
+            "id": "lookups-recovered",
+            "observation": "lookup_nonok_rate",
+            "op": "lt",
+            "value": 0.1,
+            "_note": "평시 창별 비정상 비율은 없는 번호 1% 때문에 시작 시각 창의 가장 한가한 KST 5시 30초 창에서 최대 약 0.04~0.05 라 0.1 과 멀다. 장애 중 값은 1.0"
+          }
+        ],
+        "consecutive_ticks": 2,
+        "timeout": "10m",
+        "_note": "cleanup 은 운영자가 다시 로그인해 sudo -u postgres psql -X -d petition -c \"GRANT ALL ON ALL TABLES IN SCHEMA public TO petition_app\" 를 치고, 운영자 세션이 실패했으면 실행기가 root 로 같은 문장을 친 뒤 카탈로그에서 빠진 권한이 0 인지 보고 가드를 푼다. GRANT 는 표 잠금을 기다리지 않고 권한은 다음 문장의 실행부터 검사되므로(PgJDBC 의 서버 쪽 준비된 문장도) 조회, 통계, 신청이 바로 200 이다. entry_status 200 은 그 뒤의 첫 신청이다"
       },
       "cleanup": {
         "required": true,

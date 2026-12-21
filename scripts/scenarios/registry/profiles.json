@@ -6197,7 +6197,8 @@
           "F92-R",
           "F96-R",
           "F97-R",
-          "F88-P"
+          "F88-P",
+          "F96-H"
         ]
       },
       "scenario_parameters": {
@@ -6299,6 +6300,15 @@
           "column": "petition_id",
           "rewind_rows": 100000,
           "min_writes_per_min": 12
+        },
+        "F96-H": {
+          "host": "192.168.133.31",
+          "node": "dbsvr01",
+          "mode": "grant-reconcile",
+          "role": "petition_app",
+          "leave_out": "department",
+          "probe_index": "petition_receipt_no_key",
+          "min_reads_per_min": 60
         }
       },
       "scenario_levels": {}

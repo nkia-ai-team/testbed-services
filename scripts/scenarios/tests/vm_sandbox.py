@@ -19,6 +19,7 @@ state as files and log every call:
   command runs in the background and the unit is active while it lives.
 - psql, conntrack, sysctl: just enough to answer the executors' queries (vmdb.lock drop-index: index-present, idx-scans;
   vmdb.lock export: the script on stdin, tup-ins; vmdb.lock login-disable: role-login, role-terminated;
+  vmdb.lock grant-reconcile: grant-missing;
   vmdb.lock column-rename: col-state; vmdb.lock read-only-default: ro-live, ro-file; vmdb.lock migration-queue:
   mig-waiting, mig-cancel, mig-column, the export's backends; the operator's DDL waiting for its lock behind a
   transaction, in a backend that outlives its client: ddl-blocker, ddl-waiting, ddl-terminate, ddl-stuck, ddl-done).
@@ -225,6 +226,18 @@ if [[ -z "${FAKE_DDL_BACKEND:-}" && -e "$VM_SANDBOX/ddl-blocker" ]]; then
   esac
 fi
 case "$sql" in
+  # vmdb.lock mode grant-reconcile: the table privileges the application role lacks are the file grant-missing (absent =
+  # 0, as installed); FAKE_GRANT_UNREADABLE for a catalog psql cannot read, FAKE_GRANT_TABLES for the schema's tables
+  # (default the ten of the portal), FAKE_GRANT_NO_ROLE for a role not in the cluster. The operator's reconciliation
+  # takes the left-out table's seven and the other nine tables' TRUNCATE, REFERENCES and TRIGGER (34); GRANT ALL gives
+  # them all back.
+  *"NOT has_table_privilege("*) if [[ -n "${FAKE_GRANT_UNREADABLE:-}" ]]; then exit 2; fi
+    cat "$VM_SANDBOX/grant-missing" 2>/dev/null || echo 0 ;;
+  *"string_agg(relname, ' ' ORDER BY relname) FROM pg_class"*) if [[ -n "${FAKE_GRANT_UNREADABLE:-}" ]]; then exit 2; fi
+    echo "${FAKE_GRANT_TABLES:-app_user batch_run department petition petition_answer petition_archive petition_attachment petition_history petition_history_archive stats_dept_monthly}" ;;
+  "SELECT count(*) FROM pg_roles WHERE rolname = "*) if [[ -n "${FAKE_GRANT_NO_ROLE:-}" ]]; then echo 0; else echo 1; fi ;;
+  "REVOKE ALL ON ALL TABLES IN SCHEMA public FROM "*"; GRANT SELECT, INSERT, UPDATE, DELETE ON "*) echo 34 >"$VM_SANDBOX/grant-missing"; printf 'REVOKE\nGRANT\n' ;;
+  "GRANT ALL ON ALL TABLES IN SCHEMA public TO "*) echo 0 >"$VM_SANDBOX/grant-missing"; echo GRANT ;;
   # vmdb.lock mode backfill-cancel: the names of petition_history are the file bf-names "<live>|<hold>|<shadow>"
   # (absent = 1|0|0, as installed); FAKE_BF_UNREADABLE for a catalog psql cannot read. The operator's CREATE TABLE of the
   # shadow, RENAME of the live table to the hold name and back, DROP of the shadow move the three fields; CREATE INDEX and
