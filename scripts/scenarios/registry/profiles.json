@@ -6320,10 +6320,31 @@
         "petition-db01",
         "petition-sms-dbsvr01"
       ],
-      "live_supported": false,
+      "live_supported": true,
       "default_queries": [
         "http.entry_health"
-      ]
+      ],
+      "parameter_contract": {
+        "allowed_scenarios": [
+          "F86-H"
+        ]
+      },
+      "scenario_parameters": {
+        "F86-H": {
+          "host": "192.168.127.41",
+          "node": "db01",
+          "mode": "slot-fill",
+          "unit": "legacy-import-match",
+          "description": "Legacy petition import duplicate check",
+          "app_name": "import-match",
+          "statement": "petition-title-scan",
+          "workers": 200,
+          "min_reads_per_min": 1500,
+          "min_available_mib": 2048,
+          "runtime_seconds": 1200
+        }
+      },
+      "scenario_levels": {}
     },
     "vmload.north_south": {
       "executor": "profiles/vmload_north_south_executor.py",

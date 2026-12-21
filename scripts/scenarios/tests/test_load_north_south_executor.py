@@ -97,6 +97,8 @@ class NorthSouthExecutorTests(unittest.TestCase):
                 "vmhost.job",
                 # 2026-11-30: F80-H — 민원 포털 DB 서버 db01 에서 운영자가 sudo systemctl stop postgresql@16-main 과 cleanup 의 start(운영자 ssh, sudo).
                 "vm.service",
+                # 2026-12-21: F86-H — 민원 포털 DB 서버 db01 에서 이름 붙은 유닛으로 이관 대조 작업(postgres 계정 psql 200, 연결 하나씩) 띄우기와 멈추기, 그 세션 끝내기.
+                "vmdb.workload",
             },
         )
 

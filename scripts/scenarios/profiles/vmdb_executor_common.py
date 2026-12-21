@@ -1390,3 +1390,104 @@ op_remove_script() {
   if n=$(missing) && [[ "$n" != 0 ]]; then op_line sudo -u postgres psql -X -d "$db" -c "$restore"; fi
 }
 '''
+
+
+# vmdb.workload mode slot-fill (added for F86-H, the plain workload mode stays as it was): a data job on the database VM
+# that runs many parallel sessions, each one connection that repeats one heavy read statement and never lets go. A named
+# transient unit (the contract's name and description, started as root like the other named jobs) runs `workers` psql
+# clients as the postgres account with the contract's application_name; each reads the statement followed by `\watch 1`
+# from stdin, so it keeps its one connection and runs the statement again a second after the last one ended. The job
+# does not lower its own parallelism when the server is full: a worker that cannot get a connection ends. With as many
+# workers as the server has connection slots (max_connections, the superuser's reserved slots included) the job takes
+# every slot the application is not holding at that moment, and the application's new connections are refused
+# ('sorry, too many clients already' or 'remaining connection slots are reserved ...'). The unit carries RuntimeMaxSec
+# (the contract's runtime) so it ends by itself if nothing stops it.
+#
+# Stopping the unit ends only the psql clients (the unit's control group); the backends live under the postmaster and
+# end once the statement they are on is done and its result cannot be sent. Until then every slot may still be taken,
+# also for the postgres account, so the take-back tries to end the job's sessions again and again for a while instead of
+# failing on its first refused connection. Nothing here signals a server process (signalling a backend from outside
+# makes the postmaster restart the whole server).
+#
+# What reaches 119 (no DPM, design §1): the unit's start and stop lines (syslog), about `workers` psql processes run by
+# postgres and as many postgres backends in the process sample, db01's CPU, and the server log lines of the refused
+# connections (FATAL, matched by the log monitor). The application's side: its refused new connections as
+# 'database access failed' ERROR and 503 outside a transaction, another 5xx for the transactional writes.
+#
+# Preflight measures whether the job will hurt (principle 9): the workers must reach the server's connection slots, the
+# server must have the memory for that many sessions, and the portal must look up receipts (petition_receipt_no_key) at
+# least at the contract's rate now: at a quiet hour the few connections the pools already hold serve most requests.
+SLOT_FILL_PROBE_SECONDS = 30
+SLOT_FILL_INDEX = "petition_receipt_no_key"
+
+# set -- <act> <unit> <description> <app name> <sql> <workers> <index> <min reads per minute> <probe seconds>
+#        <min available MiB> <runtime>
+SLOT_FILL_BODY = vm.UNIT_FUNCTIONS + br'''act="$1"; unit="$2"; description="$3"; app="$4"; sql="$5"; workers="$6"
+tindex="$7"; min_reads="$8"; probe="$9"; min_free="${10}"; runtime="${11}"
+job="$unit"
+db="${PETITION_DB:-petition}"
+pg_setpriv="${PG_SETPRIV:-setpriv}"
+probe="${SLOT_FILL_PROBE_SECONDS:-$probe}"
+end_tries="${SLOT_FILL_END_TRIES:-90}"
+end_pause="${SLOT_FILL_END_PAUSE:-2}"
+as_postgres() { "$pg_setpriv" --reuid=postgres --regid=postgres --init-groups --reset-env -- "$@"; }
+pq() { as_postgres psql -X -q -At -d "$db" -c "$1"; }
+end_sql="SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE application_name = '$app' AND pid <> pg_backend_pid()"
+# The job's sessions; empty when psql cannot get a connection (every slot taken), which state reads as ours.
+backends() { pq "SELECT count(*) FROM pg_stat_activity WHERE application_name = '$app' AND pid <> pg_backend_pid()" 2>/dev/null || true; }
+state() {
+  if unit_active || [[ "$(backends)" != 0 ]]; then echo ours; return 0; fi
+  echo default
+}
+available_mib() { awk '/^MemAvailable:/ { print int($2 / 1024) }' "${MEMINFO_FILE:-/proc/meminfo}"; }
+reads() { pq "SELECT coalesce(sum(idx_scan), 0) FROM pg_stat_user_indexes WHERE indexrelname = '$tindex'"; }
+check() {
+  local slots used free a b t0 t1 per_min
+  command -v psql >/dev/null
+  [[ "$(pq 'SELECT 1')" == 1 ]] || { echo "psql cannot reach $db" >&2; exit 1; }
+  if unit_active; then echo "$unit is already running" >&2; exit 1; fi
+  if [[ "$(backends)" != 0 ]]; then echo "a session named $app is already there" >&2; exit 1; fi
+  slots=$(pq "SELECT current_setting('max_connections')")
+  used=$(pq "SELECT count(*) FROM pg_stat_activity WHERE backend_type = 'client backend'")
+  [[ "$slots" =~ ^[0-9]+$ && "$used" =~ ^[0-9]+$ ]] || { echo "cannot read the connection slots" >&2; exit 1; }
+  if (( workers < slots )); then echo "$workers workers would leave some of the $slots connection slots free" >&2; exit 1; fi
+  # The lookup rate is read off this index; without it (dropped, or invalid) the count would stay 0.
+  [[ "$(pq "SELECT count(*) FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid WHERE c.relname = '$tindex' AND i.indisvalid")" == 1 ]] \
+    || { echo "no valid index $tindex to count the lookups by" >&2; exit 1; }
+  free=$(available_mib)
+  [[ "$free" =~ ^[0-9]+$ ]] || { echo "cannot read the available memory" >&2; exit 1; }
+  if (( free < min_free )); then echo "only ${free} MiB available (needs ${min_free} MiB for $workers sessions)" >&2; exit 1; fi
+  t0=$(date +%s%N); a=$(reads)
+  sleep "$probe"
+  b=$(reads); t1=$(date +%s%N)
+  per_min=$(( (b - a) * 60000000000 / (t1 - t0) ))
+  echo "connection slots $slots, client sessions $used, workers $workers, ${free} MiB available, reads through $tindex ${per_min}/min (at least ${min_reads}/min)" >&2
+  if (( per_min < min_reads )); then echo "the portal is too quiet now for its pools to run short; try at a busier hour" >&2; exit 1; fi
+}
+# The guard's undo (root): stop the unit, then end the job's sessions once a connection can be had again.
+undo_body() {
+  unit_undo
+  printf 'for _ in $(seq 1 %q); do\n' "$end_tries"
+  printf '  if n=$(%q --reuid=postgres --regid=postgres --init-groups --reset-env -- psql -X -q -At -d %q -c %q </dev/null 2>/dev/null); then\n' \
+    "$pg_setpriv" "$db" "$end_sql"
+  printf '    if [[ "$(%q --reuid=postgres --regid=postgres --init-groups --reset-env -- psql -X -q -At -d %q -c %q </dev/null 2>/dev/null)" == 0 ]]; then break; fi\n' \
+    "$pg_setpriv" "$db" "SELECT count(*) FROM pg_stat_activity WHERE application_name = '$app' AND pid <> pg_backend_pid()"
+  printf '  fi\n  sleep %q\ndone\n' "$end_pause"
+}
+apply() {
+  local line="$sql \\watch 1"
+  unit_start --property=RuntimeMaxSec="$runtime" /usr/bin/env PGAPPNAME="$app" "$pg_setpriv" --reuid=postgres --regid=postgres --init-groups -- \
+    /bin/bash -c 'for _ in $(seq 1 "$3"); do printf "%s\n" "$1" | psql -X -q -d "$2" >/dev/null 2>&1 & done; wait' match "$line" "$db" "$workers"
+  local _
+  for _ in $(seq 1 50); do if [[ "$(backends)" != 0 ]] || unit_active; then return 0; fi; sleep 0.2; done
+  unit_active
+}
+remove() {
+  local _
+  unit_stop
+  for _ in $(seq 1 "$end_tries"); do
+    if pq "$end_sql" >/dev/null 2>&1 && [[ "$(backends)" == 0 ]]; then return 0; fi
+    sleep "$end_pause"
+  done
+}
+'''

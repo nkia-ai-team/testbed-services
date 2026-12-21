@@ -4554,6 +4554,8 @@ else:
             "F88-P",
             # 2026-12-12: SMS 전용 민원 포털(civil-petition-sms) DB 서버 dbsvr01 에서 운영자가 앱 계정 표 권한을 선언된 정의대로 정합화하는데 정의에 부서 표가 빠져(sudo -u postgres psql, REVOKE ALL ON ALL TABLES IN SCHEMA public FROM petition_app; GRANT SELECT, INSERT, UPDATE, DELETE ON <표 아홉> TO petition_app) 접수번호 조회, 부서별 통계, 민원 신청이 'permission denied for table department' 로 503(Inngest 2026-07-16 재구성, F96-R 과 같은 증상 다른 원인, vmdb.lock 새 모드 grant-reconcile 과 계약). 새 후보, 설계 강도 1단 고정 evaluation.
             "F96-H",
+            # 2026-12-21: 민원 포털(civil-petition) DB 서버 db01 에서 이관 자료 중복 대조 작업(유닛 legacy-import-match)이 작업자 200 으로 PostgreSQL 연결 자리를 다 써 두 WAS 풀이 새 연결을 열지 못하고 포털 요청의 큰 몫이 5xx(트랜잭션 밖 경로는 503)(GitHub 2026-10-06 재구성, F86-R 과 같은 증상 다른 원인, vmdb.workload 새 모드 slot-fill 과 첫 계약). 새 후보, 설계 강도 1단 고정 evaluation.
+            "F86-H",
         }
         catalog = json.loads((ROOT / "catalog.json").read_text())
         actual = {row["id"] for row in catalog["scenarios"] if compiler.compile_plan(row["slug"])["live_allowed"]}
@@ -5127,9 +5129,6 @@ exec {env['OPSJOB_SYSTEMCTL']} "$@"
         "vmhost.firewall": ("T4-GUARD", {"host": "192.168.127.21", "node": "web01", "table": "web-guard",
                                          "rules": [{"hook": "output", "proto": "tcp", "dst": "192.168.125.0/24",
                                                     "dport": 8080, "verdict": "drop"}], "log_prefix": ""}),
-        "vmdb.workload": ("T4-GUARD", {"host": "192.168.127.41", "node": "db01", "unit": "monthly-report",
-                                       "description": "Monthly report", "app_name": "report",
-                                       "statement": "petition-title-scan", "sessions": 4, "runtime_seconds": 300}),
         "vmload.north_south": ("T4-GUARD", {"host": "192.168.127.10", "node": "loadgen", "unit": "surge-check",
                                             "target_rps": 60, "duration_seconds": 600, "seed": 7}),
     }
@@ -5172,6 +5171,10 @@ exec {env['OPSJOB_SYSTEMCTL']} "$@"
         "router.qdisc": ("T4-GUARD", {"host": "192.168.127.2", "node": "rt-core01", "device": "ens20", "kind": "rate",
                                       "delay_ms": 0, "jitter_ms": 0, "loss_percent": 0, "rate_kbit": 2000,
                                       "burst_kb": 32, "latency_ms": 50}),
+        # vmdb.workload: F86-H since 2026-12-21 (mode slot-fill on db01); the VM executor tests still vary this plain sample.
+        "vmdb.workload": ("T4-GUARD", {"host": "192.168.127.41", "node": "db01", "unit": "monthly-report",
+                                       "description": "Monthly report", "app_name": "report",
+                                       "statement": "petition-title-scan", "sessions": 4, "runtime_seconds": 300}),
         # vmlink.state: F72-H since 2026-11-27 (the router's DB side NIC); the VM executor tests still vary this sample.
         "vmlink.state": ("T4-GUARD", {"host": "192.168.122.1", "node": "pve66", "vmid": 202, "net": "net0"}),
         # vm.service: F80-H since 2026-11-30 (stop of postgresql@16-main on db01); the VM executor tests still vary this
@@ -5229,9 +5232,10 @@ exec {env['OPSJOB_SYSTEMCTL']} "$@"
         # 2026-11-27: router.qdisc(F82-R, civil-petition rt-core01, mode operator-rate) joins.
         # 2026-11-28: vmhost.job(F83-R, civil-petition db01, mode memload, reset from the 66 helper) joins.
         # 2026-11-30: vm.service(F80-H, civil-petition db01, action stop through the operator path) joins.
+        # 2026-12-21: vmdb.workload(F86-H, civil-petition db01, mode slot-fill) joins.
         self.assertEqual(set(on_node), {"host.firewall", "host.image", "host.job", "host.stress", "router.config",
                                         "vmhost.stress", "vmlink.state", "vmdb.lock", "router.qdisc", "vmhost.job",
-                                        "vm.service"})
+                                        "vm.service", "vmdb.workload"})
         # A node executor no scenario uses yet is checked with a contract of its own shape, as long as
         # the registry lets it run on a node. Once a scenario uses it, the catalog check above takes over.
         node_locations = {lid for lid, loc in self.LOCATIONS.items() if loc.get("node")}
@@ -9106,6 +9110,157 @@ truncate -s $(( off + bytes )) "$f"
         self.assertIn(b"no ", done.stderr)
         args[2] = str(real)
         self.assertEqual(vm_sandbox.node_call(program, ["check", *args], self.env).returncode, 0)
+
+
+    # ------------------------------------------------- vmdb.workload slot-fill (F86-H)
+
+    def slot_fill_env(self, **extra) -> dict:
+        meminfo = self.tmp / "meminfo"
+        meminfo.write_text("MemTotal:        8131800 kB\nMemAvailable:    5120000 kB\n")
+        return {**self.env, "MEMINFO_FILE": str(meminfo), "SLOT_FILL_PROBE_SECONDS": "1", "SLOT_FILL_END_PAUSE": "0.1",
+                "FAKE_IDX_STEP": "60", **extra}
+
+    def test_slot_fill_parameters(self) -> None:
+        """vmdb.workload mode slot-fill (F86-H): the contract's arguments, and every value outside the mode's bounds or
+        names is refused; the plain mode keeps its parameters (no contract uses it)."""
+        wl = self.module("vmdb.workload")
+        contract = wl.CONTRACTS["F86-H"]
+        self.assertEqual(wl.check_parameters(contract), [
+            "legacy-import-match", "Legacy petition import duplicate check", "import-match",
+            "SELECT count(*) FROM petition WHERE title LIKE '%' || md5(random()::text) || '%'", "200",
+            "petition_receipt_no_key", "1500", "30", "2048", "1200"])
+        self.assertIn("SELECT count(*) FROM petition WHERE title LIKE", wl.check_parameters(self.params("vmdb.workload"))[4])
+        for change in ({"mode": "flood"}, {"workers": 10}, {"workers": 1000}, {"statement": "DELETE FROM petition"},
+                       {"unit": "tb-import"}, {"app_name": "test-match"}, {"description": "Import for the testbed"},
+                       {"min_reads_per_min": 10}, {"min_available_mib": 100}, {"runtime_seconds": 60},
+                       {"host": "192.168.127.31", "node": "was01"}, {"sessions": 16}):
+            with self.subTest(change=change):
+                with self.assertRaises(ExecutorError):
+                    wl.check_parameters(dict(contract, **change))
+        without = dict(contract)
+        del without["workers"]
+        with self.assertRaises(ExecutorError):
+            wl.check_parameters(without)
+        # Nothing on the VM names the case (design principle 8).
+        with unittest.mock.patch.dict(wl.CONTRACTS, {"T4-CASE": contract}):
+            _, stdin = wl.build_invocation(vm_sandbox.plan("vmdb.workload", "T4-CASE", contract), "run")
+        self.assertNotIn(b"T4-CASE", stdin)
+        self.assertNotIn(b"F86-H", stdin)
+
+    def test_slot_fill_job_takes_the_slots_and_is_taken_back(self) -> None:
+        """vmdb.workload mode slot-fill (F86-H): preflight refuses a quiet portal (receipt lookups under the contract's
+        rate), too little memory, workers fewer than the server's slots, a missing lookup index or a session already
+        named like the job; run arms the guard and starts the named job, whose workers each read the statement with
+        \\watch 1 and keep one connection; cleanup stops the unit and ends the job's sessions, retrying while every slot
+        is still taken (psql refused), and the run recovers."""
+        wl = self.module("vmdb.workload")
+        params = json.loads(json.dumps(wl.CONTRACTS["F86-H"]))
+        env = self.slot_fill_env()
+        call = lambda action: vm_sandbox.runner_call(wl, "vmdb.workload", params, action, env)  # noqa: E731
+        env["FAKE_IDX_STEP"] = "5"
+        rc, _, err = call("preflight")
+        self.assertEqual(rc, 1)
+        self.assertIn("too quiet now", err)
+        env["FAKE_IDX_STEP"] = "60"
+        (self.tmp / "meminfo").write_text("MemAvailable:    1024000 kB\n")
+        rc, _, err = call("preflight")
+        self.assertEqual(rc, 1)
+        self.assertIn("MiB available (needs 2048 MiB", err)
+        (self.tmp / "meminfo").write_text("MemAvailable:    5120000 kB\n")
+        env["FAKE_MAX_CONNECTIONS"] = "300"
+        rc, _, err = call("preflight")
+        self.assertEqual(rc, 1)
+        self.assertIn("200 workers would leave some of the 300 connection slots free", err)
+        del env["FAKE_MAX_CONNECTIONS"]
+        (self.tmp / "index-present").write_text("0\n")
+        rc, _, err = call("preflight")
+        self.assertEqual(rc, 1)
+        self.assertIn("no valid index petition_receipt_no_key", err)
+        (self.tmp / "index-present").write_text("1\n")
+        (self.tmp / "backends").write_text("3\n")
+        rc, _, err = call("preflight")
+        self.assertEqual(rc, 1)
+        self.assertIn("a session named import-match is already there", err)
+        (self.tmp / "backends").write_text("0\n")
+        rc, _, err = call("preflight")
+        self.assertEqual(rc, 0, err)
+        self.assertRegex(err, r"connection slots 200, client sessions 0, workers 200, 5000 MiB available, "
+                              r"reads through petition_receipt_no_key \d+/min \(at least 1500/min\)")
+        self.assertFalse([l for l in vm_sandbox.logged(self.tmp, "unit-log") if l.startswith("start ")])
+        # Run needs the control connection.
+        self.assertEqual(call("run")[0], 1)
+        vm_sandbox.master(self.tmp, "192.168.127.41")
+        rc, _, err = call("run")
+        self.assertEqual(rc, 0, err)
+        start = [l for l in vm_sandbox.logged(self.tmp, "unit-log") if l.startswith("start ")][-1]
+        self.assertTrue(start.startswith("start legacy-import-match|Legacy petition import duplicate check|"
+                                         "RuntimeMaxSec=1200|/usr/bin/env PGAPPNAME=import-match "), start)
+        worker = "import-match|SELECT count(*) FROM petition WHERE title LIKE '%' || md5(random()::text) || '%' \\watch 1"
+        # 200 fake psql start in the background; a loaded host (heavy.sh caps CPU at two cores) may need many seconds.
+        for _ in range(600):
+            if vm_sandbox.logged(self.tmp, "psql-log").count(worker) >= 200:
+                break
+            time.sleep(0.1)
+        self.assertEqual(vm_sandbox.logged(self.tmp, "psql-log").count(worker), 200)
+        self.assertEqual(call("recovery")[0], 1)
+        self.assertEqual(call("run")[0], 1)  # idempotent: the job is there, a second run refuses
+        # Every slot is still taken for a few tries after the unit stops: cleanup keeps trying to end the sessions.
+        (self.tmp / "psql-refuse").write_text("3\n")
+        rc, _, err = call("cleanup")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual((self.tmp / "psql-refuse").read_text().strip(), "0")
+        self.assertTrue(any("pg_terminate_backend" in l and "application_name = 'import-match'" in l
+                            for l in vm_sandbox.logged(self.tmp, "psql-log")))
+        self.assertIn("ctl stop legacy-import-match.service", vm_sandbox.logged(self.tmp, "unit-log"))
+        self.assertEqual(call("recovery")[0], 0)
+        self.assertEqual(call("cleanup")[0], 0)  # nothing left
+
+    def test_slot_fill_is_taken_back_after_a_reboot_the_guard_and_leftovers(self) -> None:
+        """vmdb.workload mode slot-fill (F86-H), the cases the plain run and cleanup do not show: (1) a reboot of db01 ends
+        the unit and the sessions and wipes the guard's files: nothing is left, the run recovers and cleanup is a no-op;
+        (2) sessions named like the job are left with no unit (the unit ended, its sessions did not yet): the change is
+        still ours and cleanup ends them; (3) guard files left over from an earlier run with nothing changed do not stop
+        preflight, and the next run arms anew; (4) cleanup never comes: the guard stops the unit and ends the sessions
+        once psql gets a connection again."""
+        wl = self.module("vmdb.workload")
+        params = json.loads(json.dumps(wl.CONTRACTS["F86-H"]))
+        env = self.slot_fill_env()
+        call = lambda action: vm_sandbox.runner_call(wl, "vmdb.workload", params, action, env)  # noqa: E731
+        state = Path(self.env["OPSJOB_STATE_ROOT"])
+        job = "legacy-import-match"
+        vm_sandbox.master(self.tmp, "192.168.127.41")
+        # (1) A reboot: the unit and its sessions end, the guard's files go.
+        self.assertEqual(call("run")[0], 0)
+        for pidfile in (self.tmp / "units").glob("*.pid"):
+            try:
+                os.killpg(int(pidfile.read_text()), signal.SIGKILL)
+            except (ProcessLookupError, ValueError):
+                pass
+            pidfile.unlink()
+        (self.tmp / "backends").write_text("0\n")
+        for name in (f"{job}.undo", f"{job}.unit"):
+            (state / name).unlink(missing_ok=True)
+        self.assertEqual(call("recovery")[0], 0)
+        self.assertEqual(call("cleanup")[0], 0)
+        # (2) The unit is gone but sessions named like the job are left: ours until cleanup ends them.
+        (self.tmp / "backends").write_text("7\n")
+        self.assertEqual(call("recovery")[0], 1)
+        rc, _, err = call("cleanup")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(call("recovery")[0], 0)
+        # (3) Guard files left over with nothing changed: preflight still measures and passes, the next run arms anew.
+        (state / f"{job}.undo").write_text("#!/bin/bash\nexit 0\n")
+        rc, _, err = call("preflight")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(call("run")[0], 0)
+        undo = (state / f"{job}.undo").read_text()
+        self.assertIn("pg_terminate_backend", undo)
+        self.assertIn("stop legacy-import-match.service", undo)
+        # (4) Self-recovery: cleanup never comes; the first connections are still refused, the guard keeps trying.
+        (self.tmp / "psql-refuse").write_text("2\n")
+        self.assertEqual(node_guard_fakes.fire(self.env, job, extra_env=env).returncode, 0)
+        self.assertEqual((self.tmp / "backends").read_text().strip(), "0")
+        self.assertEqual(call("recovery")[0], 0)
 
 
 class SmsVmExecutorTests(unittest.TestCase):

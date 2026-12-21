@@ -2108,6 +2108,18 @@
       "load_mode": "fixed",
       "injection_location": "civil-petition-sms dbsvr01",
       "prerequisite": ""
+    },
+    {
+      "id": "F86-H",
+      "slug": "f86-h-petition-import-match-job-fills-db-connection-slots",
+      "profiles": [
+        "vmdb.workload"
+      ],
+      "readiness": "ready",
+      "stage": "candidate",
+      "load_mode": "fixed",
+      "injection_location": "civil-petition db01",
+      "prerequisite": ""
     }
   ]
 }

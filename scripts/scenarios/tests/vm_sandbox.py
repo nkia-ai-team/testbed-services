@@ -200,6 +200,16 @@ sql=""
 while (( $# )); do case "$1" in -c) sql="$2"; shift 2 ;; -d) shift 2 ;; -f) sql=$(cat "$2"); sql="${sql//$'\n'/ }"; shift 2 ;; *) shift ;; esac; done
 # vmdb.lock mode export: the job's script comes on stdin (psql reads a file of statements); every other call uses -c.
 if [[ -z "$sql" && ! -t 0 ]]; then sql=$(cat); sql="${sql//$'\n'/ }"; fi
+# vmdb.workload mode slot-fill: the file psql-refuse holds how many connections the server still refuses (every slot
+# taken, the postgres account's too); each refused call counts it down and ran no statement.
+if [[ -s "$VM_SANDBOX/psql-refuse" ]]; then
+  n=$(cat "$VM_SANDBOX/psql-refuse")
+  if (( n > 0 )); then
+    echo $(( n - 1 )) >"$VM_SANDBOX/psql-refuse"
+    echo 'psql: error: connection to server on socket "/var/run/postgresql/.s.PGSQL.5432" failed: FATAL:  sorry, too many clients already' >&2
+    exit 2
+  fi
+fi
 printf '%s|%s\n' "${PGAPPNAME:-}" "$sql" >>"$VM_SANDBOX/psql-log"
 # The operator's DDL (drop-index, column-rename, table-drop) behind a transaction that holds its table (the file
 # ddl-blocker): the statement waits for its lock in a server backend of its own (setsid) that outlives the client, as a
@@ -394,6 +404,10 @@ case "$sql" in
   *"count(*) FROM pg_stat_activity"*) cat "$VM_SANDBOX/backends" 2>/dev/null || echo 0 ;;
   *pg_terminate_backend*) echo 0 >"$VM_SANDBOX/backends"; echo 0 ;;
   *pg_sleep*) echo 1 >"$VM_SANDBOX/backends"; sleep 60 ;;
+  # vmdb.workload mode slot-fill: a worker's statement followed by \watch keeps its connection until it is ended;
+  # max_connections is FAKE_MAX_CONNECTIONS (absent = 200, as installed).
+  *'\watch 1'*) echo 1 >"$VM_SANDBOX/backends"; sleep 60 ;;
+  *"current_setting('max_connections')"*) echo "${FAKE_MAX_CONNECTIONS:-200}" ;;
   # vmdb.lock mode drop-index: one index whose presence is the file index-present (absent = present), its owning
   # constraint, its first column, a read counter that grows by FAKE_IDX_STEP per read, and a short full scan.
   *indisvalid*) cat "$VM_SANDBOX/index-present" 2>/dev/null || echo 1 ;;

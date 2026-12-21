@@ -94,6 +94,9 @@ PROFILE_PREFLIGHTS = {
     # An operator's service change on a server VM (action stop, F80-H): the inverse is the operator (or root, over the
     # management NIC the change never touches) starting the same unit again, after which the role's service is active.
     "vm.service": "host-placement-and-oob-recovery",
+    # A data job on the database VM (mode slot-fill, F86-H) is a named transient unit stopped over the management NIC;
+    # the job's sessions are then ended from the same connection, which the job never touches.
+    "vmdb.workload": "host-placement-and-oob-recovery",
     # The inverse of removing node images is loading the same images (same image IDs) back
     # from 109 docker over SSH, after which the restarted Deployment must have its pod again.
     "host.image": "kubernetes-recovery-capacity",

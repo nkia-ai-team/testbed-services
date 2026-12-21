@@ -319,7 +319,8 @@ class StageTests(unittest.TestCase):
         # 2026-12-12: 18 → 17. F94-R 정식 승격(녹화 case-f94-r-v4-0d11224d).
         # 2026-12-12: 17 → 16. F85-R 정식 승격(녹화 case-f85-r-v4-fd318e81).
         # 2026-12-21: 16 → 17. F96-H(SMS 전용 민원 포털 DB 서버에서 운영자가 앱 계정 표 권한을 부서 표가 빠진 정의대로 정합화해 조회, 부서별 통계, 신청이 권한 없음으로 503) 후보 추가(2026-12-12 작성, fix-05 뒤 rebase).
-        self.assertEqual(stages.count("candidate"), 17)
+        # 2026-12-21: 17 → 18. F86-H(민원 포털 DB 서버에서 이관 중복 대조 작업이 작업자 200 으로 DB 연결 자리를 다 써 두 WAS 풀이 새 연결을 열지 못하고 포털 요청의 큰 몫이 5xx(트랜잭션 밖 경로는 503)) 후보 추가.
+        self.assertEqual(stages.count("candidate"), 18)
 
 
 class RecordingQueueTests(unittest.TestCase):
