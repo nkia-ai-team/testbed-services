@@ -116,7 +116,8 @@ total="$(jq '.scenarios | length' "$catalog")"
 # 2026-12-12: 167 → 168. F96-H(후보) 추가.
 # 2026-12-21: 168 → 169. F86-H(후보) 추가.
 # 2026-12-21: 169 → 170. F86-P(후보) 추가.
-[[ "$total" -eq 170 ]]
+# 2026-12-22: 170 → 171. F94-P(후보) 추가.
+[[ "$total" -eq 171 ]]
 # Internal consistency: ids, slugs and manifests track the catalog exactly, so
 # these are derived rather than pinned — a pinned copy is what went stale here
 # (the suite asserted 64 long after the catalog moved to 60, and failed silently
@@ -283,7 +284,8 @@ total="$(jq '.scenarios | length' "$catalog")"
 # 2026-12-12: ready 142→143. F96-H(SMS 전용 민원 포털(civil-petition-sms) DB 서버 dbsvr01 에서 운영자가 앱 계정 표 권한을 부서 표가 빠진 선언 정의대로 정합화해(sudo -u postgres psql, REVOKE ALL ...; GRANT ...) 접수번호 조회, 부서별 통계, 민원 신청이 권한 없음으로 503, Inngest 2026-07-16 재구성, vmdb.lock 새 모드 grant-reconcile) 후보 추가.
 # 2026-12-21: ready 143→144. F86-H(민원 포털(civil-petition) DB 서버 db01 에서 이관 자료 중복 대조 작업이 작업자 200 으로 DB 연결 자리를 다 써 두 WAS 풀이 새 연결을 열지 못하고 포털 요청의 큰 몫이 5xx(트랜잭션 밖 경로는 503), GitHub 2026-10-06 재구성, vmdb.workload 새 모드 slot-fill) 후보 추가.
 # 2026-12-21: ready 144→145. F86-P(SMS 전용 민원 포털(civil-petition-sms) DB 서버 dbsvr01 에서 F86-H 와 같은 이관 자료 중복 대조 작업이 작업자 200 으로 DB 연결 자리를 다 써 두 WAS 풀이 새 연결을 열지 못하고 포털 요청의 큰 몫이 5xx, GitHub 2026-10-06 재구성, vmdb.workload slot-fill 둘째 계약) 후보 추가.
-[[ "$(jq '[.scenarios[] | select(.readiness=="ready")] | length' "$catalog")" -eq 145 ]]
+# 2026-12-22: ready 145→146. F94-P(민원 포털(civil-petition) 웹 서버 web01 에서 운영자가 Apache 균형기 줄에 failonstatus=404 forcerecovery=Off 를 넣어(timeout=30 자리) 앱의 정상 404 마다 WAS 가 30초씩 빠지고 두 WAS 가 함께 빠진 동안 포털 요청이 바로 503, F94-R 의 T 판, Spreedly 2022-03-28 재구성, vm.service 기존 동작 config 에 web01 계약) 후보 추가.
+[[ "$(jq '[.scenarios[] | select(.readiness=="ready")] | length' "$catalog")" -eq 146 ]]
 [[ "$(jq '[.scenarios[] | select(.readiness=="parked")] | length' "$catalog")" -eq 20 ]]
 [[ "$(jq '[.scenarios[] | select(.readiness=="cut")] | length' "$catalog")" -eq 4 ]]
 [[ "$(jq '[.scenarios[] | select(.readiness=="blocked")] | length' "$catalog")" -eq 0 ]]
@@ -424,7 +426,8 @@ total="$(jq '.scenarios | length' "$catalog")"
 # 2026-12-12: 161 → 162. F96-H 가 설계 강도 1단 고정 evaluation(approved-fixed-f96-h)으로 들어왔다.
 # 2026-12-21: 162 → 163. F86-H 가 설계 강도 1단 고정 evaluation(approved-fixed-f86-h)으로 들어왔다.
 # 2026-12-21: 163 → 164. F86-P 가 설계 강도 1단 고정 evaluation(approved-fixed-f86-p)으로 들어왔다.
-[[ "$(jq '[.scenarios[] | select(.load_mode=="fixed")] | length' "$catalog")" -eq 164 ]]
+# 2026-12-22: 164 → 165. F94-P 가 설계 강도 1단 고정 evaluation(approved-fixed-f94-p)으로 들어왔다.
+[[ "$(jq '[.scenarios[] | select(.load_mode=="fixed")] | length' "$catalog")" -eq 165 ]]
 [[ "$(jq '[.scenarios[] | select(.load_mode=="no-load")] | length' "$catalog")" -eq 0 ]]
 # 2026-07-29: 알려진 profile 목록을 손으로 적어두던 것을 레지스트리에서 유도하도록
 # 바꿨다. 손으로 적힌 목록은 profile을 신설할 때마다 조용히 낡고, 그 결과가 0f40dd7의

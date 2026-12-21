@@ -321,7 +321,8 @@ class StageTests(unittest.TestCase):
         # 2026-12-21: 16 → 17. F96-H(SMS 전용 민원 포털 DB 서버에서 운영자가 앱 계정 표 권한을 부서 표가 빠진 정의대로 정합화해 조회, 부서별 통계, 신청이 권한 없음으로 503) 후보 추가(2026-12-12 작성, fix-05 뒤 rebase).
         # 2026-12-21: 17 → 18. F86-H(민원 포털 DB 서버에서 이관 중복 대조 작업이 작업자 200 으로 DB 연결 자리를 다 써 두 WAS 풀이 새 연결을 열지 못하고 포털 요청의 큰 몫이 5xx(트랜잭션 밖 경로는 503)) 후보 추가.
         # 2026-12-21: 18 → 19. F86-P(SMS 전용 민원 포털 DB 서버에서 F86-H 와 같은 이관 중복 대조 작업이 작업자 200 으로 DB 연결 자리를 다 써 두 WAS 풀이 새 연결을 열지 못하고 포털 요청의 큰 몫이 5xx) 후보 추가.
-        self.assertEqual(stages.count("candidate"), 19)
+        # 2026-12-22: 19 → 20. F94-P(민원 포털 웹 서버에서 운영자가 Apache 균형기에 정상 404 에도 켜지는 차단 조건을 넣어 두 WAS 가 번갈아 빠지는 동안 포털 요청이 바로 503, F94-R 의 T 판) 후보 추가.
+        self.assertEqual(stages.count("candidate"), 20)
 
 
 class RecordingQueueTests(unittest.TestCase):

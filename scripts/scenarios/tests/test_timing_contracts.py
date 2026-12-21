@@ -171,6 +171,9 @@ class TimingContracts(unittest.TestCase):
 # rerun gate's span) end before the 21:41 load iteration lowers the rate under 75% of the day's shape (design sheet §9-2).
 # F86-P (2026-12-21): 21:14, F86-H's window on S (same job, same load shape; S iteration xx:41:16, the cap still ends the
 # recovery check before 21:41:16).
+# F94-P (2026-12-22): 23:00, so that the fault (at most 20m) and its recovery check end inside the 22:41 load iteration (50% of
+# the day's shape) and every start sits at 25% or more of the day's shape, where the breaker trips fast enough (design
+# sheet §9-2; F94-R's queue note window KST 09-23 on S).
 # F72-H (2026-12-12, recapture under the 77bb1be load): the fault interval and its recovery stay inside the 5 am k6 iteration
 # (about 05:37-06:37). A new iteration that starts while the database is unreachable loses its setup() search, falls back
 # to the seed receipt numbers, which the archive batch has moved, and the lookup 404s keep lookups-recovered from passing.
@@ -178,7 +181,7 @@ class TimingContracts(unittest.TestCase):
 # Cap 06:37 - 20m (max_injection_duration) - 10m (recovery timeout) - 2m margin; the run has no long probe.
 EXPECTED_START_CAPS = {"F72-H": "06:05", "F81-R": "06:40", "F86-R": "06:14", "F92-R": "07:00", "F97-R": "23:39",
                        "F98-R": "23:39", "F88-P": "23:39", "F90-R": "23:39", "F96-R": "23:39",
-                       "F96-H": "10:00", "F86-H": "21:14", "F86-P": "21:14"}
+                       "F96-H": "10:00", "F86-H": "21:14", "F86-P": "21:14", "F94-P": "23:00"}
 # Start-time floor (2026-12-10): the start of each allowed fault interval (queue note, design sheet): F92-R 05:10 (sheet
 # §9-2, after the 02:20-05:00 archive batch), F81-R 05:40 (sheet §0, after the 4 am k6 iteration that ends about 05:37),
 # F86-R 05:40 (sheet §9 injection 05:40-06:15).
@@ -190,6 +193,7 @@ EXPECTED_START_CAPS = {"F72-H": "06:05", "F81-R": "06:40", "F86-R": "06:14", "F9
 # F86-H (2026-12-21): 12:45, after the 12:41 load iteration whose rate (75% of the day's shape) lets the job's slot fill
 # fail lookups over the success threshold (design sheet §9-2, §9-3).
 # F86-P (2026-12-21): 12:45, F86-H's floor on S (after the 12:41:16 iteration).
+# F94-P (2026-12-22): 09:00, after the 08:41 load iteration (25% of the day's shape, baseline 11 + read 23 rps).
 # F72-H (2026-12-12): 05:40, after the 4 am k6 iteration ends at about 05:37 (as F81-R, F86-R).
 # Phase (2026-12-21, measured after ld-01 a99fc84 fixed the k6 OOM; kept as a fixed value, tb-master): the loadgen
 # journal "starting 1h k6 run" puts the iteration start at xx:41:18 on T (civil-petition: F72-H, F86-R) and xx:41:16 on S
@@ -198,7 +202,7 @@ EXPECTED_START_CAPS = {"F72-H": "06:05", "F81-R": "06:40", "F86-R": "06:14", "F9
 # iteration start, and the operator loadgen rerun gate (2 min margins) holds an injection that would contain it.
 EXPECTED_START_FLOORS = {"F72-H": "05:40", "F81-R": "05:40", "F86-R": "05:40", "F92-R": "05:10", "F97-R": "05:00",
                          "F98-R": "05:00", "F88-P": "05:00", "F90-R": "05:00", "F96-R": "05:00",
-                         "F96-H": "05:00", "F86-H": "12:45", "F86-P": "12:45"}
+                         "F96-H": "05:00", "F86-H": "12:45", "F86-P": "12:45", "F94-P": "09:00"}
 KST = timezone(timedelta(hours=9))
 
 
@@ -486,6 +490,9 @@ INVENTORY = SCENARIOS.parent.parent / "civil-petition" / "deploy" / "inventory"
 EXPECTED_RECEIVE_TAILS = {
     "F39-P": ["66b554a1-5bdd-4452-bbbf-ed2a24877701"],
     "F94-R": ["b5d1b809-bd0d-4217-b463-8a79092a5ce6"],
+    # F94-P (2026-12-22): F94-R's fault on web01, the same error log watch as F39-P (its auth.log watch tail, about 4 minutes
+    # in F39-P, stays under the 30-minute mark).
+    "F94-P": ["66b554a1-5bdd-4452-bbbf-ed2a24877701"],
     "F95-R": ["66b554a1-5bdd-4452-bbbf-ed2a24877701"],
 }
 

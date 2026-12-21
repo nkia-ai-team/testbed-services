@@ -4558,6 +4558,8 @@ else:
             "F86-H",
             # 2026-12-21: SMS 전용 민원 포털(civil-petition-sms) DB 서버 dbsvr01 에서 F86-H 와 같은 이관 자료 중복 대조 작업(유닛 legacy-import-match)이 작업자 200 으로 PostgreSQL 연결 자리를 다 써 두 WAS 풀이 새 연결을 열지 못하고 포털 요청의 큰 몫이 5xx(트랜잭션 밖 경로는 503)(GitHub 2026-10-06 재구성, F86-H 의 S 판, vmdb.workload slot-fill 둘째 계약). 새 후보, 설계 강도 1단 고정 evaluation.
             "F86-P",
+            # 2026-12-22: 민원 포털(civil-petition) 웹 서버 web01 에서 운영자가 Apache 균형기 줄에 failonstatus=404 forcerecovery=Off 를 넣어 앱의 정상 404 마다 WAS 가 30초씩 빠지고 둘 다 빠진 동안 웹 서버가 포털 요청에 바로 503(Spreedly 2022-03-28 재구성, F94-R 의 T 판, vm.service 기존 동작 config 에 web01 계약). 새 후보, 설계 강도 1단 고정 evaluation.
+            "F94-P",
         }
         catalog = json.loads((ROOT / "catalog.json").read_text())
         actual = {row["id"] for row in catalog["scenarios"] if compiler.compile_plan(row["slug"])["live_allowed"]}
@@ -8083,7 +8085,9 @@ kill $server
         # 2026-12-09: F55-P(rollout-add) 를 덧붙였다.
         # 2026-12-09: F94-R(config, websvr01) 을 덧붙였다.
         # 2026-12-11: F98-R(certificate, dbsvr01) 을 덧붙였다.
-        self.assertEqual(registry["parameter_contract"]["allowed_scenarios"], ["F80-H", "F84-R", "F87-R", "F39-P", "F55-P", "F94-R", "F98-R"])
+        # 2026-12-22: F94-P(config, web01, F94-R 의 T 판) 를 덧붙였다.
+        self.assertEqual(registry["parameter_contract"]["allowed_scenarios"],
+                         ["F80-H", "F84-R", "F87-R", "F39-P", "F55-P", "F94-R", "F98-R", "F94-P"])
         self.assertEqual(svc.check_parameters(params), ["postgresql@16-main", "stop", "-", "-", "-", "-", "-"])
         units = self.tmp / "units"
         units.mkdir(exist_ok=True)
@@ -9263,6 +9267,157 @@ truncate -s $(( off + bytes )) "$f"
         self.assertEqual(node_guard_fakes.fire(self.env, job, extra_env=env).returncode, 0)
         self.assertEqual((self.tmp / "backends").read_text().strip(), "0")
         self.assertEqual(call("recovery")[0], 0)
+
+    # ---------------------------------------------------------------- F94-P (vm.service config on web01, F94-R's T copy)
+
+    def test_f94p_contract_adds_a_breaker_condition_to_the_web01_balancer_and_puts_it_back(self) -> None:
+        """F94-P (2026-12-22, Spreedly 2022-03-28 rebuilt on web01, F94-R's fault on the T portal): the contract itself,
+        unpatched. vm.service action config on web01: the operator backs the site file up next to itself, writes an edited
+        copy in which the /petition/ ProxyPass line to the balancer carries failonstatus=404 forcerecovery=Off in place
+        of the balancer's timeout=30, copies it over the file and restarts apache2. Cleanup is the operator copying the
+        backup back and restarting again. Then the four ways a held change can end: a normal cleanup, a reboot that wiped
+        the guard's files (cleanup restores), the guard firing after the operator already put it back (nothing to do), a
+        backup left over from an earlier run (preflight and run refuse, cleanup takes it back), and cleanup that never
+        comes (the guard restores); root restores when the operator session cannot open."""
+        svc = load("vm_service_executor")
+        params = dict(svc.CONTRACTS["F94-P"])
+        registry = json.loads((ROOT / "registry" / "profiles.json").read_text())["profiles"]["vm.service"]
+        self.assertEqual(registry["scenario_parameters"]["F94-P"], params)
+        self.assertIn("F94-P", registry["parameter_contract"]["allowed_scenarios"])
+        conf_path = "/etc/apache2/sites-available/petition.conf"
+        old = '\tProxyPass        "/petition/" "balancer://wascluster/petition/" timeout=30'
+        new = old.replace(" timeout=30", " failonstatus=404 forcerecovery=Off")
+        self.assertNotIn("timeout", new)
+        self.assertEqual(svc.check_parameters(params), ["apache2", "config", conf_path, old, new, "-", "-"])
+        # The same line and the same arguments as F94-R; only the VM differs.
+        self.assertEqual({k: v for k, v in params.items() if k not in ("host", "node")},
+                         {k: v for k, v in svc.CONTRACTS["F94-R"].items() if k not in ("host", "node")})
+        # The line is the one render.py writes for the T web server (the balancer over was01 and was02, its wait for a
+        # usable member, no failure statuses), and the decoys' proxy line is the same line.
+        spec = importlib.util.spec_from_file_location("petition_render_f94p", vm_common.INVENTORY.parents[1] / "render.py")
+        render = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = render  # render.py 의 dataclass 가 자기 모듈을 찾는다
+        spec.loader.exec_module(render)
+        inv = json.loads(vm_common.INVENTORY.read_text())
+        web = next(h for h in inv["hosts"] if h["role"] == "web")
+        self.assertEqual(web["name"], "web01")
+        site = {f["dest"]: f["text"] for f in render.render_host(inv, web)["files"]}[conf_path]
+        self.assertEqual(site.splitlines().count(old), 1)
+        self.assertNotIn("failonstatus", site)
+        self.assertNotIn("forcerecovery", site)
+        self.assertIn('BalancerMember "http://192.168.125.11:8080" route=was01 connectiontimeout=3 retry=30', site)
+        self.assertIn('BalancerMember "http://192.168.125.12:8080" route=was02 connectiontimeout=3 retry=30', site)
+        self.assertEqual(load("operator_session").PROXY_LINE, old)
+        units = self.tmp / "units"
+        units.mkdir(exist_ok=True)
+        (units / "apache2.service-state").write_text("active\n")
+        conf = self.tmp / "etc" / "apache2" / "sites-available" / "petition.conf"
+        conf.parent.mkdir(parents=True)
+        original = site
+        conf.write_text(original)
+        changed = original.replace(old + "\n", new + "\n")
+        self.assertNotEqual(changed, original)
+        backup = Path(str(conf) + ".bak")
+        vm_sandbox.master(self.tmp, "192.168.127.21")
+        root = str(self.tmp)
+
+        def call(action: str) -> tuple[int, str]:
+            argv, stdin = svc.build_invocation(vm_sandbox.plan("vm.service", "F94-P", params), action)
+            self.assertNotIn(b"F94-P", stdin)
+            argv = [str(conf) if a == conf_path else a for a in argv]
+            done = subprocess.run(argv, input=stdin, env=self.env, capture_output=True, timeout=120)
+            return done.returncode, done.stderr.decode()
+
+        def operator_lines(before: int) -> list[str]:
+            return [l.replace(root, "{root}").split(" ; COMMAND=")[1] for l in vm_sandbox.logged(self.tmp, "sudo-syslog")[before:]
+                    if l.startswith(f"sysop : TTY=pts/0 ; PWD={root}/home ")]
+
+        def count() -> int:
+            return len(vm_sandbox.logged(self.tmp, "sudo-syslog"))
+
+        def back() -> None:
+            self.assertEqual(conf.read_text(), original)
+            self.assertFalse(backup.exists())
+
+        # (1) A normal run and cleanup through the operator.
+        self.assertEqual(call("preflight")[0], 0)
+        n = count()
+        rc, err = call("run")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(conf.read_text(), changed)
+        self.assertEqual(backup.read_text(), original)
+        self.assertEqual(operator_lines(n), [
+            "cp -p {root}/etc/apache2/sites-available/petition.conf {root}/etc/apache2/sites-available/petition.conf.bak",
+            f"awk -v m={old} -v r={new} $0 == m {{ print r; next }} {{ print }} {{root}}/etc/apache2/sites-available/petition.conf",
+            "cp {root}/home/petition.conf.new {root}/etc/apache2/sites-available/petition.conf",
+            "systemctl restart apache2",
+        ])
+        login = [l for l in vm_sandbox.logged(self.tmp, "ssh-log") if l.startswith("login ")][-1]
+        self.assertEqual(login.split(" opts=")[0], "login sysop@192.168.127.21 bind=192.168.122.21 tty=yes")
+        # A second run while the change is held is refused (the backup is there, the line is gone).
+        self.assertNotEqual(call("run")[0], 0)
+        self.assertEqual(conf.read_text(), changed)
+        n = count()
+        rc, err = call("cleanup")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(operator_lines(n), [
+            "cp {root}/etc/apache2/sites-available/petition.conf.bak {root}/etc/apache2/sites-available/petition.conf",
+            "systemctl restart apache2",
+            "rm -f {root}/etc/apache2/sites-available/petition.conf.bak"])
+        back()
+        self.assertFalse((self.tmp / "home" / "petition.conf.new").exists())  # the operator's own rm, no sudo line
+        self.assertEqual(call("recovery")[0], 0)
+        # (2) A reboot during the run wipes the guard's files; the file and its backup stay, so recovery waits and
+        # cleanup restores.
+        self.assertEqual(call("run")[0], 0)
+        for state_file in Path(self.env["OPSJOB_STATE_ROOT"]).glob("svc-apache2.*"):
+            state_file.unlink()
+        self.assertEqual(call("recovery")[0], 1)
+        rc, err = call("cleanup")
+        self.assertEqual(rc, 0, err)
+        back()
+        self.assertEqual(call("recovery")[0], 0)
+        # (3) The operator already put it back by hand when the guard fires: the guard does nothing.
+        self.assertEqual(call("run")[0], 0)
+        backup.replace(conf)
+        before = count()
+        self.assertEqual(self.fire("svc-apache2").returncode, 0)
+        self.assertEqual(count(), before)
+        back()
+        self.assertEqual(call("recovery")[0], 0)
+        self.assertEqual(call("cleanup")[0], 0)
+        # (4) A backup left over from an earlier run with the file as installed: preflight and run refuse, cleanup takes
+        # it back, and the next preflight passes.
+        backup.write_text(original)
+        self.assertNotEqual(call("preflight")[0], 0)
+        self.assertNotEqual(call("run")[0], 0)
+        self.assertEqual(conf.read_text(), original)
+        rc, err = call("cleanup")
+        self.assertEqual(rc, 0, err)
+        back()
+        self.assertEqual(call("preflight")[0], 0)
+        # Cleanup never comes: the guard's undo (root) copies the backup back and restarts apache2.
+        self.assertEqual(call("run")[0], 0)
+        self.assertEqual(self.fire("svc-apache2").returncode, 0)
+        back()
+        self.assertEqual(call("recovery")[0], 0)
+        # The operator session cannot open at cleanup: root restores the file.
+        self.assertEqual(call("run")[0], 0)
+        (self.tmp / "operator-down").touch()
+        rc, err = call("cleanup")
+        (self.tmp / "operator-down").unlink()
+        self.assertEqual(rc, 0, err)
+        back()
+        # The contract is exact: another status list, another VM or another action is refused.
+        with self.assertRaises(ExecutorError):
+            svc.validate("F94-P", dict(params, replace=new.replace("=404", "=503")), registry)
+        with self.assertRaises(ExecutorError):
+            svc.validate("F94-P", dict(params, host="192.168.133.11", node="websvr01"), registry)
+        with self.assertRaises(ExecutorError):
+            svc.validate("F94-P", dict(params, action="restart", file="-", match="-", replace="-"), registry)
+        # The other web config contracts keep their arguments.
+        self.assertEqual(svc.check_parameters(svc.CONTRACTS["F39-P"])[1], "config")
+        self.assertEqual(svc.check_parameters(svc.CONTRACTS["F94-R"])[1], "config")
 
 
 class SmsVmExecutorTests(unittest.TestCase):

@@ -2132,6 +2132,18 @@
       "load_mode": "fixed",
       "injection_location": "civil-petition-sms dbsvr01",
       "prerequisite": ""
+    },
+    {
+      "id": "F94-P",
+      "slug": "f94-p-petition-web-balancer-breaker-trips-on-404",
+      "profiles": [
+        "vm.service"
+      ],
+      "readiness": "ready",
+      "stage": "candidate",
+      "load_mode": "fixed",
+      "injection_location": "civil-petition web01",
+      "prerequisite": ""
     }
   ]
 }

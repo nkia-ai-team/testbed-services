@@ -691,5 +691,23 @@ def build_invocation(plan: dict[str, Any], action: str) -> tuple[list[str], byte
     vm.check_vm_location(instance, p)
     return vm.vm_invocation(plan, action, p, NODE_BODY + CERT_BODY, args, vm.operator_dispatch(vm.LANDED))
 
+
+# ---------------------------------------------------------------- config on the T web VM (F94-P)
+#
+# F94-P (added 2026-12-22 below everything else so the lines above, which other answer keys cite, stay where they
+# were): F94-R's change on the SMS + NMS portal's web VM (Spreedly 2022-03-28 rebuilt again). The operator writes the
+# same two balancer parameters in place of timeout=30 on the one ProxyPass line that hands /petition/ to the balancer
+# over was01 and was02 (action config, the same operator path), so the application's ordinary 404 (a receipt number
+# that does not exist) takes a healthy WAS out for its retry of 30 seconds and, while both are out, Apache answers
+# /petition/ with 503 at once without asking either WAS. The WAS, the database, the router and the links are
+# untouched. Cleanup is the operator copying the backup back and restarting apache2 again.
+CONTRACTS["F94-P"] = {
+    "host": "192.168.127.21", "node": "web01", "unit": "apache2", "action": "config",
+    "file": "/etc/apache2/sites-available/petition.conf",
+    "match": '\tProxyPass        "/petition/" "balancer://wascluster/petition/" timeout=30',
+    "replace": '\tProxyPass        "/petition/" "balancer://wascluster/petition/" failonstatus=404 forcerecovery=Off',
+    "release": "-", "release_sha256": "-",
+}
+
 if __name__ == "__main__":
     cli(PROFILE_ID, build_invocation, validate)
