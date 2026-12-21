@@ -50,8 +50,8 @@ if (READ_TARGET_RPS > 0) {
 
 export const options = {
     scenarios,
-    // 배경 부하라 개별 요청 실패로 실행을 실패시키지 않는다.
-    thresholds: {},
+    // 배경 부하라 개별 요청 실패로 실행을 실패시키지 않는다. 시스템 태그는 k6 v0.57.0 기본값에서 url, name 만 뺀다(줄 수를 지키려 한 줄에 둠): 접수번호, 검색어로 요청마다 값이 달라 태그 조합마다 시계열이 생기고 1시간 실행 안에 반복 수만큼 메모리가 쌓였다(12-12 T 부하기 k6 1.6G OOM). loadgen_monitor.py 가 읽는 status, error_code, scenario, check 와 사용자 태그 step 은 그대로다.
+    thresholds: {}, systemTags: ['proto', 'subproto', 'status', 'method', 'group', 'check', 'error', 'error_code', 'tls_version', 'scenario', 'service', 'expected_response'],
     // 접근 로그에 부하 도구 이름(k6 기본 User-Agent)이 남지 않게 흔한 브라우저 값을 쓴다(리뷰 지적 8).
     userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36',
     summaryTrendStats: ['avg', 'p(50)', 'p(95)', 'p(99)', 'max'],

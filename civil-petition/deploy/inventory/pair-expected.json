@@ -1,7 +1,7 @@
 {
  "loadgen_files": {
   "loadgen/entrypoint.sh": "229cd0513044aa12628b1bb73fad7d5042d167520d74ddc10ce02ddc38660fd1",
-  "loadgen/script.js": "ef7afab94300e31fbb4d9ed4bae5ddc2f4112c80456727f9ffd00df3b53a01a4"
+  "loadgen/script.js": "02c8e53056fbf7e93b9ca468a9d985df4aa04b692de884ee8e4f32ce71ff3ef5"
  },
  "pairs": [
   {

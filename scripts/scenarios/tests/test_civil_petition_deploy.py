@@ -945,6 +945,23 @@ kill "$hv" "$srv"
         self.assertIn("staffIndex = randInt(1, STAFF);", empty)  # 빈 함이면 다음 처리는 다른 부서 담당자로
         self.assertIn("staffLoggedIn = false;", empty)
 
+    def test_loadgen_system_tags_drop_url_and_name_but_keep_what_the_monitor_reads(self) -> None:
+        # url, name 은 요청마다 값이 달라(접수번호, 검색어) 태그 조합마다 시계열이 생기고 1시간 실행 안에 반복 수만큼
+        # 메모리가 쌓였다(12-12 T 부하기 k6 1.6G 시스템 OOM, 12-21 사용자 승인). 나머지는 k6 v0.57.0 기본값 그대로다.
+        script = (REPO / "civil-petition" / "loadgen" / "script.js").read_text()
+        match = re.search(r"^ {4}thresholds: \{\}, systemTags: \[([^\]]*)\],$", script, re.M)
+        self.assertIsNotNone(match, "options 의 systemTags 는 thresholds 와 같은 줄(정답지 줄 번호를 밀지 않게)")
+        tags = set(re.findall(r"'([a-z_]+)'", match.group(1)))
+        k6_default = {"proto", "subproto", "status", "method", "url", "name", "group", "check", "error",
+                      "error_code", "tls_version", "scenario", "service", "expected_response"}
+        self.assertEqual(tags, k6_default - {"url", "name"})
+        # 라이브 관측(loadgen_monitor.py)이 k6 샘플에서 읽는 태그는 모두 남는다. step 은 스크립트가 붙이는 사용자 태그라
+        # systemTags 와 무관하다.
+        monitor = (REPO / "scripts" / "scenarios" / "profiles" / "loadgen_monitor.py").read_text()
+        read = set(re.findall(r"tags(?:\.get\(|\[)\"([a-z_]+)\"", monitor))
+        self.assertTrue({"status", "error_code", "scenario", "check", "step"} <= read, read)
+        self.assertEqual(read - tags, {"step"})
+
     def test_was_pair_replicates_sessions_over_the_business_net(self) -> None:
         # 한 WAS 가 재시작하는 동안 웹이 고정 세션을 다른 WAS 로 넘겨도 로그인이 풀리지 않게(v4 T4U-WARHARM, 12-08 결정).
         was01 = file_of(self.t["was01"], "/etc/tomcat10/server.xml")
