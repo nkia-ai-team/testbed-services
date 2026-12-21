@@ -19188,7 +19188,7 @@
    "cause_ko": "db01 에서 다른 작업 유닛을 멈추려던 운영자가 포털이 쓰는 PostgreSQL 서비스를 적어 멈춤(sudo systemctl stop postgresql@16-main) → systemd 가 fast 종료로 열린 연결을 관리자 명령으로 끝내고 postmaster 가 끝남 → 192.168.126.11:5432 에 듣는 쪽이 없어 새 연결이 바로 거부됨 → was01, was02 가 몇 ms 안에 읽기 503, 신청과 처리 500 → 운영자가 다시 켤 때까지 web01 이 그 5xx 를 사용자에게 돌려줌.",
    "injection_summary_ko": "vm.service 실행기가 db01 에서 action stop(유닛 postgresql@16-main)으로 러너에서 돈다. preflight 는 db01(192.168.127.41)의 실행기 상시 관리 연결로 운영자 계정 홈이 있는지와 postgresql@16-main 이 떠 있는지 본다. run 은 서버 자기 되돌림 가드(표지가 남아 있으면 postgresql@16-main 을 띄움)를 먼저 건 뒤, 러너가 운영자 단말 주소에서 운영자 ssh 세션(키, pty)을 열어 'sudo systemctl stop postgresql@16-main' 을 친다. 10분 둔다. cleanup 은 둘째 운영자 세션이 'sudo systemctl start postgresql@16-main' 을 치고, 운영자 세션이 못 했으면 root 가 유닛을 띄운 뒤 표지를 지우고 가드를 푼다.",
    "user_impact_ko": "서비스가 멈춘 때부터 운영자가 다시 켤 때까지 포털 요청이 거의 모두 기다림 없이 곧바로 실패한다: 민원인은 로그인, 신청, 접수번호 조회, 내 민원 목록, 공개 민원 검색을 못 하고, 담당자는 함을 열거나 처리하지 못하며, 통계 화면도 실패한다(5xx). 정적 첫 화면은 뜬다. 멈출 때 진행 중이던 트랜잭션은 fast 종료에서 되돌려지고 커밋된 것은 잃지 않는다. 그 사이 신청은 잃는 것이 아니라 거절되어 사용자가 다시 한다. 상주 부하의 요청이 멈춘 내내 실패하고, 바쁜 시간일수록 그 수가 많다.",
-   "distinguishing_evidence_ko": "멈춤이 db01 에서 쳐지고 거기 남는다: db01 auth.log 감시에 운영자의 'sudo: sysop : TTY=pts/N ; ... ; COMMAND=/usr/bin/systemctl stop postgresql@16-main'(WARN, postgresql@16-main 에 stop, restart 를 친 sudo 줄은 평시에 없다)이 들어오고, 119 syslog(db01)에는 운영자 ssh 로그인, 같은 sudo 줄, 그 몇 초 안의 systemd 'Stopping postgresql@16-main.service', 'Deactivated successfully', 'Stopped postgresql@16-main.service' 가 있으며 커널 OOM 줄과 postgresql@16-main 유닛 자신의 실패 줄은 없다(정지 동안 DB 에 붙는 다른 작업, 곧 표 통계 타이머 pg-table-stats 같은 것이 돌면 그 유닛의 'Failed with result 'exit-code'' 줄이 남을 수 있는데, 정지의 결과이지 원인이 아니다). 녹화 앞 구간에 조용한 PostgreSQL 로그 감시에는 열린 풀 연결마다 'FATAL: terminating connection due to administrator command' 가 들어오고, 'the database system is shutting down' 도 들어올 수 있다. db01 은 살아 있다: ICMP 가 내려간 채로 있지 않고(평시처럼 한 표본씩 0 이 날 수 있다) SMS 보고가 이어지며, 메모리와 CPU 는 오르지 않는다(postgres 가 쓰던 만큼 내려갈 수 있다). 그런데 postgres 프로세스가 프로세스 표본에서 모두 사라지고 db01 listen 수가 녹화 앞 구간보다 준다. 이어서 was01, was02 가 'database access failed' 와 'Connection refused'(앱 DB 기다림 상한의 시간 초과가 아니라 즉시)를 남기고, 연결 표본에서 WAS → 5432 연결이 사라지며, Tomcat 과 web01 접근 로그가 5xx 로 바뀐다. 라우터 포트와 DB 쪽 링크는 올라간 채이고 라우터에 설정 명령이 없다.",
+   "distinguishing_evidence_ko": "멈춤이 db01 에서 쳐지고 거기 남는다: db01 auth.log 감시에 운영자의 'sudo: sysop : TTY=pts/N ; ... ; COMMAND=/usr/bin/systemctl stop postgresql@16-main'(WARN, postgresql@16-main 에 stop, restart 를 친 sudo 줄은 평시에 없다)이 들어오고, 119 syslog(db01)에는 운영자 ssh 로그인, 같은 sudo 줄, 그 몇 초 안의 systemd 'Stopping postgresql@16-main.service', 'Deactivated successfully', 'Stopped postgresql@16-main.service' 가 있으며 커널 OOM 줄과 postgresql@16-main 유닛 자신의 실패 줄은 없다(정지 동안 DB 에 붙는 다른 작업, 곧 표 통계 타이머 pg-table-stats 같은 것이 돌면 그 유닛의 'Failed with result 'exit-code'' 줄이 남을 수 있는데, 정지의 결과이지 원인이 아니다). 녹화 앞 구간에 조용한 PostgreSQL 로그 감시에는 'FATAL: terminating connection due to administrator command' 가 한 줄 이상(여러 줄) 들어오고, 'the database system is shutting down' 도 들어올 수 있다. db01 은 살아 있다: ICMP 가 내려간 채로 있지 않고(평시처럼 한 표본씩 0 이 날 수 있다) SMS 보고가 이어지며, 메모리와 CPU 는 오르지 않는다(postgres 가 쓰던 만큼 내려갈 수 있다). 그런데 postgres 프로세스가 프로세스 표본에서 모두 사라지고 db01 listen 수가 녹화 앞 구간보다 준다. 이어서 was01, was02 가 'database access failed' 와 'Connection refused'(앱 DB 기다림 상한의 시간 초과가 아니라 즉시)를 남기고, 연결 표본에서 WAS → 5432 연결이 사라지며, Tomcat 과 web01 접근 로그가 5xx 로 바뀐다. 라우터 포트와 DB 쪽 링크는 올라간 채이고 라우터에 설정 명령이 없다.",
    "injected_fault": {
     "profile": "vm.service",
     "companions": [],
@@ -22293,6 +22293,154 @@
      "미끼: 이 도메인의 웹 서버 설정 재적용 미끼는 같은 ProxyPass 줄의 timeout 값만 바꾼다(실패 조건 인자 없음). 이 시나리오는 web01 이 정답이고 두 WAS 가 부분 점수 대상이라 러너가 세 서버를 장애 경로로 보아 이 도메인의 미끼(웹 설정 재적용, WAR 재배포)가 그 서버들에 가지 않는다",
      "원본 사례: Spreedly 2022-03-28(하류 게이트웨이 앞 서킷브레이커가 잘못된 설정으로 의도보다 낮은 문턱에서 작동해 일부 고객 요청이 503, 'We discovered an errant configuration in the Circuit Breaker and took steps to address it, returning systems to normal operation.')",
      "대조: F94-R 은 같은 장애의 SMS 전용 포털 판, F64-R, F64-P 는 같은 원본의 쿠버네티스 resilience4j 느린 호출 임계 판이다. F39-P 는 같은 web01 의 같은 줄에서 대상 주소가 틀린 장애, F55-P 는 WAS 의 요청 한도 필터, F95-R 은 라우터 포트 내림이다"
+    ]
+   }
+  },
+  "F80-Q": {
+   "title": "During routine work an operator logs in to the SMS-only civil-petition portal's database VM dbsvr01 to stop a job unit there (the table statistics snapshot, pg-table-stats) and types 'sudo systemctl stop postgresql@16-main' instead, stopping the PostgreSQL service the portal runs on: open connections end with 'terminating connection due to administrator command', nothing listens on 5432 any more and the portal answers 5xx within milliseconds until the operator starts the service again",
+   "description": "The SMS-only civil-petition portal is a three-tier VM testbed watched by SMS agents only (no NMS, no syslog forwarding; each server's /var/log/syslog is read by a log watch that keeps lines with error, failed or warn words): Apache httpd on websvr01 (192.168.131.11) proxies /petition/ to Tomcat on wassvr01 and wassvr02 (192.168.131.21, .22), whose Spring application reaches PostgreSQL 16 on dbsvr01 (192.168.131.31:5432, unit postgresql@16-main) on the same business network with a Tomcat JDBC pool (minIdle 5, maxActive 40, maxWait 3 s, PgJDBC connect and login timeouts 3 s). An operator account (sysop) logs in to dbsvr01 several times a day for read-only checks ('sudo systemctl status postgresql@16-main', 'sudo tail' of the PostgreSQL log). This time, during maintenance, the operator logs in from the operator terminal to stop a job unit on dbsvr01 (the rebuild assumes the half-hourly table statistics snapshot pg-table-stats, which does run on dbsvr01) and names the database unit instead: 'sudo systemctl stop postgresql@16-main'. What the operator meant to stop is not in the data. systemd stops the cluster with a fast shutdown: every backend ends with 'FATAL: terminating connection due to administrator command' (about five pool connections per WAS), connection attempts during the moment of shutdown may get 'FATAL: the database system is shutting down', and once the postmaster has exited nothing listens on 5432 and the kernel refuses every new connection with a TCP reset. Every portal function needs the database: read paths answer 'database unavailable' within milliseconds with 'Connection refused', submission and staff processing fail when their transaction cannot get a connection, and websvr01 returns those server errors to the people using the portal. dbsvr01 itself stays up: it keeps answering ping and reporting to SMS, its memory and CPU do not rise (they may fall by what the PostgreSQL processes used), only the PostgreSQL processes and their listening sockets are gone. The systemd lines of the stop stay on dbsvr01 (they carry none of the syslog watch's words); the operator's sudo line reaches 119 through the auth.log watch. About ten minutes later the operator logs in again and starts the service; PostgreSQL accepts connections within seconds and the pools reconnect on the next request.",
+   "cause": "An operator on dbsvr01 who meant to stop another job unit names the PostgreSQL service the portal runs on instead (sudo systemctl stop postgresql@16-main) → systemd shuts the cluster down fast: open connections are terminated by administrator command and the postmaster exits → nothing listens on 192.168.131.31:5432, new connections are refused at once → wassvr01 and wassvr02 answer server errors on reads, submission and processing within milliseconds → websvr01 returns those 5xx to the portal's visitors until the operator starts the service again.",
+   "injection_summary": "The vm.service executor runs in the runner with action stop on dbsvr01 (unit postgresql@16-main). Preflight, over the executor's always-open management connection to dbsvr01 (192.168.133.31), checks that the operator account has a home and that postgresql@16-main is active. Run arms the server's self-undo guard first (start postgresql@16-main when the change's marker is still there), then the runner opens an operator ssh session from the operator terminal address (key, pty) and types 'sudo systemctl stop postgresql@16-main'. The change is held for 10 minutes. Cleanup is a second operator session typing 'sudo systemctl start postgresql@16-main'; root starts the unit if the operator session could not, removes the marker and disarms the guard. The same executor action and arguments as F80-H; only the server differs.",
+   "user_impact": "From the moment the service stops until the operator starts it again, almost every portal request fails at once, without waiting: citizens cannot log in, submit a petition, look up a receipt, list their petitions or search public petitions, staff cannot open their inbox or process petitions, and the statistics page fails (5xx). The static front page still loads. Transactions in flight at the stop are rolled back by the fast shutdown; nothing committed is lost. Submissions during the outage are refused, not lost; people retry. The resident load's requests fail for the whole stop, more of them at busy hours.",
+   "distinguishing_evidence": "The stop is typed on dbsvr01 and reaches 119 from there: the auth.log watch on dbsvr01 gets the operator's 'sudo: sysop : TTY=pts/N ; ... ; COMMAND=/usr/bin/systemctl stop postgresql@16-main' (WARN; no sudo line that stops or restarts postgresql@16-main appears on ordinary days, the operator's ordinary dbsvr01 lines are status, tail and read-only checks). This testbed does not forward syslog, so the operator's login and systemd's stop lines for postgresql@16-main are not in 119, and the syslog watch, which keeps error, failed and warn lines, gets no kernel OOM line and no failure line of postgresql@16-main itself (another job on dbsvr01 that connects to the database, such as the pg-table-stats timer, may run while PostgreSQL is stopped and leave its own 'Failed with result 'exit-code'' line there; that is a consequence of the stop, not its cause). The PostgreSQL log watch, silent in the recording's pre-window, gets one or more (several) 'FATAL: terminating connection due to administrator command' lines, and may get 'the database system is shutting down'. dbsvr01 stays up otherwise: ICMP does not stay down (a single 0 sample can occur as on ordinary days), SMS reports continue and memory and CPU do not rise (they may fall by what the postgres processes used), while all postgres processes, the long-running postmaster included, vanish from the process sample and dbsvr01's listening sockets drop below the pre-window count. Then wassvr01 and wassvr02 log 'database access failed' with 'Connection refused' together (immediate, not a time-out at the application's database wait limit), the WAS-to-5432 connections disappear from the connection sample, and the Tomcat and websvr01 access logs turn to server errors (5xx). Neither WAS has a configuration or deployment sudo line before the failures start, their java processes keep their pids, and the refused address in the application lines is the database server's right port 192.168.131.31:5432.",
+   "domain": "civil-petition-sms",
+   "class": "B",
+   "observation_domains": [
+    "SMS"
+   ],
+   "root_cause": {
+    "target_kind": "node",
+    "target_id": "ef2e9ef9-936c-4a8e-afc8-b4e1a19b715d",
+    "trigger_target_id": null,
+    "mechanism": "결함 보유 대상은 SMS 전용 민원 포털 DB 서버 dbsvr01 의 PostgreSQL 서비스(유닛 postgresql@16-main)를 멈춘 운영자의 명령이다. 운영자 sysop 이 운영자 단말에서 dbsvr01 에 로그인해 같은 서버의 다른 작업 유닛(재구성은 표 통계 작업 pg-table-stats 로 가정)을 멈추려다 'sudo systemctl stop postgresql@16-main' 을 쳤고, 그 유닛이 포털이 쓰는 유일한 DB 다. systemd 는 pg_ctlcluster 로 fast 종료를 해 열린 연결(WAS 마다 풀 연결 약 5)을 'terminating connection due to administrator command' 로 끝내고, postmaster 가 끝나면 5432 에 듣는 쪽이 없어 새 연결이 TCP 재설정으로 바로 거부된다. 서버(커널, 망)와 PostgreSQL 설정, 앱, 웹 서버는 바뀌지 않는다(서버 CPU 와 메모리는 오르지 않고 postgres 가 쓰던 만큼 내려갈 수 있다). 원칙 6: 증상을 낸 WAS 와 웹 서버가 아니고, 스스로 죽은 것도 아닌 DB 를 멈추게 한 운영자 명령이 원인이다. 원본 사후 보고(GitLab.com 2024-09-03, 사고 대응 통화 중 운영자가 다른 클러스터를 멈추려던 'sudo service patroni stop' 을 운영 Postgres 클러스터 역할에 보내 GitLab.com 전체가 약 20분 닿지 못하고 사용자는 503 을 봄, 실수를 알아채고 서비스를 다시 켬)와 같은 층위, 곧 '운영자가 운영 DB 서비스를 멈춘 명령' 이 정답이다. 같은 원본과 같은 실행기 동작을 SMS + NMS 테스트베드 db01 에 쓴 F80-H 의 S 판이다(관제 범위만 다르다). 장부의 정답 위치는 서버(노드)가 아니라 그 서버의 DB 서비스(DB 인스턴스)다. 이 도메인에는 DB 대상(DPM)이 없고 관제 대상이 서버 단위라 F80-H, F80-P 와 같은 층위로 target_id 는 dbsvr01 SMS 서버 대상 번호이고 채점 입도는 node 다(PostgreSQL 로그 감시 대상과 auth.log 감시 대상은 원인 자리 대상으로 accept 에 둔다). 근본과 계기가 같은 곳(dbsvr01 의 PostgreSQL 유닛)이라 trigger_target_id 는 비운다. 관제 데이터로의 도달 경로(S 는 syslog 를 보내지 않는다): ① dbsvr01 auth.log 감시(WARN)의 운영자 sudo 줄 'COMMAND=/usr/bin/systemctl stop postgresql@16-main' ② PostgreSQL 로그 감시의 'terminating connection due to administrator command' FATAL('the database system is shutting down' 은 있을 수도 없을 수도) ③ 프로세스 표본에서 늘 있던 postmaster 를 포함한 postgres 사라짐, dbsvr01 listen 수 감소, 연결 표본의 WAS → 5432 사라짐, dbsvr01 은 ICMP 가 내려간 채로 있지 않고(평시처럼 한 표본씩 0 이 날 수 있다) 보고가 이어지며 메모리, CPU 가 오르지 않음 ④ syslog 감시에 커널 OOM 줄과 postgresql@16-main 유닛 자신의 실패 줄이 없음(정지 동안 돈 다른 작업 유닛의 실패 줄은 결과로 남을 수 있다) ⑤ wassvr01, wassvr02 앱 로그의 'database access failed' 와 'Connection refused', 접근 로그 5xx. systemd 의 유닛 멈춤 줄과 운영자 ssh 로그인 줄은 dbsvr01 안에만 남고 119 에 오지 않는다. 운영자가 무엇을 멈추려 했는지(의도, 재구성의 가정은 pg-table-stats)는 데이터에 없어 요구하지 않는다.",
+    "code_anchor": [
+     "scripts/scenarios/profiles/vm_service_executor.py:722-725 (CONTRACTS, F80-Q, stop — 주입 계약: dbsvr01 postgresql@16-main 멈춤, F80-H 와 자리만 다름)",
+     "scripts/scenarios/profiles/vm_service_executor.py:160 (op_apply_script, stop — 운영자 세션이 치는 줄 'sudo systemctl stop <unit>')",
+     "scripts/scenarios/profiles/vm_service_executor.py:176 (op_remove_script, stop — cleanup 의 운영자 'sudo systemctl start <unit>')",
+     "civil-petition/deploy/steps/db.sh:32 (restart_enabled postgresql@16-main — Ubuntu 패키지 유닛, ExecStop 은 pg_ctlcluster -m fast stop)",
+     "civil-petition/deploy/templates/db/listen.conf:2-3 (listen_addresses, port — localhost 와 업무 주소 192.168.131.31 의 5432 에서 듣는다)",
+     "civil-petition/deploy/templates/db/logging.conf:7-8 (stderr 를 /var/log/postgresql/postgresql-16-main.log 로 — 종료 때 백엔드의 FATAL 줄이 이 파일에 남는다)",
+     "civil-petition/deploy/monitoring/log-monitors.json:15-20 (syslog 감시 errorPattern, fatalPattern, warnPattern — S 는 syslog 를 보내지 않고 이 파일 감시만 있어 유닛 멈춤 줄('Stopping', 'Stopped')은 패턴에 맞지 않는다)",
+     "civil-petition/deploy/monitoring/log-monitors.json:23-26 (auth-log warnPattern 'sudo:.*COMMAND' — 운영자 sudo 줄이 WARN 으로 119 에 간다)",
+     "civil-petition/deploy/monitoring/log-monitors.json:74-78 (postgresql 감시 fatalPattern 'PANIC|FATAL')",
+     "civil-petition/deploy/render.py:450 (jdbc_url, db_addr — WAS 의 JDBC 주소가 dbsvr01 업무 주소 192.168.131.31:5432)",
+     "civil-petition/deploy/templates/was/petition-context.xml:9-15 (Resource, maxActive, maxWait, testOnBorrow — Tomcat JDBC 풀: minIdle 5, maxActive 40, maxWait 3초, PgJDBC connectTimeout, loginTimeout 3초)",
+     "civil-petition/petition-web/src/main/java/com/civilpetition/web/ApiExceptionHandler.java:23-26 (DataAccessException, log.error, SERVICE_UNAVAILABLE — DB 오류는 'database access failed' ERROR 와 503)",
+     "civil-petition/petition-web/src/main/java/com/civilpetition/web/PetitionRepository.java:29 (Transactional — 신청과 처리는 트랜잭션을 열 때 연결을 못 얻으면 다른 5xx 가 될 수 있다)",
+     "scripts/scenarios/profiles/operator_session.py:57-65 (ROLE_CHECKS — 평시 운영자 점검이 DB 서버에서 sudo systemctl status, sudo tail 을 친다)",
+     "civil-petition/deploy/templates/db/pg-table-stats.timer:5 (OnCalendar *:05,35 — DB 서버에서 30분마다 도는 표 통계 작업, 재구성이 가정한 운영자의 원래 대상)"
+    ],
+    "infra_anchor": "DB 서버 dbsvr01(업무 192.168.131.31, 관리 192.168.133.31, 4 vCPU, 메모리 8GB, 데이터 디스크 /pgdata). PostgreSQL 16 Ubuntu 패키지, 유닛 postgresql@16-main(ExecStop pg_ctlcluster -m fast), listen localhost 와 192.168.131.31:5432, max_connections 200. 운영자 계정 sysop. S 는 syslog 를 보내지 않고 SMS 로그 감시가 auth.log(sudo COMMAND 줄을 WARN), /var/log/syslog(error, failed, warn 낱말 줄만), PostgreSQL 로그(ERROR, FATAL, WARNING)를 tail. 평시(2026-12-22 03시 KST 조회): dbsvr01 ICMP 24시간 내내 1, CPU 24시간 4.6~36.0%, 메모리 사용률 1.53~2.22%, listen 수 24시간 7 고정, ESTABLISHED 16~25, postgres 프로세스 표본당 16(1시간 표본 60회, pid 16), postmaster pid 509259 하루 그대로, 연결 표본의 dbsvr01 쪽 5432 들어온 연결 WAS 마다 표본당 5, dbsvr01 auth.log 감시 하루 약 165~260줄(sudo COMMAND 8~44줄, 'systemctl status postgresql@16-main' 4~11줄, postgresql@16-main stop 12일 0줄, restart 는 시나리오 실행 날 12-11, 12-12 의 각 2줄뿐), PostgreSQL 로그 감시 줄은 12-11, 12-12 시나리오 실행 날뿐(12-12 F98-R 재시작 때 'terminating connection due to administrator command' 10줄), syslog 감시 평시 줄은 fwupd 와 update-notifier 꼴뿐, 두 WAS 앱 로그 ERROR 는 시나리오 없는 날 0줄."
+   },
+   "must_support": [
+    "dbsvr01 auth.log 감시(WARN)에 운영자 sysop 의 sudo 줄 'COMMAND=/usr/bin/systemctl stop postgresql@16-main'(TTY=pts/N)이 실패가 시작되는 무렵에 있다. postgresql@16-main 에 stop, restart 를 친 sudo 줄은 평시에 없다(평시 dbsvr01 의 sudo 줄은 systemctl status, tail 같은 읽기 점검)",
+    "PostgreSQL 로그 감시(녹화 앞 구간 0 근처)에 'FATAL: terminating connection due to administrator command' 가 한 줄 이상(여러 줄) 들어오고, 'the database system is shutting down' 도 들어올 수 있다(짧은 종료 창의 연결 시도에 달림)",
+    "그 뒤 cleanup 까지 프로세스 표본에서 늘 있던 postmaster 를 포함해 postgres 프로세스가 모두 사라지고, dbsvr01 listen 수(sms.netstat.listen_count)가 녹화 앞 구간보다 줄며, 연결 표본에서 WAS 의 java → 192.168.131.31:5432 ESTABLISHED 가 사라진다",
+    "wassvr01, wassvr02 앱 로그(petition.log) 감시에 'database access failed' ERROR 와 'Connection refused' 를 담은 줄이 같은 때 두 서버에서 함께 시작되고, 멈춤 순간에는 'terminating connection due to administrator command' 를 담은 ERROR 도 있을 수 있다. 녹화 앞 구간에 두 서버 앱 로그 ERROR 는 0 근처다",
+    "websvr01 접근 로그 감시와 두 WAS 의 Tomcat 접근 로그 감시에 /petition/api 요청의 5xx 줄이 cleanup 무렵까지 이어진다(줄 본문 시각으로 읽는다)",
+    "dbsvr01 은 내내 살아 있고 서버 자원이 치솟지 않는다: sms.server.icmp_status 가 내려간 채로 있지 않고(평시처럼 한 표본씩 0 이 날 수 있다), SMS 보고(CPU, 메모리 표본)가 끊기지 않으며, 재부팅 흔적(sms.server.last_boot_time 변화)이 없다. 메모리 사용률과 CPU 는 녹화 앞 구간(pre_window)보다 오르지 않는다(postgres 프로세스가 빠진 만큼 내려갈 수 있다)"
+   ],
+   "must_rule_out": [
+    "커널 OOM 이 PostgreSQL 을 죽인 것이 아님(F80-P): 멈춤 앞에 dbsvr01 메모리 급등이 없고, syslog 감시에 커널 'Out of memory', 'oom-kill' 줄과 postgresql@16-main 의 'Failed with result' 줄이 없으며, 대신 운영자 sudo stop 줄과 관리자 명령 종료 FATAL('terminating connection due to administrator command')이 있다",
+    "PostgreSQL 재시작이나 기동 실패가 아님(F98-R, F87-R): dbsvr01 auth.log 감시에 postgresql@16-main 을 restart 한 sudo 줄과 설정, 인증서 파일을 바꾸는 sudo 줄(cp, sed, awk, openssl 꼴)이 장애 앞에 없고, syslog 감시에 'Failed to start postgresql@16-main' 꼴 줄이 없으며, PostgreSQL 로그 감시에 접속 규칙 거절('no pg_hba.conf entry')이나 키 파일 오류 FATAL 이 없다. 두 WAS 가 함께 거부된다",
+    "DB 서버 다운이나 먹통이 아님: dbsvr01 ICMP 가 내려간 채로 있지 않고(평시처럼 한 표본씩 0 이 날 수 있다) SMS 보고, 프로세스 표본이 이어지며, 재부팅 흔적(last_boot_time 바뀜)이 없고, WAS 오류는 앱 DB 기다림 상한의 시간 초과가 아니라 바로 난 연결 거부다",
+    "WAS 배포나 설정 변경(데이터소스 롤아웃, WAR 교체, tomcat10 재시작)이 아님(F84-R, 미끼): 두 WAS auth.log 감시에 설정 파일을 바꾸거나 tomcat10 을 재시작한 sudo 줄이 장애 시작 앞에 없고 java pid 가 그대로이며 두 서버가 같은 때 함께 실패한다. 앱 원인 줄이 가리키는 곳이 DB 서버의 맞는 포트 192.168.131.31:5432 이고 dbsvr01 쪽에서 듣는 소켓과 postgres 프로세스가 사라졌다(F84-R 은 'Connection to 192.168.131.31:5433 refused' 이고 dbsvr01 은 그대로다)",
+    "DB 과부하, 연결 자리 고갈, 느린 질의, 잠금 대기가 아님(F86-P, F81-R, F92-R): 오류가 기다린 끝의 시간 초과(풀 기다림 상한, 느린 요청 WARN)나 연결 자리 거절 FATAL 이 아니라 바로 난 연결 거부이고 dbsvr01 CPU 가 앞서 오르지 않는다"
+   ],
+   "beyond_data": {
+    "detail": "What the operator meant to stop (the rebuild assumes the table statistics snapshot unit pg-table-stats on the same server) and why the database unit was named instead; on this testbed also the systemd lines of the stop and the operator's login, which stay on dbsvr01",
+    "missing_data": "the operator's intent and any change ticket; the shell history beyond the sudo line; dbsvr01's journal and syslog lines without error, failed or warn words (no syslog forwarding on this testbed); the load generator's step results and request rates",
+    "confirmed_by": "the executor contract (vm_service_executor.py CONTRACTS F80-Q), the operator session the runner opened, and the runner's load summary"
+   },
+   "beyond_data_ko": {
+    "detail": "운영자가 무엇을 멈추려 했는지(재구성은 같은 서버의 표 통계 작업 유닛 pg-table-stats 로 가정)와 왜 DB 유닛을 적었는지. 이 테스트베드에서는 멈춤의 systemd 줄과 운영자 로그인 줄도 dbsvr01 안에만 남는다",
+    "missing_data": "운영자의 의도와 변경 기록, sudo 줄 밖의 셸 기록, error, failed, warn 낱말이 없는 dbsvr01 저널과 syslog 줄(이 테스트베드는 syslog 를 보내지 않는다), 부하 생성기의 단계별 결과와 요청률",
+    "confirmed_by": "실행기 계약(vm_service_executor.py CONTRACTS F80-Q), 러너가 연 운영자 세션, 러너 부하 요약"
+   },
+   "difficulty": "medium",
+   "related_scenarios": {
+    "contrast_with": [
+     "F80-H (같은 운영자 명령과 같은 실행기 동작을 SMS + NMS 테스트베드 db01 에: T 는 syslog 전달로 운영자 로그인과 systemd 'Stopping', 'Stopped' 줄이 119 에 있고 라우터와 NMS 가 있다. F80-Q 는 원인 쪽 흔적이 auth.log 감시의 sudo 줄, PostgreSQL FATAL, 프로세스와 listen 사라짐뿐이다)",
+     "F80-P (같은 dbsvr01, 같은 'PostgreSQL 이 멈춰 즉시 연결 거부, 포털 전면 5xx' 증상: 작업이 메모리를 다 써 커널 OOM 이 PostgreSQL 을 죽임. F80-Q 는 메모리 급등과 OOM 줄이 없고 운영자 sudo stop 줄과 관리자 명령 종료 FATAL 이 있다)",
+     "F98-R (같은 dbsvr01, 운영자 줄 뒤 PostgreSQL 이 없어 포털 5xx: 인증서 쌍 교체 뒤 재시작이 기동 실패. F98-R 은 openssl, sed 와 restart sudo 줄, 'Failed with result' 유닛 실패 줄, 키 파일 FATAL 이 있고 F80-Q 는 stop 한 줄뿐이다)",
+     "F87-R (같은 dbsvr01 운영자 변경 뒤 포털 5xx: pg_hba 를 좁혀 wassvr02 만 'no pg_hba.conf entry' 로 거절, PostgreSQL 은 떠 있다. F80-Q 는 두 WAS 가 함께 'Connection refused' 이고 postgres 가 사라진다)",
+     "F84-R (같은 'Connection refused' 로 포털 전면 5xx: 두 WAS 데이터소스를 없는 포트로 배포. F84-R 은 WAS 쪽 sudo 줄과 tomcat10 재시작, dbsvr01 의 postgres 는 그대로다)"
+    ]
+   },
+   "scoring": {
+    "granularity": "node",
+    "accept": [
+     "dbsvr01",
+     "ef2e9ef9-936c-4a8e-afc8-b4e1a19b715d",
+     "0fb375aa-e758-4101-a680-6cfb43b719a1",
+     "a1bd301a-14d5-4c64-88a8-16cbd5290834",
+     "cde238a9-e0dd-46c0-970e-4cac780eba04",
+     "fb2b26aa-3056-4c45-a0c9-eea0d766271e"
+    ],
+    "partial": [
+     "610ae17d-ae99-4bb0-8153-66eb0645253f",
+     "wassvr01",
+     "ad2f807f-49ec-4527-bb88-9325bdeb4a9b",
+     "wassvr02",
+     "ae050ba5-a15b-45d9-a346-f947ffe1a764",
+     "websvr01",
+     "dc676773-1fe4-4aae-899f-966f6677d37a"
+    ]
+   },
+   "title_ko": "SMS 전용 민원 포털 DB 서버 dbsvr01 에서 운영자가 점검 중 다른 작업 유닛(표 통계 작업 pg-table-stats)을 멈추려다 'sudo systemctl stop postgresql@16-main' 을 쳐 포털이 쓰는 PostgreSQL 서비스를 멈춤: 열린 연결이 'terminating connection due to administrator command' 로 끝나고 5432 에 듣는 쪽이 없어, 운영자가 다시 켤 때까지 포털이 몇 ms 안에 5xx 를 낸다",
+   "description_ko": "SMS 전용 민원 포털은 SMS 에이전트로만 관제되는 VM 3계층 테스트베드다(NMS 없음, syslog 전달 없음, 서버마다 /var/log/syslog 를 error, failed, warn 낱말 줄만 싣는 로그 감시가 읽는다). websvr01(192.168.131.11)의 Apache httpd 가 /petition/ 을 wassvr01, wassvr02(192.168.131.21, .22)의 Tomcat 으로 넘기고, Spring 앱은 같은 업무망에서 Tomcat JDBC 풀(minIdle 5, maxActive 40, maxWait 3초, PgJDBC 연결과 로그인 상한 3초)로 dbsvr01 의 PostgreSQL 16(192.168.131.31:5432, 유닛 postgresql@16-main)에 붙는다. 운영자 계정(sysop)은 하루에도 여러 번 dbsvr01 에 로그인해 읽기만 하는 점검('sudo systemctl status postgresql@16-main', PostgreSQL 로그 'sudo tail')을 한다. 이번에는 점검 작업 중 운영자가 운영자 단말에서 로그인해 dbsvr01 의 작업 유닛 하나(재구성은 dbsvr01 에서 30분마다 실제로 도는 표 통계 작업 pg-table-stats 로 가정)를 멈추려다 DB 유닛을 적어 'sudo systemctl stop postgresql@16-main' 을 친다. 무엇을 멈추려 했는지는 데이터에 없다. systemd 는 fast 종료로 클러스터를 멈춘다: 백엔드마다 'FATAL: terminating connection due to administrator command'(WAS 마다 풀 연결 약 5)를 남기고, 종료 순간의 연결 시도는 'FATAL: the database system is shutting down' 을 받을 수 있으며, postmaster 가 끝나면 5432 에 듣는 쪽이 없어 커널이 새 연결을 TCP 재설정으로 바로 거부한다. 포털 기능은 모두 DB 가 필요하다: 읽기 경로는 몇 ms 안에 'database unavailable' 과 'Connection refused' 를, 신청과 담당자 처리는 트랜잭션이 연결을 얻지 못해 실패하고, websvr01 이 그 서버 오류를 포털 사용자에게 돌려준다. dbsvr01 자체는 살아 있다: 핑과 SMS 보고가 이어지고 메모리, CPU 는 오르지 않으며(PostgreSQL 이 쓰던 만큼 내려갈 수 있다), PostgreSQL 프로세스와 듣는 소켓만 사라진다. 멈춤의 systemd 줄은 감시 낱말이 없어 dbsvr01 안에만 남고, 운영자의 sudo 줄은 auth.log 감시로 119 에 간다. 약 10분 뒤 운영자가 다시 로그인해 서비스를 켜면 PostgreSQL 이 몇 초 안에 연결을 받고 풀이 다음 요청에서 다시 연결한다.",
+   "cause_ko": "dbsvr01 에서 다른 작업 유닛을 멈추려던 운영자가 포털이 쓰는 PostgreSQL 서비스를 적어 멈춤(sudo systemctl stop postgresql@16-main) → systemd 가 fast 종료로 열린 연결을 관리자 명령으로 끝내고 postmaster 가 끝남 → 192.168.131.31:5432 에 듣는 쪽이 없어 새 연결이 바로 거부됨 → wassvr01, wassvr02 가 몇 ms 안에 읽기, 신청, 처리 모두 서버 오류 → 운영자가 다시 켤 때까지 websvr01 이 그 5xx 를 사용자에게 돌려줌.",
+   "injection_summary_ko": "vm.service 실행기가 dbsvr01 에서 action stop(유닛 postgresql@16-main)으로 러너에서 돈다. preflight 는 dbsvr01(192.168.133.31)의 실행기 상시 관리 연결로 운영자 계정 홈이 있는지와 postgresql@16-main 이 떠 있는지 본다. run 은 서버 자기 되돌림 가드(표지가 남아 있으면 postgresql@16-main 을 띄움)를 먼저 건 뒤, 러너가 운영자 단말 주소에서 운영자 ssh 세션(키, pty)을 열어 'sudo systemctl stop postgresql@16-main' 을 친다. 10분 둔다. cleanup 은 둘째 운영자 세션이 'sudo systemctl start postgresql@16-main' 을 치고, 운영자 세션이 못 했으면 root 가 유닛을 띄운 뒤 표지를 지우고 가드를 푼다. F80-H 와 실행기 동작, 인자가 같고 서버만 다르다.",
+   "user_impact_ko": "서비스가 멈춘 때부터 운영자가 다시 켤 때까지 포털 요청이 거의 모두 기다림 없이 곧바로 실패한다: 민원인은 로그인, 신청, 접수번호 조회, 내 민원 목록, 공개 민원 검색을 못 하고, 담당자는 함을 열거나 처리하지 못하며, 통계 화면도 실패한다(5xx). 정적 첫 화면은 뜬다. 멈출 때 진행 중이던 트랜잭션은 fast 종료에서 되돌려지고 커밋된 것은 잃지 않는다. 그 사이 신청은 잃는 것이 아니라 거절되어 사용자가 다시 한다. 상주 부하의 요청이 멈춘 내내 실패하고, 바쁜 시간일수록 그 수가 많다.",
+   "distinguishing_evidence_ko": "멈춤이 dbsvr01 에서 쳐지고 거기서 119 로 간다: dbsvr01 auth.log 감시에 운영자의 'sudo: sysop : TTY=pts/N ; ... ; COMMAND=/usr/bin/systemctl stop postgresql@16-main'(WARN)이 들어온다(postgresql@16-main 에 stop, restart 를 친 sudo 줄은 평시에 없고, 평시 dbsvr01 의 운영자 줄은 status, tail 같은 읽기 점검이다). 이 테스트베드는 syslog 를 보내지 않아 운영자 로그인과 postgresql@16-main 의 systemd 멈춤 줄은 119 에 없고, error, failed, warn 줄을 싣는 syslog 감시에는 커널 OOM 줄과 postgresql@16-main 유닛 자신의 실패 줄이 없다(정지 동안 DB 에 붙는 다른 작업, 곧 표 통계 타이머 pg-table-stats 같은 것이 돌면 그 유닛의 'Failed with result 'exit-code'' 줄이 남을 수 있는데, 정지의 결과이지 원인이 아니다). 녹화 앞 구간에 조용한 PostgreSQL 로그 감시에는 'FATAL: terminating connection due to administrator command' 가 한 줄 이상(여러 줄) 들어오고, 'the database system is shutting down' 도 들어올 수 있다. dbsvr01 은 살아 있다: ICMP 가 내려간 채로 있지 않고(평시처럼 한 표본씩 0 이 날 수 있다) SMS 보고가 이어지며, 메모리와 CPU 는 오르지 않는다(postgres 가 쓰던 만큼 내려갈 수 있다). 그런데 늘 있던 postmaster 를 포함해 postgres 프로세스가 프로세스 표본에서 모두 사라지고 dbsvr01 listen 수가 녹화 앞 구간보다 준다. 이어서 wassvr01, wassvr02 가 함께 'database access failed' 와 'Connection refused'(앱 DB 기다림 상한의 시간 초과가 아니라 즉시)를 남기고, 연결 표본에서 WAS → 5432 연결이 사라지며, Tomcat 과 websvr01 접근 로그가 5xx 로 바뀐다. 두 WAS 에는 실패 시작 앞에 설정이나 배포 sudo 줄이 없고 java 프로세스 pid 가 그대로이며, 앱 줄이 거부당한 주소는 DB 서버의 맞는 포트 192.168.131.31:5432 다.",
+   "injected_fault": {
+    "profile": "vm.service",
+    "companions": [],
+    "levels": [
+     {
+      "id": "approved-fixed-f80-q",
+      "parameters": {
+       "host": "192.168.133.31",
+       "node": "dbsvr01",
+       "unit": "postgresql@16-main",
+       "action": "stop",
+       "file": "-",
+       "match": "-",
+       "replace": "-",
+       "release": "-",
+       "release_sha256": "-"
+      }
+     }
+    ]
+   },
+   "story_ko": {
+    "overview": "운영자가 점검 작업 중 DB 서버(PostgreSQL, dbsvr01, 192.168.131.31)에서 다른 작업을 멈추려다 포털이 쓰는 PostgreSQL 서비스를 멈춰, 다시 켤 때까지 SMS 전용 민원 포털의 거의 모든 요청이 실패한다.",
+    "injected_fault": "운영자가 dbsvr01 에 로그인해 표 통계 작업 대신 PostgreSQL 유닛을 적어 sudo systemctl stop postgresql@16-main 을 치고, 약 10분 뒤 다시 켠다.",
+    "propagation": [
+     {
+      "stage": "초기",
+      "text": "dbsvr01 auth.log 감시에 운영자의 sudo systemctl stop 줄이 들어오고, PostgreSQL 로그 감시에 관리자 명령으로 연결을 끊는다는 FATAL 이 들어온다."
+     },
+     {
+      "stage": "전면 장애",
+      "text": "WAS 두 대(Tomcat, wassvr01, 192.168.131.21, wassvr02, 192.168.131.22)가 DB 연결 거부로 몇 ms 안에 5xx 를 내고 웹 서버(Apache, websvr01, 192.168.131.11) 접근 로그에 5xx 가 쌓인다. dbsvr01 은 핑과 보고가 이어지지만 postgres 프로세스가 목록에서 사라진다."
+     },
+     {
+      "stage": "회복",
+      "text": "운영자가 서비스를 다시 켜면 PostgreSQL 이 몇 초 안에 연결을 받고 다음 요청부터 정상으로 돌아온다."
+     }
+    ],
+    "root_cause": "근본 원인은 운영자가 dbsvr01 의 PostgreSQL 서비스를 멈춘 명령이다. dbsvr01 서버 자체는 멀쩡했고, WAS 와 웹 서버는 오류를 크게 남기는 피해자다.",
+    "design_notes": [
+     "주입: vm.service 의 기존 동작 stop 에 dbsvr01 계약(F80-H 와 같은 동작, 같은 인자, 서버만 다름). 실행기 opsjob 이 가드를 먼저 건 뒤 러너가 운영자 단말 주소에서 운영자 sysop 세션을 열어 sudo systemctl stop postgresql@16-main 을 친다. cleanup 은 운영자의 sudo systemctl start, 못 하면 root 가 띄운다",
+     "F80-H(SMS + NMS 테스트베드 db01, 정식)의 S 판이다. 같은 장애를 관제 범위가 좁은 고객사 꼴(syslog 전달 없음, NMS 없음)에서 찾게 한다. S 문서 spec-testbed-sms-only.md §2-4 쌍 후보이고 쌍 조건이 다 맞으면 장부에 1건으로 센다",
+     "S 에서 원인 쪽으로 119 에 남는 것: dbsvr01 auth.log 감시의 운영자 sudo stop 줄(WARN), PostgreSQL 로그 감시 FATAL, 프로세스 표본의 postgres 사라짐과 listen 수 감소. 운영자 ssh 로그인과 systemd 'Stopping', 'Stopped' 줄은 감시 낱말이 없어 dbsvr01 안에만 남는다",
+     "대상 착오: 원본처럼 명령 내용(멈춤)은 의도대로이고 대상이 틀렸다. 재구성은 운영자가 dbsvr01 에서 30분마다 도는 표 통계 작업 pg-table-stats 를 멈추려 했다고 가정한다. 의도는 데이터 밖이다",
+     "판정: 상주 부하의 접수번호 조회(로그인 없는 공개 경로) 비정상 비율로 본다. 연결 거부라 기다림 없이 실패해 부하기 시간 제한 10초에 닿지 않는다(앱 3초 상한과 무관)",
+     "설계 값(근거 칸 밖): 멈춤 길이 약 10분(min_hold), 연결 거부는 몇 ms 안, 실패 응답은 읽기 503(ApiExceptionHandler)과 신청, 처리의 다른 5xx, dbsvr01 listen 수 평시 7(12-22 24시간 7 고정), 열린 풀 연결 WAS 마다 표본당 5, postgres 프로세스 표본당 16, dbsvr01 CPU 24시간 4.6~36.0%. 12-12 F98-R 녹화 날 같은 S 에서 PostgreSQL 이 없을 때 두 WAS 앱 로그에 'database access failed: java.net.ConnectException: Connection refused' 와 PSQLException 'Connection to 192.168.131.31:5432 refused', 재시작 순간 'terminating connection due to administrator command' FATAL 10줄이 실렸다",
+     "시작 시각 창 KST 07:30 ~ 23:39(controller start_not_before_kst, start_not_after_kst): 장애 구간(최대 20분)과 회복 확인이 01:10 통계 배치, 02:20 ~ 05:00 보관 배치, 03:30 백업 앞에 끝나고, 다른 시나리오가 쓰는 새벽 녹화 창(05:10 ~ 07:20)을 비킨다. 피해는 부하와 무관하다",
+     "원본 사례: GitLab.com 2024-09-03(사고 대응 통화 중 다른 클러스터를 멈추려던 sudo service patroni stop 이 운영 Postgres 클러스터로 가 약 20분 전면 중단, 사용자는 503)",
+     "대조: F80-H 는 같은 장애의 T 판, F80-P 는 같은 dbsvr01 에서 커널 OOM, F98-R 은 같은 dbsvr01 에서 인증서 교체 뒤 기동 실패, F87-R 은 접속 규칙으로 wassvr02 만 거절, F84-R 은 WAS 데이터소스가 없는 포트를 가리킴"
     ]
    }
   }

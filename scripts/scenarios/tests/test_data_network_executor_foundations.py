@@ -154,7 +154,8 @@ class DataNetworkExecutorFoundationTests(unittest.TestCase):
             # 2026-12-21: F86-H(후보, 고정 evaluation, 민원 포털 db01 이관 대조 작업이 DB 연결 자리를 다 씀)가 끝에 붙어 F95-R 이 끝 6개에서 빠졌다.
             # 2026-12-21: F86-P(후보, 고정 evaluation, SMS 전용 민원 포털 dbsvr01 이관 대조 작업이 DB 연결 자리를 다 씀)가 끝에 붙어 F96-R 이 끝 6개에서 빠졌다.
             # 2026-12-22: F94-P(후보, 고정 evaluation, 민원 포털 운영자 웹 서버 균형기 차단 조건, F94-R 의 T 판)가 끝에 붙어 F97-R 이 끝 6개에서 빠졌다.
-            ["F98-R", "F88-P", "F96-H", "F86-H", "F86-P", "F94-P"],
+            # 2026-12-22: F80-Q(후보, 고정 evaluation, SMS 전용 민원 포털 운영자 DB 서비스 멈춤, F80-H 의 S 판)가 끝에 붙어 F98-R 이 끝 6개에서 빠졌다.
+            ["F88-P", "F96-H", "F86-H", "F86-P", "F94-P", "F80-Q"],
         )
 
         # F02-P was parked on 2026-07-27 (nothing in food queries

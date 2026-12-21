@@ -2144,6 +2144,18 @@
       "load_mode": "fixed",
       "injection_location": "civil-petition web01",
       "prerequisite": ""
+    },
+    {
+      "id": "F80-Q",
+      "slug": "f80-q-petition-sms-operator-stops-db-service",
+      "profiles": [
+        "vm.service"
+      ],
+      "readiness": "ready",
+      "stage": "candidate",
+      "load_mode": "fixed",
+      "injection_location": "civil-petition-sms dbsvr01",
+      "prerequisite": ""
     }
   ]
 }

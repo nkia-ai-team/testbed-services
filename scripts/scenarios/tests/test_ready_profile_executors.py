@@ -4560,6 +4560,8 @@ else:
             "F86-P",
             # 2026-12-22: 민원 포털(civil-petition) 웹 서버 web01 에서 운영자가 Apache 균형기 줄에 failonstatus=404 forcerecovery=Off 를 넣어 앱의 정상 404 마다 WAS 가 30초씩 빠지고 둘 다 빠진 동안 웹 서버가 포털 요청에 바로 503(Spreedly 2022-03-28 재구성, F94-R 의 T 판, vm.service 기존 동작 config 에 web01 계약). 새 후보, 설계 강도 1단 고정 evaluation.
             "F94-P",
+            # 2026-12-22: SMS 전용 민원 포털(civil-petition-sms) DB 서버 dbsvr01 에서 운영자가 점검 중 다른 작업 유닛을 멈추려다 sudo systemctl stop postgresql@16-main 을 쳐 포털이 쓰는 PostgreSQL 을 멈추고 두 WAS 가 연결 거부로 5xx(GitLab.com 2024-09-03 재구성, F80-H 의 S 판, vm.service 기존 동작 stop 에 dbsvr01 계약). 새 후보, 설계 강도 1단 고정 evaluation.
+            "F80-Q",
         }
         catalog = json.loads((ROOT / "catalog.json").read_text())
         actual = {row["id"] for row in catalog["scenarios"] if compiler.compile_plan(row["slug"])["live_allowed"]}
@@ -8086,8 +8088,9 @@ kill $server
         # 2026-12-09: F94-R(config, websvr01) 을 덧붙였다.
         # 2026-12-11: F98-R(certificate, dbsvr01) 을 덧붙였다.
         # 2026-12-22: F94-P(config, web01, F94-R 의 T 판) 를 덧붙였다.
+        # 2026-12-22: F80-Q(stop, dbsvr01, F80-H 의 S 판) 를 덧붙였다.
         self.assertEqual(registry["parameter_contract"]["allowed_scenarios"],
-                         ["F80-H", "F84-R", "F87-R", "F39-P", "F55-P", "F94-R", "F98-R", "F94-P"])
+                         ["F80-H", "F84-R", "F87-R", "F39-P", "F55-P", "F94-R", "F98-R", "F94-P", "F80-Q"])
         self.assertEqual(svc.check_parameters(params), ["postgresql@16-main", "stop", "-", "-", "-", "-", "-"])
         units = self.tmp / "units"
         units.mkdir(exist_ok=True)
@@ -12558,6 +12561,132 @@ class SmsVmExecutorTests(unittest.TestCase):
                           and l.startswith("call ")])
 
 
+
+    # ---------------------------------------------------------------- F80-Q (vm.service stop on dbsvr01, F80-H's S copy)
+
+    def test_f80q_contract_stops_the_s_db_unit_through_the_operator_and_starts_it_back(self) -> None:
+        """F80-Q (2026-12-22, GitLab.com 2024-09-03 rebuilt on dbsvr01, F80-H's fault on the S portal): the contract
+        itself, unpatched. F80-H's action and arguments with dbsvr01's place; db01's place is refused for it. The operator
+        logs in to dbsvr01 from the operator terminal and types the stop of the portal's PostgreSQL unit; cleanup is the
+        operator typing the start. Then the ways a held stop can end: a normal cleanup, root starting the unit when the
+        operator session cannot open, a reboot that started the unit and wiped the guard's files (recovery passes,
+        cleanup has nothing to do), the operator starting it by hand before the guard fires (the guard does nothing), a
+        marker left over from an earlier run (cleanup takes it away), and cleanup that never comes (the guard starts the
+        unit). Nothing the VM receives names the case."""
+        svc = self.module("vm.service")
+        params = dict(svc.CONTRACTS["F80-Q"])
+        registry = json.loads((ROOT / "registry" / "profiles.json").read_text())["profiles"]["vm.service"]
+        self.assertEqual(registry["scenario_parameters"]["F80-Q"], params)
+        self.assertIn("F80-Q", registry["parameter_contract"]["allowed_scenarios"])
+        self.assertEqual({k: v for k, v in params.items() if k not in ("host", "node")},
+                         {k: v for k, v in svc.CONTRACTS["F80-H"].items() if k not in ("host", "node")})
+        self.assertEqual((params["host"], params["node"]), ("192.168.133.31", "dbsvr01"))
+        self.assertEqual(svc.check_parameters(params), ["postgresql@16-main", "stop", "-", "-", "-", "-", "-"])
+        with self.assertRaises(ExecutorError):
+            svc.validate("F80-Q", dict(params, host="192.168.127.41", node="db01"), registry)
+        units = self.tmp / "units"
+        units.mkdir(exist_ok=True)
+        unit = units / "postgresql@16-main.service-state"
+        unit.write_text("active\n")
+        vm_sandbox.master(self.tmp, "192.168.133.31")
+        root = str(self.tmp)
+        state_root = Path(self.env["OPSJOB_STATE_ROOT"])
+        marker = state_root / "svc-postgresql.stopped"
+
+        def call(action: str) -> tuple[int, str]:
+            argv, stdin = svc.build_invocation(vm_sandbox.plan("vm.service", "F80-Q", params), action)
+            self.assertNotIn(b"F80-Q", stdin)
+            self.assertNotIn(b"F80", stdin)
+            done = subprocess.run(argv, input=stdin, env=self.env, capture_output=True, timeout=120)
+            return done.returncode, done.stderr.decode()
+
+        def operator_lines(before: int) -> list[str]:
+            return [l.split(" ; COMMAND=")[1] for l in vm_sandbox.logged(self.tmp, "sudo-syslog")[before:]
+                    if l.startswith(f"sysop : TTY=pts/0 ; PWD={root}/home ")]
+
+        def count() -> int:
+            return len(vm_sandbox.logged(self.tmp, "sudo-syslog"))
+
+        def fire() -> subprocess.CompletedProcess:
+            return node_guard_fakes.fire(self.env, "svc-postgresql", extra_env=self.env)
+
+        # (1) A normal run and cleanup through the operator.
+        self.assertEqual(call("preflight")[0], 0)
+        n = count()
+        rc, err = call("run")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(unit.read_text().strip(), "inactive")
+        self.assertTrue(marker.exists())
+        self.assertEqual(operator_lines(n), ["systemctl stop postgresql@16-main"])
+        login = [l for l in vm_sandbox.logged(self.tmp, "ssh-log") if l.startswith("login ")][-1]
+        self.assertTrue(login.startswith("login sysop@192.168.133.31 bind=192.168.122.21 tty=yes "), login)
+        self.assertIn("known_hosts_civil-petition-sms", login)
+        # A second run while the change is held is refused (the unit is not active), and recovery waits.
+        self.assertNotEqual(call("run")[0], 0)
+        self.assertNotEqual(call("recovery")[0], 0)
+        n = count()
+        rc, err = call("cleanup")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(operator_lines(n), ["systemctl start postgresql@16-main"])
+        self.assertEqual(count(), n + 1)  # nothing left for root
+        self.assertEqual(unit.read_text().strip(), "active")
+        self.assertFalse(marker.exists())
+        self.assertEqual(call("recovery")[0], 0)
+        # (2) The operator session cannot open at cleanup: root starts the unit and takes the marker away.
+        self.assertEqual(call("run")[0], 0)
+        (self.tmp / "operator-down").touch()
+        rc, err = call("cleanup")
+        (self.tmp / "operator-down").unlink()
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(unit.read_text().strip(), "active")
+        self.assertFalse(marker.exists())
+        self.assertEqual(call("recovery")[0], 0)
+        # (3) A reboot during the hold: the enabled unit starts at boot and the guard's files are gone. Recovery passes,
+        # and cleanup has nothing left to do (no marker, so no operator start line and nothing for root).
+        self.assertEqual(call("run")[0], 0)
+        unit.write_text("active\n")
+        for state_file in state_root.glob("svc-postgresql.*"):
+            state_file.unlink()
+        self.assertEqual(call("recovery")[0], 0)
+        n = count()
+        rc, err = call("cleanup")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(operator_lines(n), [])
+        self.assertEqual(unit.read_text().strip(), "active")
+        self.assertEqual(call("recovery")[0], 0)
+        # (4) The operator already started it by hand when the guard fires: the guard leaves the running unit alone.
+        self.assertEqual(call("run")[0], 0)
+        unit.write_text("active\n")
+        before = count()
+        self.assertEqual(fire().returncode, 0)
+        self.assertEqual(count(), before)
+        self.assertEqual(unit.read_text().strip(), "active")
+        self.assertEqual(call("cleanup")[0], 0)
+        self.assertFalse(marker.exists())
+        self.assertEqual(call("recovery")[0], 0)
+        # (5) A marker left over from an earlier run with the unit running: recovery reports it, cleanup takes it away
+        # without stopping anything (its operator start meets a running unit).
+        state_root.mkdir(parents=True, exist_ok=True)
+        marker.write_text("")
+        self.assertNotEqual(call("recovery")[0], 0)
+        n = count()
+        rc, err = call("cleanup")
+        self.assertEqual(rc, 0, err)
+        self.assertFalse(marker.exists())
+        self.assertEqual(unit.read_text().strip(), "active")
+        self.assertEqual(operator_lines(n), ["systemctl start postgresql@16-main"])
+        self.assertEqual(call("recovery")[0], 0)
+        # (6) Cleanup never comes: the guard's undo (root) starts the unit.
+        self.assertEqual(call("run")[0], 0)
+        self.assertEqual(unit.read_text().strip(), "inactive")
+        self.assertEqual(fire().returncode, 0)
+        self.assertEqual(unit.read_text().strip(), "active")
+        self.assertFalse(marker.exists())
+        # The contract is exact: another unit or action on dbsvr01 is refused.
+        with self.assertRaises(ExecutorError):
+            svc.validate("F80-Q", dict(params, action="restart"), registry)
+        with self.assertRaises(ExecutorError):
+            svc.validate("F80-Q", dict(params, unit="tomcat10"), registry)
 
 class CivilPetitionTrialToolTests(unittest.TestCase):
     """vm-executor-trial.py (design 10 T4 «시험 실행»): a contract bound only for one call, the executor's own checks."""

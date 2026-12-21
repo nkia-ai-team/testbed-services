@@ -709,5 +709,20 @@ CONTRACTS["F94-P"] = {
     "release": "-", "release_sha256": "-",
 }
 
+
+# ---------------------------------------------------------------- stop on the S database VM (F80-Q)
+#
+# F80-Q (added 2026-12-22 below everything else so the lines above, which other answer keys cite, stay where they
+# were): F80-H's change on the SMS-only portal's database VM (GitLab.com 2024-09-03 rebuilt again). During routine work
+# the operator logs in to dbsvr01 to stop a job unit there (the rebuild assumes the table statistics snapshot
+# pg-table-stats, which runs on dbsvr01 as on db01) and names the database unit instead: `sudo systemctl stop
+# postgresql@16-main` (action stop, the same operator path). PostgreSQL shuts down fast, nothing listens on 5432 any
+# more and both WAS answer 503 or 500 within milliseconds. Cleanup is the operator starting the unit again; root
+# starts it when the operator session could not. Only the place differs from F80-H.
+CONTRACTS["F80-Q"] = {
+    "host": "192.168.133.31", "node": "dbsvr01", "unit": "postgresql@16-main", "action": "stop",
+    "file": "-", "match": "-", "replace": "-", "release": "-", "release_sha256": "-",
+}
+
 if __name__ == "__main__":
     cli(PROFILE_ID, build_invocation, validate)

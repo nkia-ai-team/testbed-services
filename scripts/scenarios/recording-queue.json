@@ -195,6 +195,15 @@
       "requested_at": "2026-12-22",
       "attempts": 0,
       "status": "waiting"
+    },
+    {
+      "scenario_id": "F80-Q",
+      "reason": "new",
+      "note": "새 시나리오 첫 검증. 녹화 시각: 실행기 시작 시각 창이 강제한다: controller start_not_before_kst 07:30, start_not_after_kst 23:39(장애 구간 최대 20분과 회복 확인이 01:10 통계 배치, 02:20 ~ 05:00 보관 배치, 03:30 백업 앞에 끝나고, 다른 시나리오의 새벽 녹화 창 05:10 ~ 07:20 을 비킨다. 피해는 부하와 무관). 부하기 반복 시작(S xx:41:16)을 품는 구간은 운영 하네스의 부하기 재실행 게이트가 막는다(loadgen_restart_sensitive_recovery). F80-H(T, 정식)와 쌍 후보(S 문서 §2-4): 두 녹화 사이 119 패치가 없고 같은 KST 시간대면 좋다(쌍 조건은 기록만, 녹화 순서를 막지 않는다). 첫 실행 확인: dbsvr01 auth.log 감시에 sudo stop 줄이 WARN 으로 오는지, PostgreSQL 로그 감시의 'terminating connection due to administrator command' 줄 수, 프로세스 표본의 postgres 사라짐과 listen_count 값, 두 WAS 앱 로그 'Connection refused', 정지 구간에 pg-table-stats(:05, :35)가 걸렸는지와 그 실패 줄이 syslog 감시에 오는지, entry_status 0 틱 없음, cleanup 의 운영자 start 줄과 회복 시간, 두 WAS 앱 로그 감시 꼬리(receive_tail, F98-R 녹화 09시 34 rps 에서 cleanup 뒤 4.8분, 6.5분, 피크 16시 계산 약 20분)",
+      "requested_by": "testbed-scenario-create",
+      "requested_at": "2026-12-22",
+      "attempts": 0,
+      "status": "waiting"
     }
   ]
 }

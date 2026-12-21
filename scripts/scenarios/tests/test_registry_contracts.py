@@ -181,7 +181,8 @@ class RegistryContractTests(unittest.TestCase):
         # 2026-12-21: 168 → 169. F86-H(후보) 추가. vmdb.workload 에 새 모드 slot-fill 과 첫 계약(프로파일 수는 그대로).
         # 2026-12-21: 169 → 170. F86-P(후보) 추가. vmdb.workload slot-fill 의 둘째 계약(dbsvr01, 프로파일 수는 그대로).
         # 2026-12-22: 170 → 171. F94-P(후보) 추가. vm.service 기존 동작 config 에 web01 계약(F94-R 과 같은 줄과 인자, 프로파일 수는 그대로).
-        self.assertEqual(len(self.catalog["scenarios"]), 171)
+        # 2026-12-22: 171 → 172. F80-Q(후보) 추가. vm.service 기존 동작 stop 에 dbsvr01 계약(F80-H 와 같은 동작과 인자, 프로파일 수는 그대로).
+        self.assertEqual(len(self.catalog["scenarios"]), 172)
         # 2026-11-19: 시나리오 수는 그대로. 프로파일 36 → 48(civil-petition VM 실행기 12개 신설, v4 T4S. 계약 0개라 시나리오가 아직 쓰지 않는다).
         self.assertEqual(len(self.profiles["profiles"]), 48)
         known = set(self.profiles["profiles"])
@@ -447,6 +448,8 @@ class RegistryContractTests(unittest.TestCase):
             "F86-P",
             # 2026-12-22: 민원 포털(civil-petition) 웹 서버 web01 에서 운영자가 Apache /petition/ 균형기 줄의 timeout=30 자리에 failonstatus=404 forcerecovery=Off 를 넣어 앱의 정상 404 마다 WAS 가 30초씩 빠지고 두 WAS 가 함께 빠진 동안 포털 요청이 바로 503(Spreedly 2022-03-28 재구성, F94-R 의 T 판, vm.service 기존 동작 config 에 web01 계약). 새 후보, 설계 강도 1단 고정 evaluation.
             "F94-P",
+            # 2026-12-22: SMS 전용 민원 포털(civil-petition-sms) DB 서버 dbsvr01 에서 운영자가 점검 중 다른 작업 유닛을 멈추려다 sudo systemctl stop postgresql@16-main 을 쳐 포털이 쓰는 PostgreSQL 을 멈추고 두 WAS 가 연결 거부로 5xx(GitLab.com 2024-09-03 재구성, F80-H 의 S 판, vm.service 기존 동작 stop 에 dbsvr01 계약). 새 후보, 설계 강도 1단 고정 evaluation.
+            "F80-Q",
         }
         for scenario in self.catalog["scenarios"]:
             plan = compile_plan_module.compile_plan(scenario["slug"])
@@ -1067,6 +1070,8 @@ class RegistryContractTests(unittest.TestCase):
             "F86-P",
             # 2026-12-22: 민원 포털(civil-petition) 웹 서버 web01 에서 운영자가 Apache /petition/ 균형기 줄의 timeout=30 자리에 failonstatus=404 forcerecovery=Off 를 넣어 앱의 정상 404 마다 WAS 가 30초씩 빠지고 두 WAS 가 함께 빠진 동안 포털 요청이 바로 503(Spreedly 2022-03-28 재구성, F94-R 의 T 판, vm.service 기존 동작 config 에 web01 계약). 새 후보, 설계 강도 1단 고정 evaluation.
             "F94-P",
+            # 2026-12-22: SMS 전용 민원 포털(civil-petition-sms) DB 서버 dbsvr01 에서 운영자가 점검 중 다른 작업 유닛을 멈추려다 sudo systemctl stop postgresql@16-main 을 쳐 포털이 쓰는 PostgreSQL 을 멈추고 두 WAS 가 연결 거부로 5xx(GitLab.com 2024-09-03 재구성, F80-H 의 S 판, vm.service 기존 동작 stop 에 dbsvr01 계약). 새 후보, 설계 강도 1단 고정 evaluation.
+            "F80-Q",
             },
         )
         self.assertEqual(
@@ -1331,6 +1336,8 @@ class RegistryContractTests(unittest.TestCase):
             "F86-P",
             # 2026-12-22: 민원 포털(civil-petition) 웹 서버 web01 에서 운영자가 Apache /petition/ 균형기 줄의 timeout=30 자리에 failonstatus=404 forcerecovery=Off 를 넣어 앱의 정상 404 마다 WAS 가 30초씩 빠지고 두 WAS 가 함께 빠진 동안 포털 요청이 바로 503(Spreedly 2022-03-28 재구성, F94-R 의 T 판, vm.service 기존 동작 config 에 web01 계약). 새 후보, 설계 강도 1단 고정 evaluation.
             "F94-P",
+            # 2026-12-22: SMS 전용 민원 포털(civil-petition-sms) DB 서버 dbsvr01 에서 운영자가 점검 중 다른 작업 유닛을 멈추려다 sudo systemctl stop postgresql@16-main 을 쳐 포털이 쓰는 PostgreSQL 을 멈추고 두 WAS 가 연결 거부로 5xx(GitLab.com 2024-09-03 재구성, F80-H 의 S 판, vm.service 기존 동작 stop 에 dbsvr01 계약). 새 후보, 설계 강도 1단 고정 evaluation.
+            "F80-Q",
             ],
         )
         for scenario in self.catalog["scenarios"]:
@@ -1576,8 +1583,9 @@ class RegistryContractTests(unittest.TestCase):
         # 2026-12-21: F86-H(후보, 고정 evaluation, 민원 포털 db01 이관 대조 작업이 DB 연결 자리를 다 씀)가 끝에 붙어 F96-R 이 끝 5개에서 빠졌다.
         # 2026-12-21: F86-P(후보, 고정 evaluation, SMS 전용 민원 포털 dbsvr01 이관 대조 작업이 DB 연결 자리를 다 씀)가 끝에 붙어 F97-R 이 끝 5개에서 빠졌다.
         # 2026-12-22: F94-P(후보, 고정 evaluation, 민원 포털 운영자 웹 서버 균형기 차단 조건, F94-R 의 T 판)가 끝에 붙어 F98-R 이 끝 5개에서 빠졌다.
+        # 2026-12-22: F80-Q(후보, 고정 evaluation, SMS 전용 민원 포털 운영자 DB 서비스 멈춤, F80-H 의 S 판)가 끝에 붙어 F88-P 가 끝 5개에서 빠졌다.
         self.assertEqual(self.controllers["live_scenario_ids"][-5:],
-                         ["F88-P", "F96-H", "F86-H", "F86-P", "F94-P"])
+                         ["F96-H", "F86-H", "F86-P", "F94-P", "F80-Q"])
 
     def test_every_live_primary_plan_binds_controller_levels_for_runtime_apply(self) -> None:
         catalog_by_id = {item["id"]: item for item in self.catalog["scenarios"]}
