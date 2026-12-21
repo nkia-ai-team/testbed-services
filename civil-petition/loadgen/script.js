@@ -100,7 +100,7 @@ function day(offsetDays) {
     return d.toISOString().slice(0, 10);
 }
 
-// 이 가상 사용자가 본 가장 최근 접수번호(자기 신청 응답). setup() 값과 큰 쪽을 쓴다.
+// 이 가상 사용자가 본 가장 최근 접수번호(자기 신청 응답, setup() 이 못 읽은 실행에서는 공개 민원 검색 응답도). setup() 값과 큰 쪽을 쓴다.
 let ownNewest = 0;
 
 function receiptNumber(text) {
@@ -116,15 +116,15 @@ function pickReceiptNumber(newest) {
     return Math.max(1, newest - distance);
 }
 
-// 실행 시작에 한 번: 오늘과 어제의 공개 민원을 "민원"(부하기 신청 제목의 낱말)으로 찾아 가장 최근 번호를 읽는다.
-// 결과가 없으면(부하기 신청 전, 시드만 있음) 시드의 가장 최근 번호다.
+// 실행 시작에 한 번: 오늘과 어제의 공개 민원을 "민원"(부하기 신청 제목의 낱말)으로 찾아 가장 최근 번호를 읽는다. 성공했지만
+// 빈 목록이면 시드 하한을 쓴다(새 설치 경로. 장애가 빈 목록을 만들면 씨앗 번호 조회가 날 수 있다). 읽지 못하면 0(모름, 파일 끝 setupFailed).
 export function setup() {
     let newest = SEED_PETITIONS;
     const res = http.get(`${ENTRY_URL}/api/public/petitions?keyword=${encodeURIComponent('민원')}&from=${day(1)}&to=${day(0)}&page=0`,
         { tags: { step: 'setup' }, timeout: TIMEOUT });
-    if (res.status === 200) {
-        for (const row of res.json()) newest = Math.max(newest, receiptNumber(row.receipt_no));
-    }
+    const rows = res.status === 200 ? receiptRows(res) : null;
+    if (rows === null) return setupFailed(res);
+    for (const row of rows) newest = Math.max(newest, receiptNumber(row.receipt_no));
     return { newest };
 }
 
@@ -184,7 +184,7 @@ function submit() {
 }
 
 function lookup(data) {
-    // 지금 원표에 있는 범위에서 최근 쪽으로, 1% 는 없는 번호(404 는 정상 결과다).
+    if (!knowsNewest(data)) return skipLookup(); // 원표 범위의 최근 쪽으로, 1% 는 없는 번호(404 는 정상 결과다).
     const newest = Math.max((data && data.newest) || SEED_PETITIONS, ownNewest);
     const receipt = `CP${pad(pickReceiptNumber(newest), 8)}`;
     const res = http.get(`${ENTRY_URL}/api/petitions/${receipt}`, { tags: { step: 'lookup' }, timeout: TIMEOUT });
@@ -200,12 +200,12 @@ function myList() {
     record(res, 'my-list', [200]);
 }
 
-function publicSearch() {
+function publicSearch(data) {
     const span = randInt(7, 30);
     const res = http.get(
         `${ENTRY_URL}/api/public/petitions?keyword=${encodeURIComponent(pick(KEYWORDS))}&from=${day(span)}&to=${day(0)}&page=0`,
         { tags: { step: 'search' }, timeout: TIMEOUT });
-    record(res, 'search', [200]);
+    learnNewest(data, record(res, 'search', [200]));
 }
 
 function staffProcess() {
@@ -310,4 +310,54 @@ export function browse(data) {
             return;
         }
     }
+}
+
+// setup() 이 가장 최근 번호를 못 읽은 실행(2026-12-12 사용자 결정).
+// 장애 중에 k6 실행(1시간)이 새로 시작해 setup() 의 공개 검색이 실패하거나 응답 없음이면, 예전에는 시드의 가장 최근 번호
+// (200만)를 그대로 썼다. 원표는 가장 최근 번호에서 200만 건만 담으므로(보관 배치) 그 번호대는 이미 옮겨져, 신청하지 않는
+// 가상 사용자(browse 전부)의 조회가 그 한 시간 내내 404 가 되어 조회 비정상 비율(404 도 셈)이 장애와 상관없이 높게 남았다.
+// 이제는 setup() 이 실패를 0(모름)으로 넘기고, 가장 최근 번호를 모르는 가상 사용자는 그 반복의 조회를 보내지 않는다(조회
+// 여정의 반복은 그대로 돌고 HTTP 요청만 없다). 200 이지만 빈 목록은 실패로 보지 않고 예전처럼 시드 하한을 쓴다: 원표가 시드만
+// 있는 새 설치의 첫 실행 경로다. 남은 경로: 장애가 공개 검색을 200 빈 목록으로 만들면 그 실행은 씨앗 번호 조회가 날 수 있다.
+// 번호는 가상 사용자가 어차피 받는 응답에서 다시 얻는다: 자기 신청 응답(예전과 같음)과, 이 실행에서만 공개 민원 검색 응답(최근
+// 접수부터 정렬)의 가장 큰 접수번호. 구절 검색은 맞는 행이 거의 없어(위 구절 검색 설명) 쓰지 않는다. 새 요청은 없다.
+// setup() 안에서 다시 묻지 않는 까닭: 실행은 setup() 이 끝나야 도착률 시나리오를 시작하고 entrypoint 가 실행을 쉼 없이
+// 잇는다. 기다리며 다시 묻는 만큼 이 실행과 뒤의 모든 실행 시작이 늦어져(반복 시작 위상이 옮겨 감) 장애가 그보다 길면
+// 어차피 대체 값이 필요하며, 다시 묻는 요청은 장애 중인 경로에 요청을 더한다.
+// 대가: 장애가 공개 검색까지 막는 동안 실행이 새로 시작하면, 첫 검색이나 신청이 성공할 때까지 그 가상 사용자의 조회 요청이
+// 없다(장애 중 조회 경로의 실패 표본이 그만큼 빠진다). 그래서 장애 구간이 실행 시작을 품지 않게 하는 운영 쪽 점검은 그대로 둔다.
+// 셀 수: loadgen_setup_failed(실행마다 0 또는 1), lookup_skipped(건너뛴 조회 반복 수). k6 끝 요약과 --out 흐름에 남고,
+// setup() 실패는 부하기 유닛 로그에 한 줄 남는다. setup() 이 읽은 평시 실행은 이 칸들이 0 이고 요청, 난수 순서가 예전과 같다.
+const setupFailures = new Counter('loadgen_setup_failed');
+const lookupsSkipped = new Counter('lookup_skipped');
+
+// 공개 검색 응답의 행 목록. 본문이 목록이 아니면 null(못 읽음).
+function receiptRows(res) {
+    try {
+        const rows = res.json();
+        return Array.isArray(rows) ? rows : null;
+    } catch (e) {
+        return null;
+    }
+}
+
+function setupFailed(res) {
+    setupFailures.add(1);
+    console.warn(`[loadgen] setup newest receipt unknown (status=${res.status}${res.error ? ` error=${res.error}` : ''}), lookups wait for a known number`);
+    return { newest: 0 };
+}
+
+function knowsNewest(data) {
+    return Boolean(data && data.newest) || ownNewest > 0;
+}
+
+function skipLookup() {
+    lookupsSkipped.add(1);
+}
+
+// setup() 이 못 읽은 실행에서만 공개 민원 검색 응답의 가장 큰 접수번호로 ownNewest 를 올린다(평시 실행은 손대지 않는다).
+function learnNewest(data, res) {
+    if (data && data.newest) return;
+    if (res.status !== 200) return;
+    for (const row of receiptRows(res) || []) ownNewest = Math.max(ownNewest, receiptNumber(row.receipt_no));
 }

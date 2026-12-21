@@ -2868,6 +2868,149 @@ class LookupReceiptTests(unittest.TestCase):
         self.assertGreater(old[-1], 0.99)
 
 
+class LookupSetupFailureTests(unittest.TestCase):
+    """setup() 이 가장 최근 번호를 못 읽은 실행(2026-12-12 사용자 결정, 부하기 씨앗 번호 대체 결함).
+
+    장애 중에 k6 실행(1시간)이 새로 시작해 setup() 이 실패하면 예전에는 시드의 가장 최근 번호(200만)로 떨어져, 보관
+    배치가 옮긴 번호대를 고른 조회가 그 한 시간 내내 404 였다(신청하지 않는 browse 가상 사용자는 전부). 고친 규칙: 실패는
+    0(모름), 모르는 가상 사용자는 그 반복의 조회를 보내지 않고 센다, 번호는 이미 받는 응답(자기 신청, 그 실행의 공개 검색)
+    에서 다시 얻는다, 새 요청과 setup() 재시도는 없다. 104 에 k6 가 없어 글자로 묶고, 모의는 스크립트에서 읽은 규칙(setup
+    실패 값, 건너뜀 여부, 다시 얻는 곳)으로 돈다(옛 스크립트를 읽으면 실패한다). 실제 동작 증거는 저장소 밖 k6 전후 비교(가짜
+    서버, k6 v0.57.0 컨테이너, 변경 기록)뿐이다."""
+
+    SCRIPT = DOMAIN / "loadgen" / "script.js"
+
+    def _text(self) -> str:
+        return self.SCRIPT.read_text()
+
+    def _body(self, name: str) -> str:
+        match = re.search(r"^(?:export )?function " + name + r"\([^)]*\) \{(.*?)\n\}", self._text(), re.S | re.M)
+        self.assertIsNotNone(match, name)
+        return match.group(1)
+
+    def test_setup_failure_is_unknown_not_the_seed_number_and_is_not_retried(self) -> None:
+        body = self._body("setup")
+        self.assertEqual(body.count("http."), 1)                      # 한 번만 묻는다(재시도 없음)
+        self.assertNotRegex(body, r"\b(for|while)\s*\(.*http\.", "setup 의 요청이 반복문 안에 있으면 안 된다")
+        self.assertNotIn("sleep(", self._text())                      # 기다려 실행 시작(반복 위상)을 늦추지 않는다
+        self.assertIn("const rows = res.status === 200 ? receiptRows(res) : null;", body)
+        self.assertIn("if (rows === null) return setupFailed(res);", body)
+        self.assertLess(body.index("return setupFailed(res);"), body.index("return { newest };"))
+        failed = self._body("setupFailed")
+        self.assertIn("setupFailures.add(1);", failed)
+        self.assertIn("return { newest: 0 };", failed)
+        self.assertNotIn("SEED_PETITIONS", failed)
+        # 본문이 목록이 아니거나 JSON 이 아니면 못 읽음이다(예전에는 setup() 이 예외로 실행을 끝냈다).
+        rows = self._body("receiptRows")
+        self.assertIn("return Array.isArray(rows) ? rows : null;", rows)
+        self.assertIn("catch (e)", rows)
+
+    def test_lookup_skips_before_drawing_a_number_when_the_newest_is_unknown(self) -> None:
+        body = self._body("lookup")
+        first = body.strip().splitlines()[0]
+        self.assertTrue(first.startswith("if (!knowsNewest(data)) return skipLookup();"), first)
+        # 건너뜀 판정이 난수보다 앞이라 setup() 이 읽은 평시 실행의 난수 순서와 요청이 예전과 같다.
+        self.assertLess(body.index("knowsNewest"), body.index("pickReceiptNumber"))
+        self.assertIn("return Boolean(data && data.newest) || ownNewest > 0;", self._body("knowsNewest"))
+        self.assertEqual(self._body("skipLookup").strip(), "lookupsSkipped.add(1);")
+
+    def test_numbers_are_relearned_only_from_responses_already_received_and_only_in_failed_runs(self) -> None:
+        learn = self._body("learnNewest")
+        self.assertEqual(learn.strip().splitlines()[0], "if (data && data.newest) return;")   # 평시 실행은 손대지 않는다
+        self.assertIn("if (res.status !== 200) return;", learn)
+        self.assertIn("ownNewest = Math.max(ownNewest, receiptNumber(row.receipt_no))", learn)
+        self.assertIn("learnNewest(data, record(res, 'search', [200]));", self._body("publicSearch"))
+        # 구절 검색은 맞는 행이 거의 없어(ReadLoadTests) 번호를 얻는 곳으로 쓰지 않는다. 그 여정은 예전 그대로다.
+        self.assertNotIn("learnNewest", self._body("phraseSearch"))
+        self.assertIn("record(res, 'search', [200]);", self._body("phraseSearch"))
+        # 공개 검색 응답은 최근 접수부터다(그래서 첫 쪽의 가장 큰 번호가 지금 원표의 최근 쪽이다).
+        repo = (DOMAIN / "petition-web" / "src" / "main" / "java" / "com" / "civilpetition" / "web" / "PetitionRepository.java").read_text()
+        search = re.search(r"searchPublic\(.*?\);\n    \}", repo, re.S).group(0)
+        self.assertIn("ORDER BY created_at DESC", search)
+
+    def test_no_new_request_is_made(self) -> None:
+        # 요청을 내는 곳은 예전 그대로(여정별 개수). 건너뜀, 다시 얻기, 실패 표시는 요청을 내지 않는다.
+        expected = {"setup": 1, "login": 1, "submit": 1, "lookup": 1, "myList": 1, "publicSearch": 1,
+                    "staffProcess": 2, "phraseSearch": 1, "stats": 1}
+        for name, count in expected.items():
+            with self.subTest(function=name):
+                self.assertEqual(len(re.findall(r"\bhttp\.(get|post|put|del|request|batch)\(", self._body(name))), count)
+        self.assertEqual(len(re.findall(r"\bhttp\.(get|post|put|del|request|batch)\(", self._text())), sum(expected.values()))
+        for name in ("setupFailed", "knowsNewest", "skipLookup", "learnNewest", "receiptRows"):
+            with self.subTest(helper=name):
+                self.assertNotIn("http.", self._body(name))
+
+    def test_an_empty_setup_result_keeps_the_seed_floor_for_a_fresh_install(self) -> None:
+        # 200 이지만 빈 목록은 실패가 아니라 원표가 시드만 있는 새 설치의 첫 실행 경로다. 예전처럼 시드 하한(SEED_PETITIONS)을
+        # 쓴다. 0(모름)으로 두면 새 설치에서 신청하지 않는 browse 가상 사용자가 공개 검색이 비어 있는 동안 조회를 못 해 평시
+        # 분포가 바뀐다(지휘 세션 결정 2026-12-12). 남은 경로(장애가 빈 목록을 만드는 경우)는 스크립트 주석에 적혀 있다.
+        body = self._body("setup")
+        condition = re.search(r"if \((.*)\) return setupFailed\(res\);", body).group(1)
+        self.assertEqual(condition, "rows === null")
+        self.assertIn("let newest = SEED_PETITIONS;", body)
+        self.assertIn("for (const row of rows) newest = Math.max(newest, receiptNumber(row.receipt_no));", body)
+        self.assertIn("빈 목록이면 시드 하한을 쓴다(새 설치 경로. 장애가 빈 목록을 만들면 씨앗 번호 조회가 날 수 있다)", self._text())
+
+    def test_counters_are_named_for_the_summary(self) -> None:
+        text = self._text()
+        self.assertIn("const setupFailures = new Counter('loadgen_setup_failed');", text)
+        self.assertIn("const lookupsSkipped = new Counter('lookup_skipped');", text)
+
+    def _script_rule(self) -> dict[str, object]:
+        """스크립트 글에서 setup 실패 실행의 규칙을 읽는다. 실패 값: setup 이 실패 때 setupFailed 의 값을 돌려주면 그 값,
+        아니면(옛 꼴) 시작값 SEED_PETITIONS. 건너뜀: lookup 첫 문장이 모를 때 돌아가는지. 다시 얻기: 공개 검색이 learnNewest 를 부르는지."""
+        setup = self._body("setup")
+        failed_value = 2_000_000
+        if "return setupFailed(" in setup:
+            match = re.search(r"return \{ newest: (\d+) \};", self._body("setupFailed"))
+            failed_value = int(match.group(1)) if match else 2_000_000
+        lookup_first = self._body("lookup").strip().splitlines()[0]
+        return {"failed_value": failed_value,
+                "skips": lookup_first.startswith("if (!knowsNewest(data)) return"),
+                "learns": "learnNewest(" in self._body("publicSearch")}
+
+    def _simulate_failed_run(self, rule) -> dict[str, int]:
+        """setup() 이 실패한 browse 실행 하나(가상 사용자 20, 반복 각 300). 원표는 가장 최근 번호에서 200만 건.
+        rule 은 "old"(옛 규칙: 시드 값, 건너뜀 없음, 다시 얻기 없음) 또는 _script_rule() 의 값."""
+        if rule == "old":
+            rule = {"failed_value": 2_000_000, "skips": False, "learns": False}
+        consts = {name: float(value) for name, value in
+                  re.findall(r"^const (LOOKUP_[A-Z_]+) = ([0-9.]+);", self._text(), re.M)}
+        shares = design.journey_shares("READ_JOURNEYS")
+        seed, newest, keep = 2_000_000, 4_500_000, 2_000_000
+        rng = random.Random(7)
+        out = {"lookups": 0, "missing": 0, "seed_range": 0, "skipped": 0}
+        for _ in range(20):
+            own = 0
+            for _ in range(300):
+                roll = rng.random() * 100
+                if roll < shares["lookup"]:
+                    if rule["skips"] and not rule["failed_value"] and own == 0:
+                        out["skipped"] += 1
+                        continue
+                    base = max(rule["failed_value"] or seed, own)     # 스크립트 188줄: max(data.newest || 시드, 자기 번호)
+                    receipt = LookupReceiptTests._pick(rng, base, consts)
+                    out["lookups"] += 1
+                    out["missing"] += not (newest - keep < receipt <= newest)
+                    out["seed_range"] += receipt <= seed
+                elif roll < shares["lookup"] + shares["publicSearch"] and rule["learns"] and not rule["failed_value"]:
+                    own = max(own, newest - rng.randint(0, 50))       # 공개 검색 첫 쪽의 가장 큰 번호(최근 접수부터)
+        return out
+
+    def test_failed_run_rule_read_from_the_script_no_longer_looks_up_seed_numbers(self) -> None:
+        old = self._simulate_failed_run("old")
+        self.assertGreater(old["seed_range"] / old["lookups"], 0.95)    # 옛 규칙: 거의 전부 시드 번호대, 404
+        self.assertGreater(old["missing"] / old["lookups"], 0.95)
+        rule = self._script_rule()
+        self.assertEqual(rule, {"failed_value": 0, "skips": True, "learns": True})
+        new = self._simulate_failed_run(rule)
+        self.assertEqual(new["seed_range"], 0)
+        self.assertGreater(new["skipped"], 0)
+        self.assertLess(new["missing"] / new["lookups"], 0.02)          # 고정 1% 안팎
+        # 건너뛴 조회는 첫 공개 검색 전 몇 반복뿐이다(가상 사용자당 평균 약 1.3).
+        self.assertLess(new["skipped"], 0.05 * (new["skipped"] + new["lookups"]))
+
+
 class SeedSteadyStateTests(unittest.TestCase):
     """시드가 곧 정상 상태(설계 §2-3, 검토 세션 Q21 답 ①, Q22 답의 시험 조건, 지휘 세션 11-17 결정).
 
