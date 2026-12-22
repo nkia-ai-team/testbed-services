@@ -61,15 +61,6 @@
       "hold_reason": "프록시 300초 기준 살릴 창 없음, 재설계 필요. web01 의 WAS 응답 읽기 상한이 30초가 아니라 Ubuntu 기본 300초라, 먹통 순간 붙잡힌 풀 연결을 쓴 요청이 웹 작업자 150 가운데 2K 개(K = 먹통 순간 WAS 마다 열린 풀 연결 수)를 약 300초 쥔다. K 는 평시 5~9(119 12-09 14:40 뒤 실측)가 아래 끝이고 넘어가는 구간에 풀이 늘면 40 까지 가며, 시트의 넘어가는 구간 가정으로는 지금 창(07:30~10:00) 부하에서 대개 20 을 넘는다. 300초 모의에서 K 30 은 9시 값, K 40 은 7시 값부터 필수 중단 50/50 이고, K 40 이 견디는 6시 값 이하 시각은 평시 앞 구간(약 2시간)이 야간 보관 배치, 백업과 겹친다. 예외로 07:00~07:17 무렵 주입하는 약 15분 칸은 앞 구간이 05:00 뒤에서 시작하고 6시 값이 돌지만(K 40 모의 2/50), 그날 k6 위상에 매여 있고 웹 작업자 여유도 얇아 살릴 창으로 치지 않았다(설계 시트 §9-8, 2026-12-10 tb-master 결정 규칙: K 가 20 을 넘을 수 있으면 hold)"
     },
     {
-      "scenario_id": "F88-R",
-      "reason": "new",
-      "note": "새 시나리오 첫 검증. 녹화 시각: KST 02~05시(야간 보관 배치, 백업, 쓰기 적음)를 피한다(실행기 preflight 가 분당 처리 이력 쓰기 60 미만이면 거절). 첫 실행 확인: dbsvr01 auth.log 감시의 운영자 sudo psql setval 줄 꼴, PostgreSQL 로그 감시의 'duplicate key value violates unique constraint \"petition_history_pkey\"' ERROR 줄 꼴과 속도, 두 WAS 앱 로그 ERROR 문구와 여러 줄 예외의 감시 줄 수, 접근 로그 503 이 대부분 쓰기 두 경로인지와 미끼 WAS 재시작 순간의 GET 5xx 유무, 신청 비정상 비율이 1.0 근처인지. 119 전달 확인: dbsvr01 PostgreSQL 로그 감시(0fb375aa), 두 WAS Tomcat 접근 로그 감시(86fc8dcd, 0c4c7c2b), wassvr01 앱 로그 감시(d2063720)는 11-30 뒤 119 에 0줄(12-09 재조회)이라 첫 실행에서 줄이 오는지 확인한다. 안 오면 정답지 must_support 2, 3, 4번을 사람이 다시 본다. 운영자 세션 pager 수정(2026-12-12, 7af1c69, 세션 첫 줄에서 터미널 크기 1000 250 과 PAGER=cat. 운영자 줄과 sudo COMMAND 줄은 그대로) 뒤 hold 를 푼다. 첫 실행 확인: 운영자 setval 줄의 세션이 바로 끝나는지(dbsvr01 auth.log 의 sudo 줄 뒤 세션 종료까지 몇 초 안), run 이 운영자 세션 실패 없이 landed 로 가는지. 2026-12-21 preflight 시퀀스 비교 오판으로 보류(5281752), fix-08(d91bd4e) 배포 뒤 풀림.",
-      "requested_by": "testbed-scenario-create",
-      "requested_at": "2026-12-08",
-      "attempts": 0,
-      "status": "waiting"
-    },
-    {
       "scenario_id": "F89-R",
       "reason": "new",
       "note": "새 시나리오 첫 검증. 녹화 시각: KST 02~05시(야간 보관 배치, 백업, 바뀐 계정으로 야간 배치도 실패)를 피한다(실행기 preflight 는 앱 계정 세션이 2 미만이면 거절). 첫 실행 확인: db01 auth.log 감시와 syslog 의 운영자 sudo psql 두 줄(ALTER ROLE petition_app NOLOGIN, pg_terminate_backend ... usename = 'petition_app') 꼴과 따옴표 표기, PostgreSQL 로그 감시의 'terminating connection due to administrator command' 줄 수(풀 연결 수)와 이어지는 'role \"petition_app\" is not permitted to log in' FATAL 의 속도와 감시 줄 수, 두 WAS 앱 로그 ERROR 문구(처음 30초 안 끊긴 연결 오류와 그 뒤 로그인 거절), 접근 로그 5xx, postgres 프로세스와 listen 수가 그대로인지, 접수번호 조회 비정상 비율이 1.0 근처인지, cleanup 뒤 바로 회복하는지",
