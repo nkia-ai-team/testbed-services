@@ -30,7 +30,9 @@ from __future__ import annotations
 import json
 import os
 import shlex
+import signal
 import subprocess
+import time
 from pathlib import Path
 
 import node_guard_fakes
@@ -612,6 +614,57 @@ class NetnsShell:
 def logged(root: Path, name: str) -> list[str]:
     path = root / name
     return path.read_text().splitlines() if path.exists() else []
+
+
+def _alive(pid: int) -> bool:
+    """The process is there and not a zombie (a zombie writes nothing)."""
+    try:
+        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] != "Z"
+    except (FileNotFoundError, ProcessLookupError, IndexError):
+        return False
+
+
+def _group_alive(pgid: int) -> bool:
+    """A process of the group that is not a zombie is left (a zombie writes nothing)."""
+    for stat in Path("/proc").glob("[0-9]*/stat"):
+        try:
+            fields = stat.read_text().rsplit(")", 1)[1].split()
+        except (FileNotFoundError, ProcessLookupError, IndexError):
+            continue
+        if fields[2] == str(pgid) and fields[0] != "Z":
+            return True
+    return False
+
+
+def reboot_units(root: Path, wait: float = 30) -> None:
+    """A reboot as far as the fake units go: every unit's process group is killed and its pid file removed. Returns once
+    no process of those groups is left: SIGKILL is only queued when killpg returns, and a fake client still in its
+    `echo 1 >"$VM_SANDBOX/backends"` (the open that truncates the file, or the write) would change the fake server's
+    state after the test set it to what a rebooted server holds (2026-12-22, F86-H's 200 clients: about 3 in 10 runs).
+    A unit not yet in a group of its own (killed before its setsid) is killed by its pid and waited for the same way."""
+    groups: list[int] = []
+    pids: list[int] = []
+    for pidfile in (root / "units").glob("*.pid"):
+        try:
+            pid = int(pidfile.read_text())
+        except ValueError:
+            pid = 0
+        if pid > 0:
+            try:
+                os.killpg(pid, signal.SIGKILL)
+                groups.append(pid)
+            except ProcessLookupError:
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                    pids.append(pid)
+                except ProcessLookupError:
+                    pass
+        pidfile.unlink()
+    deadline = time.monotonic() + wait
+    while any(_group_alive(g) for g in groups) or any(_alive(p) for p in pids):
+        if time.monotonic() > deadline:
+            raise AssertionError(f"the units' processes (groups {groups}, pids {pids}) did not end after SIGKILL")
+        time.sleep(0.05)
 
 
 def plan(profile_id: str, scenario_id: str, params: dict) -> dict:

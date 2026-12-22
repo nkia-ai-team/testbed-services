@@ -7423,12 +7423,7 @@ kill $server
         # (2) A reboot: the unit and its session end, the guard's files go, the export's file stays.
         env["FAKE_EXPORT_SECONDS"] = "60"
         self.assertEqual(call("run")[0], 0)
-        for pidfile in (self.tmp / "units").glob("*.pid"):
-            try:
-                os.killpg(int(pidfile.read_text()), signal.SIGKILL)
-            except (ProcessLookupError, ValueError):
-                pass
-            pidfile.unlink()
+        vm_sandbox.reboot_units(self.tmp)
         (self.tmp / "backends").write_text("0\n")
         for name in (f"{job}.undo", f"{job}.unit"):
             (state / name).unlink(missing_ok=True)
@@ -9240,12 +9235,7 @@ truncate -s $(( off + bytes )) "$f"
         vm_sandbox.master(self.tmp, "192.168.127.41")
         # (1) A reboot: the unit and its sessions end, the guard's files go.
         self.assertEqual(call("run")[0], 0)
-        for pidfile in (self.tmp / "units").glob("*.pid"):
-            try:
-                os.killpg(int(pidfile.read_text()), signal.SIGKILL)
-            except (ProcessLookupError, ValueError):
-                pass
-            pidfile.unlink()
+        vm_sandbox.reboot_units(self.tmp)
         (self.tmp / "backends").write_text("0\n")
         for name in (f"{job}.undo", f"{job}.unit"):
             (state / name).unlink(missing_ok=True)
@@ -12325,12 +12315,7 @@ class SmsVmExecutorTests(unittest.TestCase):
         # (2) A reboot: the units and their sessions end, the guard's files go, the export's file stays.
         self.assertEqual(call("run")[0], 0)
         until(lambda: (self.tmp / "mig-waiting").exists(), "the migration is not waiting")
-        for pidfile in (self.tmp / "units").glob("*.pid"):
-            try:
-                os.killpg(int(pidfile.read_text()), signal.SIGKILL)
-            except (ProcessLookupError, ValueError):
-                pass
-            pidfile.unlink()
+        vm_sandbox.reboot_units(self.tmp)
         (self.tmp / "backends").write_text("0\n")
         (self.tmp / "mig-waiting").unlink(missing_ok=True)
         for name in (f"{job}.undo", f"{job}.unit"):
