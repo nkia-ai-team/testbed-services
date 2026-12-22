@@ -86,6 +86,20 @@ class AnswerKeyContractTests(unittest.TestCase):
             if row["readiness"] not in ("parked", "cut")
         }
 
+    def test_every_s_answer_key_accepts_a_server_by_name_or_target_id(self) -> None:
+        # 2026-12-22 (review-decoy01a 권고 2): S 미끼 계산은 원인, 계기, scoring.accept 만 경로로 본다(러너
+        # app/decoys.py NARROW_PATH_NAMESPACES). accept 에 서버 이름이나 서버 대상 번호가 없으면 범인 서버에도
+        # 미끼가 열리므로, 등록부의 모든 S 정답지가 accept 에 S 서버 하나 이상을 적었는지 본다.
+        inventory = json.loads((REPO / "civil-petition/deploy/inventory/s.targets.json").read_text(encoding="utf-8"))
+        self.assertEqual(inventory["domain"], "civil-petition-sms")
+        servers = {name for server in inventory["servers"] for name in (server["name"], server["target_id"])}
+        s_keys = {sid: entry for sid, entry in self.metadata.items() if entry.get("domain") == "civil-petition-sms"}
+        self.assertTrue(s_keys)
+        for scenario_id, entry in sorted(s_keys.items()):
+            with self.subTest(scenario=scenario_id):
+                accept = {str(name).split(":", 1)[0] for name in (entry.get("scoring") or {}).get("accept") or []}
+                self.assertTrue(accept & servers, accept)
+
     def test_every_active_scenario_states_what_it_injected(self) -> None:
         for scenario_id in sorted(self.active):
             self.assertIn(scenario_id, self.metadata, scenario_id)

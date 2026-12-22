@@ -2599,9 +2599,10 @@ class DecoyDeploymentPolicyTests(unittest.TestCase):
         finally:
             _sys.path.remove(profiles)
         inventory = ROOT.parents[1] / "civil-petition" / "deploy" / "inventory"
-        # T and S (ST4): each testbed's targets file, namespace and decoy VMs.
+        # T and S (ST4): each testbed's targets file, namespace and decoy VMs. S has no WAS decoy until a tomcat
+        # restart is measured harmless there (2026-12-22, review-decoy01a recommendation 1).
         testbeds = {"civil-petition-vm": ("t.targets.json", "civil-petition", ["was01", "was02", "web01"]),
-                    "civil-petition-sms-vm": ("s.targets.json", "civil-petition-sms", ["wassvr01", "wassvr02", "websvr01"])}
+                    "civil-petition-sms-vm": ("s.targets.json", "civil-petition-sms", ["websvr01"])}
         server_ids, domain_of = {}, {}
         for namespace, (name, domain, _) in testbeds.items():
             targets_file = json.loads((inventory / name).read_text())
@@ -2631,7 +2632,10 @@ class DecoyDeploymentPolicyTests(unittest.TestCase):
         # make a target's own name never repeat across them.
         roles = {ns: {(t["container"], tuple(t["aliases"]), tuple(t["kinds"])) for t in vm_targets if t["namespace"] == ns}
                  for ns in testbeds}
-        self.assertEqual(roles["civil-petition-vm"], roles["civil-petition-sms-vm"])
+        # S keeps only its web server until a tomcat restart is measured harmless there (2026-12-22): every S role is
+        # one of T's, written the same way.
+        self.assertEqual(roles["civil-petition-sms-vm"], {("apache2", ("웹 서버",), ("config_reapply",))})
+        self.assertLessEqual(roles["civil-petition-sms-vm"], roles["civil-petition-vm"])
         names = {ns: {t["deployment"] for t in vm_targets if t["namespace"] == ns} for ns in testbeds}
         self.assertFalse(names["civil-petition-vm"] & names["civil-petition-sms-vm"])
         # The gap the runner draws between a decoy's change and revert (vm_hold_sec): the whole range of the recorded
@@ -2646,12 +2650,17 @@ class DecoyDeploymentPolicyTests(unittest.TestCase):
         self.assertIn(f"({max(seconds) + 600}초)", self.policy["_note"])
         # Every VM that takes a decoy kind is a target with that kind, on each testbed; Kubernetes targets take no
         # VM kind.
+        # The one exception (2026-12-22, review-decoy01a recommendation 1): the CLI still takes war_redeploy on the S
+        # WAS, the policy leaves them out until a tomcat restart is measured harmless on S.
+        held_out = {("war_redeploy", "civil-petition-sms"): ["wassvr01", "wassvr02"]}
         for kind in vm_kinds:
             for namespace, domain in domain_of.items():
                 self.assertEqual(sorted(sess.decoy_nodes(kind, domain)),
-                                 sorted(t["node"] for t in vm_targets if kind in t["kinds"] and t["namespace"] == namespace))
+                                 sorted([t["node"] for t in vm_targets if kind in t["kinds"] and t["namespace"] == namespace]
+                                        + held_out.get((kind, domain), [])))
             self.assertEqual(sorted(sess.decoy_nodes(kind, None)),
-                             sorted(t["node"] for t in vm_targets if kind in t["kinds"]))
+                             sorted([t["node"] for t in vm_targets if kind in t["kinds"]]
+                                    + [node for (k, _), nodes in held_out.items() if k == kind for node in nodes]))
         for target in self.k8s_targets():
             self.assertNotIn("kinds", target)
             self.assertNotIn("node", target)
