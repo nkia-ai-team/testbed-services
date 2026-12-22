@@ -40,6 +40,10 @@
         "tick_interval": "15s",
         "settle_after_change": "30s",
         "max_injection_duration": "20m",
+        "receive_tail_log_monitors": [
+          "d2063720-6a36-4452-b3d5-64a2d2167207",
+          "c97d51e4-d004-407c-bc55-31b3aaf45c92"
+        ],
         "loadgen_restart_sensitive_recovery": [
           "lookups-recovered"
         ],

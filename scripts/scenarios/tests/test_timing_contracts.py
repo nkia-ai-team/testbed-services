@@ -495,6 +495,9 @@ INVENTORY = SCENARIOS.parent.parent / "civil-petition" / "deploy" / "inventory"
 # per-request line and the monitor's batch delivery (F94-R, F95-R). Other scenarios may add the key; these must keep it.
 EXPECTED_RECEIVE_TAILS = {
     "F39-P": ["66b554a1-5bdd-4452-bbbf-ed2a24877701"],
+    # F80-P (2026-12-22, measured on its first recording, run b644a0ae): the two WAS app log watches kept receiving the
+    # fault's lines 30.2 and 30.3 minutes after cleanup (6,953 and 6,882 lines), past the recording end.
+    "F80-P": ["d2063720-6a36-4452-b3d5-64a2d2167207", "c97d51e4-d004-407c-bc55-31b3aaf45c92"],
     "F94-R": ["b5d1b809-bd0d-4217-b463-8a79092a5ce6"],
     # F94-P (2026-12-22): F94-R's fault on web01, the same error log watch as F39-P (its auth.log watch tail, about 4 minutes
     # in F39-P, stays under the 30-minute mark).
