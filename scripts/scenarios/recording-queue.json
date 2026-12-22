@@ -39,7 +39,8 @@
       "requested_by": "testbed-scenario-create",
       "requested_at": "2026-11-27",
       "attempts": 0,
-      "status": "waiting"
+      "status": "hold",
+      "hold_reason": "시작 창과 vmdb.lock 부하 조건 충돌, tb-create 조사. 2026-12-23 05:44 KST 실행 F81-R-run-472cae6f 에서 vmdb.lock apply 가 20:44:52Z 에 거절됨: profile_apply_failed: profile control refused: profile preflight failed: reads 34 in 6080 ms, one scan 444 ms, demand 2482 of 4800 milli-cores (4 cores x 120 %) ... would not fill the cores now; try at a busier hour. cleanup 끝, recovery no_injection_applied, state clean, 버퍼 끝 preflight 통과(entry_p95 0.16s, 5xx 0). cycle restart 1회 뒤 주입 07:55 KST 가 start_not_after_kst 06:40 을 넘어 start cap 으로 멈춤, 큐 cancel. 10초 설정 흔적 아님, 녹화본 없음. 시작 창(주입 05:40~06:40 KST)의 읽기량으로는 코어 120% 를 못 채워 다음 날도 같은 거절 공산(tb-master 판단 2026-12-22T20:5xZ)"
     },
     {
       "scenario_id": "F82-R",
