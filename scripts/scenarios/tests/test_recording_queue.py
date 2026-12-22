@@ -121,7 +121,8 @@ class StageTests(unittest.TestCase):
         # 2026-12-12: 125 → 126. F85-R 정식 승격(녹화 case-f85-r-v4-fd318e81).
         # 2026-12-22: 126 → 127. F80-P 정식 승격(녹화 case-f80-p-v4-b644a0ae).
         # 2026-12-22: 127 → 128. F88-R 정식 승격(녹화 case-f88-r-v4-10e4e64c).
-        self.assertEqual(stages.count("official"), 128)
+        # 2026-12-22: 128 → 129. F89-R 정식 승격(녹화 case-f89-r-v4-08ff22fd).
+        self.assertEqual(stages.count("official"), 129)
         # 2026-10-08: 후보 5종 중 F10-P, F15-R, F15-T2, F20-Q 를 폐기(정상 녹화 없음, 사용자 결정)해 F30-R 하나만 남았다.
         # 2026-10-08: 1 → 2. F32-R(food dispatch 배차 한도 설정 배포) 후보 추가.
         # 2026-10-08: 2 → 3. F33-R(food dispatches 인덱스 제거) 후보 추가.
@@ -327,7 +328,8 @@ class StageTests(unittest.TestCase):
         # 2026-12-22: 20 → 21. F80-Q(SMS 전용 민원 포털 DB 서버에서 운영자가 점검 중 PostgreSQL 서비스를 실수로 멈춰 포털이 연결 거부로 5xx, F80-H 의 S 판) 후보 추가.
         # 2026-12-22: 21 → 20. F80-P 정식 승격(녹화 case-f80-p-v4-b644a0ae).
         # 2026-12-22: 20 → 19. F88-R 정식 승격(녹화 case-f88-r-v4-10e4e64c).
-        self.assertEqual(stages.count("candidate"), 19)
+        # 2026-12-22: 19 → 18. F89-R 정식 승격(녹화 case-f89-r-v4-08ff22fd).
+        self.assertEqual(stages.count("candidate"), 18)
 
 
 class RecordingQueueTests(unittest.TestCase):

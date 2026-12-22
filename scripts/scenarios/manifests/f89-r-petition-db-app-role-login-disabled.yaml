@@ -3,7 +3,7 @@
   "id": "F89-R",
   "slug": "f89-r-petition-db-app-role-login-disabled",
   "readiness": "ready",
-  "stage": "candidate",
+  "stage": "official",
   "authoritative_sources": {
     "catalog": "scripts/scenarios/catalog.json",
     "execution_matrix": "docs/spec-scenario-execution-matrix.md"
