@@ -3,7 +3,7 @@
   "id": "F80-P",
   "slug": "f80-p-petition-db-job-memory-oom-stops-postgres",
   "readiness": "ready",
-  "stage": "candidate",
+  "stage": "official",
   "authoritative_sources": {
     "catalog": "scripts/scenarios/catalog.json",
     "execution_matrix": "docs/spec-scenario-execution-matrix.md"

@@ -144,8 +144,8 @@ WHERE timestamp > now() - INTERVAL 1 HOUR AND host_name LIKE '192.168.131.%' AND
 
 ## 8. 관측 근거 요약과 감별
 
-- must_support(정답지 7개): 커널 OOM 줄(postgres 희생), 유닛 'Failed with result 'oom-kill'' 과 postgres 사라짐, 메모리 사용률 급등과 python3 작업 프로세스들, PostgreSQL 로그 FATAL, 두 WAS 연결 거부 ERROR 와 연결 표본의 5432 연결 사라짐, 접근 로그 5xx, dbsvr01 생존.
-- must_rule_out(정답지 5개): PostgreSQL 자체의 메모리 폭주나 무거운 질의(메모리를 늘린 것은 python3, postgres RSS 는 녹화 앞 구간 꼴을 넘지 않음, 12-09 정정), 운영자가 PostgreSQL 을 멈춤(auth.log 감시에 운영자 sudo 없음, 멈춤 앞에 커널 OOM 과 'oom-kill'), DB 서버 다운이나 망 단절(ICMP, 보고 이어짐, 연결 거부는 즉시), WAS 배포나 설정 변경(java pid 그대로, 두 대 동시), DB 과부하나 연결 고갈(시간 초과가 아니라 즉시 거부).
+- must_support(정답지 7개): 커널 OOM 줄(postgres 희생), 유닛 'Failed with result 'oom-kill''(정지가 끝날 때, 늦으면 cleanup 때)과 postgres 대부분 사라짐(종료 중인 postmaster 는 남을 수 있음), 메모리 사용률 급등과 python3 작업 프로세스들, PostgreSQL 로그 FATAL, 두 WAS DB 오류 ERROR(원인 문구는 PostgreSQL 이 바로 돌려준 FATAL 거절)와 연결 표본의 5432 연결 줄어듦, 접근 로그 5xx, dbsvr01 생존(2026-12-22 첫 녹화 관측으로 고침, §9-7).
+- must_rule_out(정답지 5개): PostgreSQL 자체의 메모리 폭주나 무거운 질의(메모리를 늘린 것은 python3, postgres RSS 는 녹화 앞 구간 꼴을 넘지 않음, 12-09 정정), 운영자가 PostgreSQL 을 멈춤(auth.log 감시에 운영자 sudo 없음, 멈춤 앞에 커널 OOM 줄), DB 서버 다운이나 망 단절(ICMP, 보고 이어짐, 오류는 서버가 바로 돌려준 FATAL 거절), WAS 배포나 설정 변경(java pid 그대로, 두 대 동시), DB 과부하나 연결 고갈(OOM 순간 몇 초를 빼면 시간 초과가 아니라 즉시 거절).
 - contrast_with: F80-R(쿠버네티스 워커 백업 작업이 Oracle 파드를 밀어냄), F05-P(노드 메모리 고갈과 축출), F25-H(DB 컨테이너 자신의 한도 OOM), F72-P(같은 포털 전면 5xx 지만 DB 는 살아 있음).
 - 러너 배제 조건: 상주 부하가 끊김(achieved_rps < 2.0).
 - 미끼와의 관계: S 에도 U7 미끼(운영자 경로의 WAR 재배포, 웹 설정 재적용)가 섞인다. 미끼는 WAS 와 웹에서만 나고 dbsvr01 의 프로세스와 메모리를 바꾸지 않는다.
@@ -189,7 +189,7 @@ F72-P 시트 §9-4 와 같다(같은 앱, 같은 부하 스크립트, 같은 즉
 ### 9-5. 첫 실행 확인 항목 (아직 실측 없음)
 
 - 커널 OOM 이 실제로 postgres 를 고르는지(syslog 감시의 'Killed process N (postgres)'), 'invoked oom-killer' 줄이 python3 을 가리키는지, 몇 번 죽이는지.
-- systemd 가 postgresql@16-main 을 멈추는지('Failed with result 'oom-kill'' 줄이 syslog 감시로 오는지)와 cleanup 의 systemctl start 로 다시 뜨는지. 멈추지 않으면 §9-1 계산 갈래대로 피해가 짧아질 수 있다.
+- systemd 가 postgresql@16-main 을 멈추는지('Failed with result 'oom-kill'' 줄이 syslog 감시로 오는지)와 cleanup 의 systemctl start 로 다시 뜨는지. 멈추지 않으면 §9-1 계산 갈래대로 피해가 짧아질 수 있다(첫 녹화의 답은 §9-7: 정지를 시작했지만 cleanup 까지 끝나지 않았다).
 - PostgreSQL 로그 감시에 FATAL 줄이 실제로 오는지(복구, 종료 창의 연결 시도 수에 달림. 저점 5 rps 에서도 몇 초 창에 몇 건 예상).
 - OOM 순간 요청 지연(10초 넘는 것이 있는지, entry_status 0 틱).
 - SMS 에이전트(lucida-agent) 보고가 OOM 순간 끊기는지, 프로세스 표본이 python3 작업 프로세스들과 postgres 사라짐을 담는지(60초 표본).
@@ -222,6 +222,21 @@ F72-P 시트 §9-4 와 같다(같은 앱, 같은 부하 스크립트, 같은 즉
 - 119 부담: 10분에 약 5.4만~32만 줄(저점~피크, 옛 1.8만~10.8만). 첫 실행에서 로그 감시 수집 지연과 119 ClickHouse 메모리를 본다.
 - 회복: cleanup 뒤 파일 캐시가 비어 구절 검색과 접수번호 조회가 처음 몇 분 디스크에서 읽는다. 옛 평시보다 첫 몇 분 느린 요청이 많을 수 있다(회복 조건은 조회 비정상 비율이라 느림만으로는 막히지 않는다).
 - 결론: 강도(processes 12, mib 6144), 실행기 preflight, 러너 문턱, 녹화 시각 조건은 바꾸지 않는다. 시트의 평시 값, 근거 칸의 옛 평시 대조 문장(메모리 사용률 평시 범위, postgres 16개와 pid 그대로, 풀 대기 10초), design_notes 를 고쳤다.
+
+### 9-7. 첫 녹화 실측 (F80-P-run-b644a0ae, 케이스 case-f80-p-v4-b644a0ae, 2026-12-22)
+
+기록이다(정답지 근거 칸에 옮기지 않는다). 근거 `~/dev/testbed-ops/verifications/2026-12-22-1147-F80-P-run-b644a0ae.md`. 시각은 KST.
+
+- 주입 10:44:35, cleanup 효과 끝 10:55:50(11분 15초), 러너 success 20틱, 회복 확인 cleanup 뒤 46초. 시작 전 조건(postgres 가장 큰 RSS 1시간 최댓값 1,100 MiB 이상)은 2,044 MiB 로 충족
+- 커널 OOM: 10:44:43(주입 약 7초 뒤) 'python3 invoked oom-killer', postgres 11개를 죽였다(shmem-rss 1.05 ~ 2.09 GB, 모두 oom_score_adj 0, task_memcg postgresql@16-main.service). 이어서 사용자 세션의 systemd, (sd-pam), 마지막으로 python3 작업 프로세스 둘(anon-rss 약 528 MB)을 죽였다. syslog 감시 FATAL 45줄, 평시 FATAL 0
+- systemd: OOM 순간 OOMPolicy=stop 으로 pg_ctlcluster 정지를 시작했다(10:44:43.957 'pg_ctlcluster invoked oom-killer', 10:45 표본의 pg_ctlcluster). 정지는 cleanup 까지 끝나지 않았고 'Failed with result 'oom-kill'' 은 10:55:46(cleanup 때) 왔다. §4-1 4, 5 의 예상(복구 재시작, 유닛이 곧 멈춰 5432 에 듣는 쪽이 없음)과 다르다
+- PostgreSQL: postmaster(pid 509259)가 cleanup 까지 남아 'the database system is shutting down' FATAL 을 분당 약 3,200줄씩 돌려줬다(PostgreSQL 로그 감시 FATAL 35,308줄, 'in recovery mode' 0). cleanup 때 'not yet accepting connections' 7줄, 'starting up' 4줄. postgres 프로세스는 표본당 16개에서 2 ~ 4개로 줄었고, 10:56 에 새 pid 16개로 바뀌었다
+- 두 WAS: 'database access failed' ERROR 가 두 서버 모두 10:44:40.77 에 함께 시작했고 원인 문구는 거의 모두 'PSQLException: FATAL: the database system is shutting down' 이다(wassvr01 약 9,200줄). 'Connection to 192.168.131.31:5432 refused' 는 cleanup 때 몇 초만(wassvr02 33줄, wassvr01 34줄은 녹화 끝 뒤에 받음). java → 5432 ESTABLISHED 는 5분당 10 에서 3 ~ 4 로 줄었고 사라지지 않았다. java pid 그대로
+- OOM 순간 몇 초(§9-2 의 회수 압박): 'Connection attempt timed out.' wassvr01 54줄, wassvr02 55줄, slow request WARN 78줄, 74줄(took_ms 최대 7,100), websvr01 'within MinSpareThreads', 'reached MaxRequestWorkers' 2줄. 그 뒤 cleanup 까지 시간 초과 0. entry_status 0 중단 없음
+- 메모리: 사용률 평시 1.72 ~ 1.89% 에서 67.0 ~ 67.1%(작업 프로세스 열이 남아 §7 단계 5 예상 약 79% 보다 낮음), 가용 쪽 약 60만(예상 약 28만), cached 7.2 GB 에서 0.15 GB. 서버 CPU 는 평시 9 ~ 15% 에서 장애 중 약 17% 로 내려가지 않았다(오늘 평시가 §9-6 새 평시 28 ~ 33% 보다 낮음)
+- 피해: websvr01 접근 로그 5xx 35,438줄(503 35,345, 500 93), 두 Tomcat 접근 로그 5xx 약 17,700줄씩. dbsvr01 ICMP 내내 1, SMS 보고 끊김 없음(lucida-agent 는 죽지 않음)
+- 로그 꼬리: 두 WAS 앱 로그 감시가 장애 중 줄을 다 보내지 못하고 cleanup 뒤 약 30분 동안 밀어 보냈다(wassvr01 6,953줄 30.2분, wassvr02 6,882줄 30.3분). 녹화 끝 뒤 받은 줄은 녹화본에 없다
+- 제품: 이벤트는 SMS 지표 stream-anomaly 뿐(S 에 log-anomaly 미배포), 군집은 서버별로 갈려 모두 drop 이나 판정 없음, 인시던트 0
 
 ## 10. 설계 원칙 §5 점검표
 

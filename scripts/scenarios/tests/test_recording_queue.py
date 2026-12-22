@@ -119,7 +119,8 @@ class StageTests(unittest.TestCase):
         # 2026-12-12: 123 → 124. F98-R 정식 승격(녹화 case-f98-r-v4-fcaa01c8).
         # 2026-12-12: 124 → 125. F94-R 정식 승격(녹화 case-f94-r-v4-0d11224d).
         # 2026-12-12: 125 → 126. F85-R 정식 승격(녹화 case-f85-r-v4-fd318e81).
-        self.assertEqual(stages.count("official"), 126)
+        # 2026-12-22: 126 → 127. F80-P 정식 승격(녹화 case-f80-p-v4-b644a0ae).
+        self.assertEqual(stages.count("official"), 127)
         # 2026-10-08: 후보 5종 중 F10-P, F15-R, F15-T2, F20-Q 를 폐기(정상 녹화 없음, 사용자 결정)해 F30-R 하나만 남았다.
         # 2026-10-08: 1 → 2. F32-R(food dispatch 배차 한도 설정 배포) 후보 추가.
         # 2026-10-08: 2 → 3. F33-R(food dispatches 인덱스 제거) 후보 추가.
@@ -323,7 +324,8 @@ class StageTests(unittest.TestCase):
         # 2026-12-21: 18 → 19. F86-P(SMS 전용 민원 포털 DB 서버에서 F86-H 와 같은 이관 중복 대조 작업이 작업자 200 으로 DB 연결 자리를 다 써 두 WAS 풀이 새 연결을 열지 못하고 포털 요청의 큰 몫이 5xx) 후보 추가.
         # 2026-12-22: 19 → 20. F94-P(민원 포털 웹 서버에서 운영자가 Apache 균형기에 정상 404 에도 켜지는 차단 조건을 넣어 두 WAS 가 번갈아 빠지는 동안 포털 요청이 바로 503, F94-R 의 T 판) 후보 추가.
         # 2026-12-22: 20 → 21. F80-Q(SMS 전용 민원 포털 DB 서버에서 운영자가 점검 중 PostgreSQL 서비스를 실수로 멈춰 포털이 연결 거부로 5xx, F80-H 의 S 판) 후보 추가.
-        self.assertEqual(stages.count("candidate"), 21)
+        # 2026-12-22: 21 → 20. F80-P 정식 승격(녹화 case-f80-p-v4-b644a0ae).
+        self.assertEqual(stages.count("candidate"), 20)
 
 
 class RecordingQueueTests(unittest.TestCase):
