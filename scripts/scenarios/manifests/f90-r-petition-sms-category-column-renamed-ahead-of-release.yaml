@@ -3,7 +3,7 @@
   "id": "F90-R",
   "slug": "f90-r-petition-sms-category-column-renamed-ahead-of-release",
   "readiness": "ready",
-  "stage": "candidate",
+  "stage": "official",
   "authoritative_sources": {
     "catalog": "scripts/scenarios/catalog.json",
     "execution_matrix": "docs/spec-scenario-execution-matrix.md"

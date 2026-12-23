@@ -1984,7 +1984,7 @@
         "vmdb.lock"
       ],
       "readiness": "ready",
-      "stage": "candidate",
+      "stage": "official",
       "load_mode": "fixed",
       "injection_location": "civil-petition-sms dbsvr01",
       "prerequisite": ""

@@ -33,7 +33,7 @@ summary: SMS 전용 민원 포털(civil-petition-sms) DB 서버 dbsvr01 에서 �
 
 SMS 전용 민원 포털은 웹(websvr01), WAS 두 대(wassvr01, wassvr02), DB(dbsvr01) VM 이 한 업무망(192.168.131.0/24)에 있는 전통 3계층이고 SMS 에이전트로만 관제된다(syslog 전달, 라우터, NMS, DPM 없음). 지금 도는 WAR 가 민원 표(petition)의 열 `category` 를 이름으로 부르는 문장은 둘이다: 접수번호 조회(여정 30%, 로그인 없음, `SELECT p.petition_id, p.receipt_no, p.category, ...`)와 민원 신청(여정 8%, `INSERT INTO petition (..., category, ...)`).
 
-다음 릴리스는 이 열의 이름을 `petition_type` 으로 바꾸는 판이다(재구성, 그런 릴리스가 있었는지는 데이터 밖). 운영자 sysop 이 그 릴리스의 스키마 단계를 WAR 가 두 WAS 에 올라가기 전에 dbsvr01 에서 먼저 친다: `sudo -u postgres psql -X -d petition -c "ALTER TABLE petition RENAME COLUMN category TO petition_type"`. 이름 바꾸기는 카탈로그만 바꾸는 즉시 변경이라 DB 는 한 순간도 멈추지 않지만, 그 뒤 지금 WAR 의 조회와 신청 문장마다 PostgreSQL 이 'column p.category does not exist', 'column "category" of relation "petition" does not exist' 로 거절하고 앱이 몇 ms 안에 503 을 낸다. 내 목록, 공개 검색, 담당자 함과 처리, 통계, 로그인은 그 열을 부르지 않아 평시와 같다. 약 10분 뒤 운영자가 열 이름을 되돌리면 다음 요청부터 정상이다.
+다음 릴리스는 이 열의 이름을 `petition_type` 으로 바꾸는 판이다(재구성, 그런 릴리스가 있었는지는 데이터 밖). 운영자 sysop 이 그 릴리스의 스키마 단계를 WAR 가 두 WAS 에 올라가기 전에 dbsvr01 에서 먼저 친다: `sudo -u postgres psql -X -d petition -c 'ALTER TABLE petition RENAME COLUMN category TO petition_type'`. 이름 바꾸기는 카탈로그만 바꾸는 즉시 변경이라 DB 는 한 순간도 멈추지 않지만, 그 뒤 지금 WAR 의 조회와 신청 문장마다 PostgreSQL 이 'column p.category does not exist', 'column "category" of relation "petition" does not exist' 로 거절하고 앱이 몇 ms 안에 503 을 낸다. 내 목록, 공개 검색, 담당자 함과 처리, 통계, 로그인은 그 열을 부르지 않아 평시와 같다. 약 10분 뒤 운영자가 열 이름을 되돌리면 다음 요청부터 정상이다.
 
 비유: 민원 창구 서식의 칸 이름을 "분류" 에서 "민원 유형" 으로 바꾸는 개정판이 오기로 했는데, 서식 보관함의 칸 이름표를 새 서식이 창구에 오기 전에 먼저 바꿔 붙였다. 창구 직원은 옛 서식대로 "분류" 칸을 찾다가 그런 칸이 없다는 말만 듣고, 그 칸이 필요 없는 다른 업무는 그대로 된다.
 
@@ -205,6 +205,8 @@ FROM lucida.host_connections WHERE timestamp > now() - INTERVAL 1 HOUR
 5. cleanup 뒤 다음 조회부터 200 인가(PgJDBC 준비된 문장이 이름을 되돌린 뒤 다시 계획되는지).
 6. ALTER 가 바로 끝났는가: dbsvr01 서버 로그(로컬)의 'LOG: statement: ALTER TABLE petition RENAME COLUMN ...' 시각과 첫 없는 열 ERROR 시각의 차이. 실행기 ALTER 에 lock_timeout 이 없어, preflight 뒤 틈에 긴 읽기가 끼면 이름 바꾸기가 그 뒤에 줄을 서 표 전체가 멈출 수 있다(평가 권고, 실행기 코드는 그대로 둠). 차이가 몇 초를 넘으면 사람이 본다.
 7. 119 전달 확인: 위 2번의 PostgreSQL 로그 감시와 함께 두 WAS Tomcat 접근 로그 감시(`86fc8dcd-5b23-4ece-8c0c-8bfcada414e0`, `0c4c7c2b-506a-4c1a-9368-23dc40e18120`), wassvr01 앱 로그 감시(`d2063720-6a36-4452-b3d5-64a2d2167207`)도 11-30 뒤 119 에 0줄이다(2026-12-09 재조회, `lucida_logs_local` 의 `event_source='log_monitor'` 를 서버 대상 번호와 파일 경로로 셈)(wassvr02 앱 로그 감시는 WARN 이 온다). 정답지 must_support 2, 3, 4번이 이 감시가 줄을 '남긴다' 를 근거로 쓰므로 **첫 실행에서 전달을 확인한다**. 이 감시들의 '없다'(FATAL 없음, 느린 요청 WARN 이 늘지 않음, 'Pool empty' 없음)는 근거에서 뺐다. 같은 감시의 '녹화 앞 구간에는 이 꼴이 없다' 는 '생긴다' 와 묶어 '전달이 확인되면' 조건으로만 정답지에 남겼다(2차 평가 반영).
+
+첫 녹화 결과(2026-12-23, F90-R-run-044b7d5e, 검증 `~/dev/testbed-ops/verifications/2026-12-23-0902-F90-R-run-044b7d5e.md`, 정식 승격 때 기록): 1번 운영자 sudo 줄은 `COMMAND=/usr/bin/psql -X -d petition -c 'ALTER TABLE petition RENAME COLUMN category TO petition_type'`(작은따옴표, `USER=postgres`, TTY 있음)로 와서 §1, 정답지 description 과 injection_summary, 실행 매트릭스 행의 큰따옴표 표기를 작은따옴표로 맞췄다. 2번 없는 열 ERROR 는 조회와 신청마다 한 줄, HINT, STATEMENT, LOG 줄은 오지 않았다. 3번 실패 하나에 앱 로그 감시 줄 3줄. 4번 5xx 는 모두 조회와 신청 두 경로의 503, 미끼 0건. 5번 되돌린 뒤 다음 요청부터 200. 6번 sudo ALTER 줄 뒤 첫 없는 열 ERROR 까지 약 0.14초(서버 로컬 LOG 줄과는 대조하지 않음). 7번 감시 넷(0fb375aa, 86fc8dcd, 0c4c7c2b, d2063720)이 모두 119 에 줄을 보내 정답지 must_support 2, 3, 4 와 distinguishing_evidence 의 '첫 실행에서 전달을 확인한다' 조건을 뺐다(범인과 인과는 그대로, 장부 §6).
 
 ## 10. 설계 원칙 §5 점검표
 
