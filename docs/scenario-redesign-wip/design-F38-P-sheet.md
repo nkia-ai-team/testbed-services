@@ -189,6 +189,8 @@ entry_status 는 부하기의 마지막 신청 상태이고 0 은 10초 안에 �
 5. 연결 표본(WAS → 5432)과 postgres 프로세스가 그대로인지, PostgreSQL 로그 감시에 FATAL 이 없는지(F89-R, F80-H 와 가르는 핵심).
 6. 운영자가 cleanup 의 ALTER SYSTEM RESET 을 읽기 전용 세션에서 칠 수 있는지(PostgreSQL 16 은 ALTER SYSTEM 을 읽기 전용 명령으로 분류한다. 못 하면 실행기가 root 로 되돌리고 그 사실이 cleanup 기록에 남는다), cleanup 뒤 다음 쓰기부터 200 인지.
 
+첫 녹화 결과(2026-12-23, F38-P-run-6ccf36e3, 검증 `~/dev/testbed-ops/verifications/2026-12-23-1359-F38-P-run-6ccf36e3.md`, 정식 승격 때 기록): 1번 운영자 sudo 두 줄은 auth.log 감시와 syslog 모두에 `COMMAND=/usr/bin/psql -X -d petition -c 'ALTER SYSTEM SET default_transaction_read_only = on'`, `... -c 'SELECT pg_reload_conf()'` 꼴(작은따옴표, `USER=postgres`)로 왔다. 2번 읽기 전용 ERROR 는 신청, 처리 실패 하나에 정확히 한 줄이고 STATEMENT 줄은 오지 않았다. 다시 읽기 sudo 줄 뒤 첫 ERROR 까지 약 80ms 로 설계의 '몇 초' 보다 짧다(SIGHUP, parameter changed LOG 줄은 119 에 오지 않는다). 3번 두 WAS 앱 로그는 실패 하나에 3줄(메시지, UncategorizedSQLException, Caused by). 4번 5xx 는 모두 두 쓰기 경로의 503 이고 읽기 경로와 로그인 5xx 는 0. 5번 연결 표본은 장애 내내 WAS 주소마다 5(§1 의 12-09 실측과 같음, 정답지 description 의 '약 2' 는 이때 고쳤다), postgres PID 그대로, FATAL 0. 6번 운영자가 읽기 전용 세션에서 ALTER SYSTEM RESET 을 쳐서 되돌렸고 그 뒤 ERROR 와 5xx 가 그쳤다. 실제 설정 sudo 줄은 러너 강도 단 적용 기록(t1)보다 약 17초 늦다(실행기 preflight 쓰기 속도 15초 표본). syslog 전달이 RESET sudo 줄을 잃었지만 auth.log 감시에는 남았다.
+
 ## 10. 설계 원칙 §5 점검표
 
 - [x] 원본 실제 사례(Vapi 2025-01-21, 링크)와 요소별 대응표가 있고 기전이 같다(DB 가 설정 오류로 읽기 전용이 되어 모든 세션의 쓰기가 거절, 읽기는 됨). 다른 점 넷을 §2 에 적었다 (원칙 1)
