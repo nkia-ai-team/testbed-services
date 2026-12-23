@@ -176,6 +176,10 @@ class TimingContracts(unittest.TestCase):
 # sheet §9-2; F94-R's queue note window KST 09-23 on S).
 # F80-Q (2026-12-22): 23:39, the same cap as F98-R for the same night jobs on the same dbsvr01 (PostgreSQL stopped would
 # fail the 01:10 statistics batch, the archive batch and the backup and mix their traces in): 24:00 - 20m - 1m.
+# F39-Q (2026-12-23): 10:05, so that the fault (at most 20m) and its recovery check (10m) end, with the 2m margin, before
+# the 10:41:16 S load iteration: every start stays in the morning load (KST 07-09 iterations, about 24-43 rps measured in
+# websvr01's access log on 2026-12-22), where requests that each wait up to 3 s for the failed connect stay under the
+# 150 web workers except for brief touches in the 09:41 iteration (design sheet §9-3, model sim_f39q.py): 10:41 - 20m - 10m - 2m, rounded down.
 # F72-H (2026-12-12, recapture under the 77bb1be load): the fault interval and its recovery stay inside the 5 am k6 iteration
 # (about 05:37-06:37). A new iteration that starts while the database is unreachable loses its setup() search, falls back
 # to the seed receipt numbers, which the archive batch has moved, and the lookup 404s keep lookups-recovered from passing.
@@ -184,7 +188,7 @@ class TimingContracts(unittest.TestCase):
 EXPECTED_START_CAPS = {"F72-H": "06:05", "F81-R": "06:40", "F86-R": "06:14", "F92-R": "07:00", "F97-R": "23:39",
                        "F98-R": "23:39", "F88-P": "23:39", "F90-R": "23:39", "F96-R": "23:39",
                        "F96-H": "10:00", "F86-H": "21:14", "F86-P": "21:14", "F94-P": "23:00",
-                       "F80-Q": "23:39"}
+                       "F80-Q": "23:39", "F39-Q": "10:05"}
 # Start-time floor (2026-12-10): the start of each allowed fault interval (queue note, design sheet): F92-R 05:10 (sheet
 # §9-2, after the 02:20-05:00 archive batch), F81-R 05:40 (sheet §0, after the 4 am k6 iteration that ends about 05:37),
 # F86-R 05:40 (sheet §9 injection 05:40-06:15).
@@ -197,6 +201,8 @@ EXPECTED_START_CAPS = {"F72-H": "06:05", "F81-R": "06:40", "F86-R": "06:14", "F9
 # fail lookups over the success threshold (design sheet §9-2, §9-3).
 # F86-P (2026-12-21): 12:45, F86-H's floor on S (after the 12:41:16 iteration).
 # F94-P (2026-12-22): 09:00, after the 08:41 load iteration (25% of the day's shape, baseline 11 + read 23 rps).
+# F39-Q (2026-12-23): 07:30, after the night jobs and the dawn recording window other scenarios use (05:10-07:20), as
+# F80-Q; the damage does not depend on the load (every /petition/ request goes to the address with no server).
 # F80-Q (2026-12-22): 07:30, after the night jobs and after the dawn recording window other scenarios use (05:10-07:20,
 # F81-R, F86-R, F92-R, F72-H); the damage does not depend on the load (connections refused at once).
 # F72-H (2026-12-12): 05:40, after the 4 am k6 iteration ends at about 05:37 (as F81-R, F86-R).
@@ -208,7 +214,7 @@ EXPECTED_START_CAPS = {"F72-H": "06:05", "F81-R": "06:40", "F86-R": "06:14", "F9
 EXPECTED_START_FLOORS = {"F72-H": "05:40", "F81-R": "05:40", "F86-R": "05:40", "F92-R": "05:10", "F97-R": "05:00",
                          "F98-R": "05:00", "F88-P": "05:00", "F90-R": "05:00", "F96-R": "05:00",
                          "F96-H": "05:00", "F86-H": "12:45", "F86-P": "12:45", "F94-P": "09:00",
-                         "F80-Q": "07:30"}
+                         "F80-Q": "07:30", "F39-Q": "07:30"}
 KST = timezone(timedelta(hours=9))
 
 

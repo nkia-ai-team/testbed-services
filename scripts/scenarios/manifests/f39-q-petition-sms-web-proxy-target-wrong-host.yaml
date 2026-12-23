@@ -1,0 +1,263 @@
+{
+  "schema_version": "1.0",
+  "id": "F39-Q",
+  "slug": "f39-q-petition-sms-web-proxy-target-wrong-host",
+  "readiness": "ready",
+  "stage": "candidate",
+  "authoritative_sources": {
+    "catalog": "scripts/scenarios/catalog.json",
+    "execution_matrix": "docs/spec-scenario-execution-matrix.md"
+  },
+  "injection": {
+    "location": "civil-petition-sms websvr01",
+    "matrix_location_transport": "V/ssh vm.service(civil-petition-sms websvr01, action config, 실행기 opsjob 이 상시 관리 연결로 가드를 건 뒤 운영자 sysop 이 운영자 단말에서 ssh 로그인해 sudo cp -p, sudo awk, sudo cp, sudo systemctl restart apache2, 기존 동작에 websvr01 계약, F39-P 와 같은 꼴의 줄과 인자에 S 업무망 주소)",
+    "transport": "ssh",
+    "profile_refs": [
+      "injector-profiles/vm.service"
+    ]
+  },
+  "execution": {
+    "preflight_ids": [
+      "catalog-integrity",
+      "canonical-kubeconfig",
+      "global-dirty-lease",
+      "baseline-clean-window",
+      "target-health",
+      "profile-prerequisites",
+      "transport-ssh-access",
+      "host-placement-and-oob-recovery"
+    ],
+    "controller": {
+      "dispatcher_mode": "trusted",
+      "live_enabled": true,
+      "binding": {
+        "primary_ref": "vm.service",
+        "companion_refs": [],
+        "approved_profile_id": "vm.service"
+      },
+      "runtime": {
+        "mode": "evaluation",
+        "tick_interval": "15s",
+        "settle_after_change": "30s",
+        "max_injection_duration": "20m",
+        "receive_tail_log_monitors": [
+          "b5d1b809-bd0d-4217-b463-8a79092a5ce6"
+        ],
+        "start_not_before_kst": "07:30",
+        "start_not_after_kst": "10:05",
+        "loadgen_restart_sensitive_recovery": [
+          "lookups-recovered"
+        ],
+        "preflight": [
+          "coordinator-clean",
+          "clean-window",
+          "baseline-traffic",
+          "target-health",
+          "vm-sms-entry-health"
+        ],
+        "baseline": {
+          "clean_window": "30m",
+          "required": [
+            {
+              "check": "coordinator-clean"
+            },
+            {
+              "check": "clean-window"
+            },
+            {
+              "check": "baseline-traffic"
+            },
+            {
+              "check": "target-health"
+            },
+            {
+              "check": "vm-sms-entry-health"
+            }
+          ]
+        },
+        "profile": {
+          "kind": "fixed",
+          "levels": [
+            {
+              "id": "approved-fixed-f39-q",
+              "parameters": {
+                "host": "192.168.133.11",
+                "node": "websvr01",
+                "unit": "apache2",
+                "action": "config",
+                "file": "/etc/apache2/sites-available/petition.conf",
+                "match": "\tProxyPass        \"/petition/\" \"balancer://wascluster/petition/\" timeout=30",
+                "replace": "\tProxyPass        \"/petition/\" \"http://192.168.131.10:8080/petition/\" connectiontimeout=3 retry=30 timeout=30",
+                "release": "-",
+                "release_sha256": "-"
+              },
+              "min_hold": "10m",
+              "settle": "60s",
+              "timeout": "15m"
+            }
+          ]
+        },
+        "observations": [
+          {
+            "id": "entry_status",
+            "adapter": "http_probe",
+            "query_id": "http.entry_health",
+            "parameters": {
+              "domain": "civil-petition-sms"
+            },
+            "_note": "SMS 전용 민원 포털 상주 부하기의 마지막 민원 신청 상태. 장애 동안 websvr01 Apache 가 신청을 서버 없는 주소로 보내 연결 시도가 실패한 뒤(길어야 3초, connectiontimeout=3 과 websvr01 이웃 찾기 실측) 503 을 주어 응답이 온다. 0(응답을 받지 못함, 10초 시간 초과와 연결 거부 모두)이 이어지는 것은 웹 서버가 죽었을 때뿐이다. 시작 시각 창(KST 07:30 ~ 10:05)의 장애는 부하 반복 06:41 ~ 09:41(명목 21 ~ 43 rps) 위에서 돈다. 09:41 반복에서는 기다리는 요청이 작업자 150 에 잠깐 닿을 수 있으나 대기 포함 최대 약 3.5초로 부하기 시간 제한 10초 아래다(모의 sim_f39q.py). apache2 재시작 순간(주입과 cleanup)에는 연결 거부가 1초 남짓이라 그 순간 틱이 0 일 수 있지만 이어지지 않는다(중단은 연속 2틱, F94-R 녹화에서 되돌림 순간 한 틱)",
+            "freshness": "15s"
+          },
+          {
+            "id": "target_health",
+            "adapter": "http_probe",
+            "query_id": "http.target_health",
+            "freshness": "15s",
+            "_note": "전역 회복 조건(다른 테스트베드 진입). 이 시나리오는 건드리지 않는다"
+          },
+          {
+            "id": "lookup_nonok_rate",
+            "adapter": "loadgen_summary",
+            "query_id": "loadgen.read_step_status_rate",
+            "parameters": {
+              "domain": "civil-petition-sms"
+            },
+            "_note": "상주 부하의 접수번호 조회(단계 lookup, 로그인 없는 공개 경로) 비정상 비율. 쿠키 단지 없이 부르므로 장애 중 로그인이 풀려도 사라지지 않는다. 30초 창에 시작 시각 창 가장 한가한 07시에도 약 270건(websvr01 접근 로그 12-22 시간별 실측, 조회 몫 약 0.39). 평시 약 0.01(없는 번호 1% 가 404). 장애 중에는 모든 /petition/ 요청이 서버 없는 주소로 가 503 이라 설계 예상 약 1.0(T F39-P 녹화 실측 1.0)",
+            "freshness": "30s"
+          },
+          {
+            "id": "achieved_rps",
+            "adapter": "loadgen_summary",
+            "query_id": "loadgen.achieved_rps",
+            "parameters": {
+              "domain": "civil-petition-sms"
+            },
+            "freshness": "30s"
+          }
+        ],
+        "success": {
+          "all": [
+            {
+              "id": "lookups-failing",
+              "observation": "lookup_nonok_rate",
+              "op": "gte",
+              "value": 0.5,
+              "_note": "접수번호 조회가 websvr01 Apache 의 503(서버 없는 주소로의 연결 실패)으로 실패"
+            }
+          ],
+          "consecutive_ticks": 3,
+          "_note": "apache2 재시작 뒤 첫 요청부터 모든 /petition/ 요청이 실패해 settle 뒤 첫 틱부터 문턱을 넘는다(T F39-P 녹화: 재시작 뒤 둘째 틱부터 1.0, 성공 연속 20틱). 신청 단계는 성공 조건에 쓰지 않는다: 장애 중 재로그인이 실패해 로그인이 풀린 가상 사용자는 신청을 보내지 않는다. min_hold 10m 은 피해와 원인 흔적(운영자 sudo 줄, apache2 주 pid 바뀜, Apache 오류 로그의 192.168.131.10:8080 연결 실패 줄, 접근 로그 5xx)이 쌓일 길이다. 원본(GitHub 2026-03-05)은 약 1시간(16:24 ~ 17:24 UTC 정상 실행까지)"
+        },
+        "must_rule_out": {
+          "any": [
+            {
+              "id": "load-not-delivered",
+              "observation": "achieved_rps",
+              "op": "lt",
+              "value": 2.0,
+              "_note": "상주 부하 저점(KST 4시) 목표 5rps 의 40%. 부하가 실제로 끊겼을 때만 발화한다(503 은 도착률을 바꾸지 않는다. 시작 시각 창에서는 처리량이 크게 줄지 않는다. 09:41 반복에서는 작업자 한도에 잠깐 닿을 수 있다)"
+            }
+          ],
+          "consecutive_ticks": 2
+        },
+        "abort": {
+          "any": [
+            {
+              "id": "entry-unreachable",
+              "observation": "entry_status",
+              "op": "eq",
+              "value": 0
+            }
+          ],
+          "consecutive_ticks": 2
+        },
+        "recovery": {
+          "all": [
+            {
+              "id": "target-recovered",
+              "observation": "target_health",
+              "op": "eq",
+              "value": 200
+            },
+            {
+              "id": "entry-recovered",
+              "observation": "entry_status",
+              "op": "eq",
+              "value": 200
+            },
+            {
+              "id": "lookups-recovered",
+              "observation": "lookup_nonok_rate",
+              "op": "lt",
+              "value": 0.1,
+              "_note": "평시 창별 비정상 비율은 없는 번호 1% 때문에 30초 창에서 최대 약 0.03. 되돌린 Apache 는 균형기로 다시 나눠 다음 요청부터 두 WAS 가 받는다"
+            }
+          ],
+          "consecutive_ticks": 2,
+          "timeout": "10m",
+          "_note": "cleanup 은 운영자가 다시 로그인해 sudo cp 로 백업을 되돌리고 sudo systemctl restart apache2 뒤 백업을 지우며(원본의 '로드밸런서 설정을 바로잡음'), 운영자 세션이 실패했으면 실행기가 root 로 같은 일을 한 뒤 가드를 푼다. WAS 와 DB 는 내내 멀쩡해 다음 요청부터 정상이다. entry_status 200 은 로그인이 풀렸던 가상 사용자가 다시 로그인한 뒤의 첫 신청이다"
+        },
+        "cleanup": {
+          "required": true,
+          "order": "reverse",
+          "timeout": "5m"
+        },
+        "capture": {
+          "enabled": true,
+          "pre_window": "10m",
+          "post_window": "20m",
+          "model_snapshot": "/var/lib/lucida/ai-models/stream-anomaly/global/v1/model.json",
+          "create_golden_anomaly": false
+        }
+      }
+    }
+  },
+  "actions": {
+    "plan": {
+      "mode": "dry-run",
+      "mutation": false,
+      "adapter_refs": [
+        "vm.service"
+      ]
+    },
+    "run": {
+      "mode": "dry-run",
+      "mutation": false,
+      "requires_preflight": true,
+      "adapter_refs": [
+        "vm.service"
+      ]
+    },
+    "cleanup": {
+      "mode": "dry-run",
+      "mutation": false,
+      "required": true,
+      "order": "reverse",
+      "recovery_gate": true,
+      "adapter_refs": [
+        "vm.service"
+      ]
+    }
+  },
+  "prerequisite_gate": {
+    "state": "satisfied",
+    "required": false,
+    "description": "none",
+    "live_allowed": true
+  },
+  "capture_policy": {
+    "policy_ref": "focused-window-v1",
+    "time_basis": "UTC",
+    "t1": "earliest-actual-effect-start",
+    "t2": "latest-load-end-or-fault-release",
+    "query_window": "[t1-10m,t2+20m]",
+    "export_not_before": "t2+20m",
+    "model_snapshot": "/var/lib/lucida/ai-models/stream-anomaly/global/v1/model.json@t2+20m",
+    "create_golden_anomaly": false,
+    "allowed_case_labels": [
+      "calibration",
+      "evaluation",
+      "failed"
+    ]
+  }
+}

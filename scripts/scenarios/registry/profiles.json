@@ -6093,7 +6093,8 @@
           "F94-R",
           "F98-R",
           "F94-P",
-          "F80-Q"
+          "F80-Q",
+          "F39-Q"
         ]
       },
       "scenario_parameters": {
@@ -6193,6 +6194,17 @@
           "file": "-",
           "match": "-",
           "replace": "-",
+          "release": "-",
+          "release_sha256": "-"
+        },
+        "F39-Q": {
+          "host": "192.168.133.11",
+          "node": "websvr01",
+          "unit": "apache2",
+          "action": "config",
+          "file": "/etc/apache2/sites-available/petition.conf",
+          "match": "\tProxyPass        \"/petition/\" \"balancer://wascluster/petition/\" timeout=30",
+          "replace": "\tProxyPass        \"/petition/\" \"http://192.168.131.10:8080/petition/\" connectiontimeout=3 retry=30 timeout=30",
           "release": "-",
           "release_sha256": "-"
         }

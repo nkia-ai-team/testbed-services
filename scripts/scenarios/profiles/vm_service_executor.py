@@ -724,5 +724,27 @@ CONTRACTS["F80-Q"] = {
     "file": "-", "match": "-", "replace": "-", "release": "-", "release_sha256": "-",
 }
 
+
+# ---------------------------------------------------------------- config on the S web VM (F39-Q)
+#
+# F39-Q (added 2026-12-23 below everything else so the lines above, which other answer keys cite, stay where they
+# were): F39-P's change on the SMS-only portal's web VM (GitHub 2026-03-05 rebuilt again: a load balancer's wrong
+# configuration sends traffic to the wrong host). The operator replaces the one ProxyPass line that hands /petition/ to
+# the balancer over wassvr01 and wassvr02 with a line that hands it to a single backend at 192.168.131.10:8080, an
+# address in the S business network that no server uses (the new line carries the balancer members' connectiontimeout=3
+# retry=30), and restarts apache2 (action config, the same operator path as F39-P and F94-R). S has one business network
+# and no router, so websvr01 itself asks for the address and nobody answers: a connect that starts the neighbour lookup
+# gives up at the three second limit and the ones that came during it fail together with 'No route to host' when the
+# lookup ends (measured on websvr01 on 2026-12-23). Every /petition/ request is answered 503; the WAS, the database and
+# the network are untouched and receive nothing. Cleanup is the operator copying the backup back and restarting apache2
+# again. Only the place and the address (the S network) differ from F39-P.
+CONTRACTS["F39-Q"] = {
+    "host": "192.168.133.11", "node": "websvr01", "unit": "apache2", "action": "config",
+    "file": "/etc/apache2/sites-available/petition.conf",
+    "match": '\tProxyPass        "/petition/" "balancer://wascluster/petition/" timeout=30',
+    "replace": '\tProxyPass        "/petition/" "http://192.168.131.10:8080/petition/" connectiontimeout=3 retry=30 timeout=30',
+    "release": "-", "release_sha256": "-",
+}
+
 if __name__ == "__main__":
     cli(PROFILE_ID, build_invocation, validate)

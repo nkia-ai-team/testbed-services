@@ -331,7 +331,8 @@ class StageTests(unittest.TestCase):
         # 2026-12-22: 20 → 19. F88-R 정식 승격(녹화 case-f88-r-v4-10e4e64c).
         # 2026-12-22: 19 → 18. F89-R 정식 승격(녹화 case-f89-r-v4-08ff22fd).
         # 2026-12-23: 18 → 17. F90-R 정식 승격(녹화 case-f90-r-v4-044b7d5e).
-        self.assertEqual(stages.count("candidate"), 17)
+        # 2026-12-23: 17 → 18. F39-Q(SMS 전용 민원 포털 웹 서버에서 운영자가 Apache 프록시 대상을 서버 없는 업무망 주소로 바꿔 포털 요청이 모두 503, F39-P 의 S 판) 후보 추가.
+        self.assertEqual(stages.count("candidate"), 18)
 
 
 class RecordingQueueTests(unittest.TestCase):

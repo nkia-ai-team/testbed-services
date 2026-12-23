@@ -22445,6 +22445,146 @@
      "대조: F80-H 는 같은 장애의 T 판, F80-P 는 같은 dbsvr01 에서 커널 OOM, F98-R 은 같은 dbsvr01 에서 인증서 교체 뒤 기동 실패, F87-R 은 접속 규칙으로 wassvr02 만 거절, F84-R 은 WAS 데이터소스가 없는 포트를 가리킴"
     ]
    }
+  },
+  "F39-Q": {
+   "title": "An operator on the SMS-only civil-petition portal's web server websvr01 replaces Apache's proxy target for /petition/, the balancer over wassvr01 and wassvr02, with a single address in the business network where no server runs (http://192.168.131.10:8080) and restarts apache2: every portal request fails at websvr01 with 503 while both WAS and the database are healthy and idle, until the operator puts the old configuration back",
+   "description": "The SMS-only civil-petition portal is a three-tier VM testbed watched only by SMS agents, with no syslog forwarding and no router: Apache httpd 2.4 on websvr01 (192.168.131.11) proxies /petition/ to Tomcat on wassvr01 and wassvr02 (192.168.131.21, .22, port 8080) through a mod_proxy_balancer group (balancer://wascluster, sticky JSESSIONID, members with connectiontimeout=3 retry=30), and both applications use PostgreSQL 16 on dbsvr01 (192.168.131.31). All four servers sit in one business network, 192.168.131.0/24. The site configuration is /etc/apache2/sites-available/petition.conf; every request of the portal's users goes to /petition/. An operator account (sysop) logs in to websvr01 several times a day for read-only checks ('sudo systemctl status apache2', 'sudo tail' of the error log), and now and then re-applies the site file with only the balancer wait changed and restarts apache2, which is harmless. This time the operator changes the one line that routes the portal: the ProxyPass for /petition/ no longer names the balancer but a single backend, http://192.168.131.10:8080/petition/ (connectiontimeout=3 retry=30 timeout=30), an address in the business network that no server uses; why that address was written is not in the data. The operator backs the file up ('sudo cp -p'), writes an edited copy with 'sudo awk' whose two values are the old and the new line, copies it over the file and restarts apache2. The restarted Apache sends every /petition/ request to 192.168.131.10:8080. The address is in websvr01's own network, so websvr01 asks for its hardware address and nobody answers: the connect attempt that started the lookup gives up at the three second connect limit, and the attempts that came while the lookup ran fail together when it ends ('No route to host'), so each request waits up to three seconds. Apache does not keep the backend out of use: each /petition/ request tries the address again, is answered 503 after its attempt fails, and adds to the error log a failed connect attempt and a failure to connect to the backend naming that address. While they wait the requests hold Apache workers, so in busy hours the worker limit can be reached. Citizens and staff cannot log in, submit, look up, list, search, process or see statistics. wassvr01, wassvr02 and dbsvr01 are untouched and healthy; they simply stop receiving requests. About ten minutes later the operator copies the backup back and restarts apache2, and the balancer serves again.",
+   "cause": "An operator on websvr01 replaces the ProxyPass target of /petition/ in Apache's site configuration, the balancer over wassvr01 and wassvr02, with http://192.168.131.10:8080, an address in the business network with no server, and restarts apache2 → every portal request goes to that address, websvr01's lookup of the address gets no answer and each connect attempt fails within three seconds → Apache answers each /petition/ request 503 after its failed attempt, holding a worker while it waits → the whole portal fails at websvr01 while the WAS and the database stay healthy and receive no requests, until the operator restores the old line and restarts apache2.",
+   "injection_summary": "The vm.service executor runs in the runner with action config on websvr01 (unit apache2, file /etc/apache2/sites-available/petition.conf, the line '\\tProxyPass        \"/petition/\" \"balancer://wascluster/petition/\" timeout=30' becomes '\\tProxyPass        \"/petition/\" \"http://192.168.131.10:8080/petition/\" connectiontimeout=3 retry=30 timeout=30'). Preflight checks over the executor's always-open management connection (192.168.133.11) that the operator has a home, apache2 is active and the line is in the file exactly once. Run arms the server's self-undo guard (copy the backup back and restart when the backup is still there), then the runner opens an operator ssh session from the operator terminal address and types 'sudo cp -p <file> <file>.bak', 'sudo awk -v m=<old line> -v r=<new line> ... <file> > ~/petition.conf.new', 'sudo cp ~/petition.conf.new <file>' and 'sudo systemctl restart apache2'. The change is held for 10 minutes. Cleanup is the operator typing 'sudo cp <file>.bak <file>', 'sudo systemctl restart apache2', 'sudo rm -f <file>.bak' and removing the edited copy; root does the same when the operator session cannot, and the guard does it when cleanup never comes.",
+   "user_impact": "From the restart until the operator puts the old line back almost every portal request fails: citizens cannot log in, submit a petition, look up a receipt, list their petitions or search public petitions, staff cannot open their inbox or process petitions, and the statistics page fails, all with a 5xx from websvr01, each after websvr01's connect attempt to the wrong address fails, which takes up to its connect limit; in busy hours requests can also wait for a free web server worker. The static front page still loads. Nothing reaches the WAS, so nothing is written or lost; submissions are refused, not stored, and users retry. A session whose login was lost has to log in again afterwards.",
+   "distinguishing_evidence": "The change is typed on websvr01 and recorded there: websvr01's auth.log watch gets the operator's sudo lines 'COMMAND=/usr/bin/cp -p /etc/apache2/sites-available/petition.conf /etc/apache2/sites-available/petition.conf.bak', the awk line whose values are the old ProxyPass line (balancer://wascluster) and the new one (http://192.168.131.10:8080/petition/), 'COMMAND=/usr/bin/cp /home/sysop/petition.conf.new /etc/apache2/sites-available/petition.conf' and 'COMMAND=/usr/bin/systemctl restart apache2' (WARN). The same four commands also come from the harmless re-application that only changes the balancer wait (its awk value keeps balancer://wascluster and changes timeout=30 to another number), so the commands alone do not tell: the awk value that names another target does. The restart starts the apache2 main process (root) anew in the process sample. After the restart websvr01's Apache error log watch gets proxy :error] lines naming 192.168.131.10, an address that is none of the four servers (websvr01 .11, wassvr01 .21, wassvr02 .22, dbsvr01 .31), such as the failed connect attempt to 192.168.131.10:8080 (no route to host or a time-out) and the failure to connect to that backend; the window before has no line with that address. Each failing request adds lines, more than the error log watch sends as they come, so they can reach 119 in batches long after they were written, after cleanup and past the end of the recording: the evidence is such lines with body times after the restart, not their arrival during the outage. The access log watch fills with 5xx for /petition/ paths. Downstream nothing fails: websvr01's established connections to wassvr01 and wassvr02 port 8080 leave the connection sample and no connection to 192.168.131.10 appears, the java processes of both WAS keep their pids and their CPU does not rise (it can fall), their application log and Tomcat access log watches get no new ERROR, the WAS auth.log watches have no line that changes a file or restarts tomcat10, dbsvr01's CPU does not rise (it can fall) and its PostgreSQL log watch has no ERROR or FATAL, and the four servers' ICMP does not stay down (a single 0 sample can happen as on ordinary days).",
+   "domain": "civil-petition-sms",
+   "class": "B",
+   "observation_domains": [
+    "SMS"
+   ],
+   "root_cause": {
+    "target_kind": "config",
+    "target_id": "dc676773-1fe4-4aae-899f-966f6677d37a",
+    "trigger_target_id": null,
+    "mechanism": "결함 보유 대상은 웹 서버 websvr01 의 Apache 사이트 설정 /etc/apache2/sites-available/petition.conf 에서 /petition/ 의 프록시 대상 줄(ProxyPass)이다. 운영자 sysop 이 그 줄의 대상을 WAS 두 대의 균형기(balancer://wascluster, wassvr01 192.168.131.21:8080, wassvr02 192.168.131.22:8080)에서 서버가 없는 업무망 주소 하나(http://192.168.131.10:8080/petition/, connectiontimeout=3 retry=30 timeout=30)로 바꾸고 apache2 를 재시작했다(sudo cp -p 백업, sudo awk 로 고친 사본, sudo cp, sudo systemctl restart apache2). 다시 뜬 Apache 는 /petition/ 요청을 모두 그 주소로 보낸다. 그 주소는 websvr01 과 같은 업무망(192.168.131.0/24)에 있어 websvr01 이 직접 이웃 찾기(ARP)를 하지만 답하는 장비가 없어, 찾기를 시작한 연결은 3초 연결 상한에서, 찾는 동안 온 연결은 찾기가 끝날 때 함께('No route to host') 실패한다. Apache 는 그 대상을 꺼 두고 바로 5xx 를 주지 않고, 요청마다 그 주소로 연결을 시도해 실패를 기다린 뒤 5xx 를 주며 그동안 작업자를 붙잡는다. 두 WAS, DB 서버와 그 설정, 앱, 망은 평시 그대로다. 원칙 6: 증상을 낸 곳도 websvr01 이지만 Apache 가 스스로 고장 난 것이 아니고 운영자가 바꾼 프록시 대상 설정이 원인이다. 원본 사후 보고(GitHub 2026-03-05, 운영에 롤아웃한 Redis 인프라 갱신이 Redis 로드밸런서에 잘못된 설정을 넣어 내부 트래픽을 잘못된 호스트로 보냄, 로드밸런서 설정을 바로잡아 복구)와 같은 층위, 곧 '트래픽을 나누는 앞단의 설정이 대상을 잘못된 호스트로 바꾼 것' 이 정답이다. 이 도메인은 관제 대상이 서버 단위라 F39-P, F94-R 과 같은 층위로 target_id 는 websvr01 SMS 서버 대상 번호, target_kind 는 config, 채점 입도는 node 다(원인 줄이 나오는 Apache 오류 로그, 접근 로그, auth.log 감시 대상은 accept 에 둔다). 근본과 계기가 같은 곳(websvr01 의 Apache 설정 변경)이라 trigger_target_id 는 비운다. 관제 데이터로의 도달 경로(S 는 syslog 전달이 없다): ① websvr01 auth.log 감시(WARN)의 운영자 sudo 줄(cp -p 백업, 옛 줄과 새 줄을 값으로 가진 awk, cp, systemctl restart apache2). 같은 네 명령은 균형기 기다림 값만 바꾸는 무해한 재적용에서도 나오므로 awk 의 새 값이 대상을 바꾼다는 것이 근거다 ② 프로세스 표본의 apache2 주 프로세스 pid 바뀜 ③ Apache 오류 로그 감시의 192.168.131.10 프록시 :error] 줄(연결 시도 실패와 backend 연결 실패 같은 꼴이 요청을 따라 이어짐, 양이 많아 감시가 묶음으로 늦게 보내 장애 뒤나 녹화 끝 뒤에 들어올 수 있음) ④ 접근 로그 감시의 /petition/ 5xx ⑤ 연결 표본에서 websvr01 → wassvr01, wassvr02 8080 연결이 사라지고 두 WAS 와 DB 서버에는 오류와 변경이 없음. 운영자가 왜 그 주소를 적었는지(재구성은 아직 만들지 않은 셋째 WAS 나 가상 주소로 가정할 수 있으나 데이터 밖)는 요구하지 않는다.",
+    "code_anchor": [
+     "scripts/scenarios/profiles/vm_service_executor.py:741-747 (CONTRACTS, F39-Q, config — 주입 계약: websvr01 apache2 사이트 설정의 ProxyPass 한 줄을 서버 없는 업무망 주소 192.168.131.10:8080 으로)",
+     "scripts/scenarios/profiles/vm_service_executor.py:158-166 (op_apply_script, config — 운영자 세션이 치는 줄: sudo cp -p 백업, sudo awk 고친 사본, sudo cp, sudo systemctl restart)",
+     "scripts/scenarios/profiles/vm_service_executor.py:174-183 (op_remove_script, config — cleanup 의 운영자 되돌리기: cp 백업, restart, rm 백업)",
+     "civil-petition/deploy/templates/web/petition-site.conf:11-17 (Proxy, balancer, ProxyPass — 평시 /petition/ 은 WAS 두 대 균형기로 간다, 바뀌는 줄은 16)",
+     "civil-petition/deploy/render.py:458-466 (balancer_members, BalancerMember, connectiontimeout, retry — 균형기 구성원은 wassvr01, wassvr02 의 업무 주소 8080)",
+     "civil-petition/deploy/inventory/s.json:47-52 (networks, biz, cidr, host_addr — 업무망 192.168.131.0/24, 66 호스트 .1)",
+     "civil-petition/deploy/inventory/s.json:116-117 (net, addr — websvr01 업무 주소 192.168.131.11. 다른 서버 업무 주소는 143-144 wassvr01 .21, 171-172 wassvr02 .22, 203-204 dbsvr01 .31 뿐이고 .10 은 어느 서버도 쓰지 않는다)",
+     "civil-petition/deploy/monitoring/log-monitors.json:37-42 (apache-error, errorPattern — Apache 오류 로그의 :error] 줄이 ERROR 로 119 에 간다)",
+     "civil-petition/deploy/monitoring/log-monitors.json:32-35 (apache-access, errorPattern — 접근 로그의 5xx 줄)",
+     "civil-petition/deploy/monitoring/log-monitors.json:22-26 (auth-log, warnPattern — 운영자 sudo COMMAND 줄이 WARN 으로 119 에 간다)",
+     "scripts/scenarios/profiles/operator_session.py:130-136 (WEB_CONF, PROXY_LINE, PROXY_TIMEOUTS, config_reapply — 웹 서버 미끼는 같은 ProxyPass 줄의 timeout 만 바꾸는 무해한 변경)"
+    ],
+    "infra_anchor": "websvr01(SMS 대상 dc676773-1fe4-4aae-899f-966f6677d37a, 업무 192.168.131.11 ens18, 관리 192.168.133.11, 2 vCPU, 메모리 2GB) Apache 2.4.58(Ubuntu) event MPM(MaxRequestWorkers 150, ThreadsPerChild 25), 사이트 /etc/apache2/sites-available/petition.conf: /petition/ 을 balancer://wascluster(JSESSIONID 고정, byrequests, 구성원 http://192.168.131.21:8080 route=wassvr01, http://192.168.131.22:8080 route=wassvr02, connectiontimeout=3 retry=30)로 ProxyPass timeout=30(2026-12-23 websvr01 실측, 템플릿과 같음). 192.168.131.10 은 업무망(192.168.131.0/24, 66 호스트 .1)에서 아무도 쓰지 않는 주소: 2026-12-23 10:29 KST websvr01 실측에서 ARP 표에 없고 연결 시도 뒤 FAILED, proxy_arp 0, 이웃 찾기 mcast_solicit 3, retrans_time 1000ms. 119 연결 표본 7일에 그 주소 0. 로그 감시: Apache 오류 로그 b5d1b809, 접근 로그 d4394f56, auth.log fe9ee207. S 는 syslog 를 119 로 보내지 않는다."
+   },
+   "must_support": [
+    "websvr01 auth.log 감시(WARN)에 운영자 sysop 의 sudo 줄 'COMMAND=/usr/bin/cp -p /etc/apache2/sites-available/petition.conf .../petition.conf.bak', 옛 ProxyPass 줄(balancer://wascluster)과 새 줄(http://192.168.131.10:8080/petition/)을 값으로 가진 awk 줄, 'COMMAND=/usr/bin/cp /home/sysop/petition.conf.new /etc/apache2/sites-available/petition.conf', 'COMMAND=/usr/bin/systemctl restart apache2' 가 장애 시작 무렵에 있다. 녹화 앞 구간(pre_window)의 websvr01 sudo 줄에는 ProxyPass 대상을 balancer://wascluster 밖의 주소로 바꾸는 awk 줄이 없다(평시에도 상태 보기, 오류 로그 읽기 줄과 균형기 기다림 값만 바꾸는 재적용의 같은 네 명령이 있을 수 있으므로 명령이 있다는 것이 아니라 awk 의 새 값이 근거다)",
+    "재시작으로 websvr01 의 apache2 주 프로세스(root, ppid 1)가 새 pid 와 시작 시각으로 바뀐다(프로세스 표본)",
+    "재시작 뒤 websvr01 Apache 오류 로그 감시에 192.168.131.10 을 담은 프록시 :error] 줄이 들어온다(192.168.131.10:8080 연결 시도 실패와 그 backend 연결 실패 같은 꼴이 요청을 따라 이어진다. 연결 실패의 이유 문구는 경로 없음이나 시간 초과. 대상 끄기 줄은 없을 수 있다). 192.168.131.10 은 websvr01, wassvr01, wassvr02, dbsvr01 어느 쪽도 아니고 관제 대상 서버 어디에도 없는 주소다. 녹화 앞 구간의 오류 로그 감시에는 이 주소가 없다. 이 줄은 실패하는 요청마다 생겨 로그 감시가 제때 다 보내지 못할 수 있다: 장애 동안 비어 있다가 장애 뒤에 묶음으로 들어오거나 일부가 녹화 끝 뒤로 밀릴 수 있으므로, 녹화 안에 본문 시각이 재시작 뒤인 그 주소 줄이 있으면 선다",
+    "websvr01 접근 로그 감시(ERROR)에 /petition/ 요청의 5xx 줄이 재시작 뒤부터 cleanup 까지 이어진다",
+    "그 사이 WAS 쪽은 요청을 받지 않는다: 연결 표본에서 websvr01 → 192.168.131.21:8080, 192.168.131.22:8080 ESTABLISHED 가 사라지고(녹화 앞 구간에는 있다), wassvr01, wassvr02 java 프로세스 pid 가 그대로이며 CPU 가 녹화 앞 구간보다 오르지 않고(요청이 끊겨 내려갈 수 있다), 두 WAS 의 앱 로그와 Tomcat 접근 로그 감시에 새 ERROR 줄이 없다",
+    "장애 동안 dbsvr01 에는 이 장애의 흔적이 없다: CPU 가 녹화 앞 구간보다 오르지 않고(구절 검색이 오지 않아 내려갈 수 있다) PostgreSQL 로그 감시에 ERROR, FATAL 줄이 없으며, 네 서버의 ICMP 가 내려간 채로 있지 않다(평시처럼 한 표본씩 0 이 날 수 있다)"
+   ],
+   "must_rule_out": [
+    "WAS 장애나 WAS 배포가 아님: wassvr01, wassvr02 java 프로세스 pid 가 그대로이고 두 WAS auth.log 감시에 파일을 바꾸거나 tomcat10 을 재시작한 sudo 줄이 없으며, 두 WAS 의 앱 로그와 Tomcat 접근 로그 감시에 새 ERROR 가 없고 ICMP 가 내려간 채로 있지 않다(평시처럼 한 표본씩 0 이 날 수 있다). Apache 오류가 가리키는 주소(192.168.131.10)는 WAS 주소가 아니다(F84-R 은 두 WAS 앱이 DB 연결 실패 ERROR 와 5xx 를 내고 변경 줄이 WAS 에 있다)",
+    "DB 장애가 아님: dbsvr01 PostgreSQL 로그 감시와 WAS 앱 로그 감시에 DB 오류가 없고 dbsvr01 auth.log 감시에 설정을 바꾸는 운영자 줄이 없으며, 실패가 WAS 에 닿기 전 websvr01 에서 난다",
+    "균형기 차단 조건 장애가 아님: Apache 오류 로그 줄이 실제 WAS 두 대(192.168.131.21, .22)를 오류 상태로 빼거나 보낼 구성원이 없다는 꼴이 아니라 서버 없는 주소(192.168.131.10)로의 연결 실패 꼴이고, 운영자 awk 줄이 바꾼 것이 균형기 인자가 아니라 ProxyPass 대상이다(F94-R 은 대상이 균형기 그대로이고 failonstatus 로 두 WAS 가 번갈아 빠지는 동안만 실패한다)",
+    "망 장애가 아님: websvr01 과 두 WAS, dbsvr01 의 ICMP 가 내려간 채로 있지 않고(평시처럼 한 표본씩 0 이 날 수 있다) SMS 보고가 이어지며, 실패한 연결은 서버가 없는 주소로 간 것뿐이다",
+    "부하 몰림이나 Apache 처리 한도가 아님: websvr01 CPU 가 포화되지 않고, 5xx 를 낸 요청을 따라 이어지는 오류 줄이 같은 대상 주소(192.168.131.10)로의 연결 실패를 담는다(요청마다 연결 실패를 기다리는 동안 작업자를 붙잡아 바쁜 시간에는 작업자 한도 줄이 섞일 수 있으나 드물고, 그 앞뒤로 이어지는 것은 같은 대상 주소의 연결 실패 줄이다)",
+    "무해한 설정 재적용이 아님: 균형기 기다림 값만 바꾸는 재적용도 같은 cp, awk, cp, restart 줄과 apache2 주 pid 바뀜을 남기지만 awk 의 새 값이 balancer://wascluster 를 그대로 두고 오류를 내지 않는다. 이번에는 awk 의 새 값이 http://192.168.131.10:8080/petition/ 이고 바로 그 주소의 연결 실패 줄이 난다"
+   ],
+   "beyond_data": {
+    "detail": "Why the operator wrote 192.168.131.10 as the proxy target (a planned third WAS or a virtual address in front of the WAS, a leftover from another site's configuration, or a typo) and what the change was meant to achieve",
+    "missing_data": "the operator's intent and any change ticket; the content of the site file itself (the awk line shows only the old and new line); the shell history beyond the sudo lines; the load generator's step results and request rates",
+    "confirmed_by": "the executor contract (vm_service_executor.py CONTRACTS F39-Q), the operator session the runner opened, and the runner's load summary"
+   },
+   "beyond_data_ko": {
+    "detail": "운영자가 왜 192.168.131.10 을 프록시 대상으로 적었는지(예정된 셋째 WAS 나 WAS 앞 가상 주소, 다른 사이트 설정의 잔재, 오타 등)와 그 변경으로 무엇을 하려 했는지",
+    "missing_data": "운영자의 의도와 변경 기록, 사이트 설정 파일 내용 자체(awk 줄은 옛 줄과 새 줄만 보인다), sudo 줄 밖의 셸 기록, 부하 생성기의 단계별 결과와 요청률",
+    "confirmed_by": "실행기 계약(vm_service_executor.py CONTRACTS F39-Q), 러너가 연 운영자 세션, 러너 부하 요약"
+   },
+   "difficulty": "medium",
+   "related_scenarios": {
+    "contrast_with": [
+     "F39-P (같은 원본 GitHub 2026-03-05, 같은 실행기 동작과 같은 꼴의 줄: SMS + NMS 포털 web01 에서 운영자가 ProxyPass 를 서버 없는 WAS 망 주소 192.168.125.10:8080 으로 바꿈. F39-Q 는 그 S 판이다. S 에는 라우터와 syslog 전달이 없어 변경 흔적이 auth.log 감시 줄과 프로세스 표본뿐이고, 서버 없는 주소가 웹 서버와 같은 업무망이라 웹 서버 자신의 이웃 찾기가 실패한다. 녹화 시간대가 달라(F39-P 녹화 16:07 KST, F39-Q 시작 창 07:30 ~ 10:05) S 문서 §2-4 조건 3 이 서지 않아 쌍으로 세지 않는다)",
+     "F94-R (같은 SMS 전용 포털, 같은 websvr01 의 같은 ProxyPass 줄을 운영자가 바꾸고 재시작: 대상은 균형기 그대로이고 failonstatus=404 forcerecovery=Off 로 멀쩡한 두 WAS 가 번갈아 빠지는 동안만 5xx 이며 오류 로그 줄이 실제 WAS 주소와 'All workers are in error state' 꼴이다. F39-Q 는 대상 자체가 서버 없는 주소라 거의 모든 요청이 실패하고 오류 줄이 그 주소의 연결 실패다)",
+     "F84-R (같은 SMS 전용 포털 전면 5xx 와 운영자 설정 파일 변경과 재시작: 두 WAS 데이터소스 낡은 판 배포로 운영자 줄과 DB 연결 실패 ERROR 가 WAS 에 있다. F39-Q 는 변경이 웹 서버에 있고 WAS 는 요청을 받지 않아 조용하다)",
+     "F80-Q (같은 SMS 전용 포털 전면 5xx 와 운영자 systemctl 줄: dbsvr01 PostgreSQL 을 멈춰 WAS 가 연결 거부로 5xx. F39-Q 는 DB 가 멀쩡하고 오류가 websvr01 Apache 에서만 난다)",
+     "F87-R (같은 SMS 전용 포털에서 운영자가 접속 허용 규칙을 좁혀 한 WAS 몫만 실패: 변경이 DB 서버에 있다. F39-Q 는 변경이 웹 서버에 있고 두 WAS 로 가는 길이 함께 끊긴다)"
+    ]
+   },
+   "scoring": {
+    "granularity": "node",
+    "accept": [
+     "websvr01",
+     "dc676773-1fe4-4aae-899f-966f6677d37a",
+     "b5d1b809-bd0d-4217-b463-8a79092a5ce6",
+     "d4394f56-01ae-48fe-a0e5-25d6c308db36",
+     "fe9ee207-aa64-439a-aa4c-4716fb45fd88"
+    ],
+    "partial": [
+     "wassvr01",
+     "ad2f807f-49ec-4527-bb88-9325bdeb4a9b",
+     "wassvr02",
+     "ae050ba5-a15b-45d9-a346-f947ffe1a764"
+    ]
+   },
+   "title_ko": "SMS 전용 민원 포털 웹 서버 websvr01 에서 운영자가 Apache 의 /petition/ 프록시 대상을 wassvr01, wassvr02 균형기에서 서버가 없는 업무망 주소 하나(http://192.168.131.10:8080)로 바꾸고 apache2 를 재시작: 두 WAS 와 DB 는 멀쩡하고 한가한데 운영자가 옛 설정을 되돌릴 때까지 포털 요청이 모두 websvr01 에서 503 으로 실패한다",
+   "description_ko": "SMS 전용 민원 포털은 SMS 에이전트로만 관제되고 syslog 전달과 라우터가 없는 VM 3계층 테스트베드다. websvr01(192.168.131.11)의 Apache httpd 2.4 가 /petition/ 을 mod_proxy_balancer 묶음(balancer://wascluster, JSESSIONID 고정, 구성원 connectiontimeout=3 retry=30)으로 wassvr01, wassvr02(192.168.131.21, .22, 8080)의 Tomcat 에 넘기고, 두 앱은 dbsvr01(192.168.131.31)의 PostgreSQL 16 을 쓴다. 네 서버가 한 업무망 192.168.131.0/24 에 있다. 사이트 설정은 /etc/apache2/sites-available/petition.conf 이고 포털 사용자의 요청은 모두 /petition/ 으로 간다. 운영자 계정(sysop)은 하루에도 여러 번 websvr01 에 로그인해 읽기만 하는 점검('sudo systemctl status apache2', 오류 로그 'sudo tail')을 하고, 가끔 균형기 기다림 값만 바꿔 사이트 파일을 다시 적용하고 apache2 를 재시작한다(무해하다). 이번에는 운영자가 포털 길을 정하는 한 줄을 바꾼다: /petition/ 의 ProxyPass 가 균형기 대신 대상 하나 http://192.168.131.10:8080/petition/(connectiontimeout=3 retry=30 timeout=30)을 가리키는데, 이 주소는 업무망에서 어떤 서버도 쓰지 않는다. 왜 이 주소를 적었는지는 데이터에 없다. 운영자는 파일을 백업하고('sudo cp -p'), 옛 줄과 새 줄을 값으로 가진 'sudo awk' 로 고친 사본을 만들어 덮어쓰고 apache2 를 재시작한다. 다시 뜬 Apache 는 /petition/ 요청을 모두 192.168.131.10:8080 으로 보낸다. 그 주소는 websvr01 자신의 망에 있어 websvr01 이 하드웨어 주소를 묻지만 답하는 장비가 없다: 찾기를 시작한 연결 시도는 3초 연결 상한에서 끝나고 찾는 동안 온 연결 시도는 찾기가 끝날 때 함께 실패해('No route to host'), 요청마다 길어야 3초를 기다린다. Apache 는 그 대상을 꺼 두지 않는다: /petition/ 요청마다 그 주소로 다시 연결을 시도해 실패한 뒤 503 을 주고, 그런 요청마다 오류 로그에 그 주소로의 연결 시도 실패와 backend 연결 실패 줄을 남긴다. 기다리는 동안 요청이 Apache 작업자를 붙잡아 바쁜 시간에는 작업자 한도에 닿을 수 있다. 민원인과 담당자는 로그인, 신청, 조회, 목록, 검색, 처리, 통계를 하지 못한다. wassvr01, wassvr02, dbsvr01 은 손대지 않았고 멀쩡하다: 요청을 받지 않을 뿐이다. 약 10분 뒤 운영자가 백업을 되돌려 apache2 를 재시작하면 균형기가 다시 나눈다.",
+   "cause_ko": "websvr01 운영자가 Apache 사이트 설정에서 /petition/ 의 ProxyPass 대상을 wassvr01, wassvr02 균형기에서 서버 없는 업무망 주소 http://192.168.131.10:8080 으로 바꾸고 apache2 를 재시작 → 포털 요청이 모두 그 주소로 가고 websvr01 의 이웃 찾기에 답이 없어 연결 시도마다 3초 안에 실패 → Apache 가 /petition/ 요청마다 연결 실패를 기다린 뒤 503 을 주며, 기다리는 동안 작업자를 붙잡는다 → 두 WAS 와 DB 는 멀쩡한 채 요청을 받지 못하고 포털 전체가 websvr01 에서 실패, 운영자가 옛 줄을 되돌려 재시작할 때까지.",
+   "injection_summary_ko": "vm.service 실행기가 websvr01 에서 action config(유닛 apache2, 파일 /etc/apache2/sites-available/petition.conf, 줄 '\\tProxyPass        \"/petition/\" \"balancer://wascluster/petition/\" timeout=30' 을 '\\tProxyPass        \"/petition/\" \"http://192.168.131.10:8080/petition/\" connectiontimeout=3 retry=30 timeout=30' 으로)로 러너에서 돈다. preflight 는 실행기 상시 관리 연결(192.168.133.11)로 운영자 홈, apache2 활성, 그 줄이 파일에 꼭 하나인지 본다. run 은 서버 자기 되돌림 가드(백업이 남아 있으면 되돌리고 재시작)를 먼저 건 뒤, 러너가 운영자 단말 주소에서 운영자 ssh 세션을 열어 'sudo cp -p <파일> <파일>.bak', 'sudo awk -v m=<옛 줄> -v r=<새 줄> ... <파일> > ~/petition.conf.new', 'sudo cp ~/petition.conf.new <파일>', 'sudo systemctl restart apache2' 를 친다. 10분 둔다. cleanup 은 운영자가 'sudo cp <파일>.bak <파일>', 'sudo systemctl restart apache2', 'sudo rm -f <파일>.bak' 을 치고 고친 사본을 지우며, 운영자 세션이 못 하면 root 가, cleanup 이 오지 않으면 가드가 같은 일을 한다.",
+   "user_impact_ko": "재시작 때부터 운영자가 옛 줄을 되돌릴 때까지 포털 요청이 거의 모두 실패한다: 민원인은 로그인, 신청, 접수번호 조회, 내 민원 목록, 공개 민원 검색을 못 하고, 담당자는 함을 열거나 처리하지 못하며, 통계 화면도 실패한다. 모두 websvr01 의 5xx 이고, 요청마다 websvr01 이 잘못된 주소로의 연결 시도가 실패하기를(길어야 연결 상한까지) 기다린 뒤이며, 바쁜 시간에는 웹 서버 작업자를 기다리는 몫도 더해진다. 정적 첫 화면은 뜬다. 요청이 WAS 에 닿지 않아 쓰인 것도 잃은 것도 없다. 신청은 저장되지 않고 거절되어 사용자가 다시 한다. 로그인이 풀린 세션은 회복 뒤 다시 로그인해야 한다.",
+   "distinguishing_evidence_ko": "변경이 websvr01 에서 쳐지고 거기 남는다: websvr01 auth.log 감시에 운영자 sudo 줄 'COMMAND=/usr/bin/cp -p /etc/apache2/sites-available/petition.conf /etc/apache2/sites-available/petition.conf.bak', 옛 ProxyPass 줄(balancer://wascluster)과 새 줄(http://192.168.131.10:8080/petition/)을 값으로 가진 awk, 'COMMAND=/usr/bin/cp /home/sysop/petition.conf.new /etc/apache2/sites-available/petition.conf', 'COMMAND=/usr/bin/systemctl restart apache2' 가 WARN 으로 들어온다. 같은 네 명령은 균형기 기다림 값만 바꾸는 무해한 재적용에서도 나오므로(그 awk 값은 balancer://wascluster 를 두고 timeout=30 만 다른 수로 바꾼다) 명령만으로는 가를 수 없고, 다른 대상을 적은 awk 값이 가른다. 재시작으로 프로세스 표본의 apache2 주 프로세스(root)가 새 pid 로 뜬다. 재시작 뒤 websvr01 Apache 오류 로그 감시에 192.168.131.10 을 담은 프록시 :error] 줄이 들어온다: 192.168.131.10:8080 연결 시도 실패(경로 없음이나 시간 초과)와 그 backend 연결 실패 같은 꼴이 요청을 따라 이어진다. 이 주소는 네 서버(websvr01 .11, wassvr01 .21, wassvr02 .22, dbsvr01 .31) 어디에도 없고, 녹화 앞 구간에는 그 주소 줄이 없다. 실패하는 요청마다 줄이 생겨 오류 로그 감시가 제때 다 보내지 못하므로, 그 줄은 묶음으로 늦게 cleanup 뒤나 녹화 끝 뒤에 119 에 들어올 수 있다. 근거는 장애 동안의 도착이 아니라 본문 시각이 재시작 뒤인 그 주소 줄이 있다는 것이다. 접근 로그 감시에는 /petition/ 경로의 5xx 가 쌓인다. 그 아래로는 아무것도 실패하지 않는다: 연결 표본에서 websvr01 → wassvr01, wassvr02 8080 연결이 사라지고 192.168.131.10 연결은 생기지 않으며, 두 WAS java 프로세스는 pid 그대로이고 CPU 가 오르지 않고(내려갈 수 있다), 두 WAS 의 앱 로그와 Tomcat 접근 로그 감시에 새 ERROR 가 없고, 두 WAS auth.log 감시에 파일을 바꾸거나 tomcat10 을 재시작한 줄이 없으며, dbsvr01 CPU 가 오르지 않고(내려갈 수 있다) PostgreSQL 로그 감시에 ERROR, FATAL 이 없고, 네 서버의 ICMP 가 내려간 채로 있지 않다(평시처럼 한 표본씩 0 이 날 수 있다).",
+   "injected_fault": {
+    "profile": "vm.service",
+    "companions": [],
+    "levels": [
+     {
+      "id": "approved-fixed-f39-q",
+      "parameters": {
+       "host": "192.168.133.11",
+       "node": "websvr01",
+       "unit": "apache2",
+       "action": "config",
+       "file": "/etc/apache2/sites-available/petition.conf",
+       "match": "\tProxyPass        \"/petition/\" \"balancer://wascluster/petition/\" timeout=30",
+       "replace": "\tProxyPass        \"/petition/\" \"http://192.168.131.10:8080/petition/\" connectiontimeout=3 retry=30 timeout=30",
+       "release": "-",
+       "release_sha256": "-"
+      }
+     }
+    ]
+   },
+   "story_ko": {
+    "overview": "운영자가 웹 서버(Apache, websvr01, 192.168.131.11)의 프록시 대상을 WAS 두 대(Tomcat, wassvr01, 192.168.131.21, wassvr02, 192.168.131.22)의 균형기에서 서버가 없는 업무망 주소로 바꿔 재시작하자, 되돌릴 때까지 민원 포털의 거의 모든 요청이 웹 서버에서 5xx 로 실패한다.",
+    "injected_fault": "운영자가 websvr01 의 Apache 사이트 설정에서 /petition/ 의 ProxyPass 대상을 균형기 대신 http://192.168.131.10:8080 으로 바꾸고 apache2 를 재시작하며, 약 10분 뒤 백업을 되돌린다.",
+    "propagation": [
+     {
+      "stage": "설정 변경",
+      "text": "websvr01 auth.log 에 운영자의 cp, awk, cp, restart 줄이 남고 apache2 주 프로세스가 새로 뜬다. awk 의 새 값이 균형기 대신 192.168.131.10:8080 을 가리킨다."
+     },
+     {
+      "stage": "전면 장애",
+      "text": "Apache 가 요청마다 그 주소로 연결을 시도해 3초 안에 실패한 뒤 5xx 를 주어 접근 로그에 5xx 가, 오류 로그에 그 주소의 연결 실패 줄이 쌓이고(오류 로그 줄은 늦게 들어올 수 있다), 기다리는 요청이 작업자를 붙잡는다. WAS 두 대와 DB 서버(PostgreSQL, dbsvr01, 192.168.131.31)는 요청을 받지 않아 오류 없이 한가해진다."
+     },
+     {
+      "stage": "회복",
+      "text": "운영자가 백업을 되돌려 apache2 를 재시작하면 균형기가 돌아와 다음 요청부터 정상이 된다."
+     }
+    ],
+    "root_cause": "근본 원인은 운영자가 websvr01 Apache 의 프록시 대상을 서버 없는 주소로 바꾼 설정 변경이다. 오류는 모두 웹 서버에서 났고, 두 WAS 와 DB 서버는 멀쩡했다.",
+    "design_notes": [
+     "주입: vm.service 의 기존 동작 config 에 websvr01 계약을 더함(F39-P 와 같은 동작, 같은 꼴의 줄, 주소만 S 업무망). 실행기 opsjob 이 가드를 먼저 건 뒤 러너가 운영자 단말 주소에서 운영자 sysop 세션을 열어 cp -p 백업, awk 로 고친 사본, cp, systemctl restart apache2 를 친다. cleanup 은 운영자의 백업 되돌리기와 재시작, 못 하면 root",
+     "실패 꼴(2026-12-23 10:29 KST websvr01 실측, 읽기 전용): 192.168.131.10 은 ARP 표에 없고 proxy_arp 0, 이웃 찾기 3회 x 1초. curl 연결 시도는 4초 간격으로 세 번 모두 3.0초 상한에서 끝났고, 0.5초 간격 여섯 시도는 첫 시도가 3.0초, 나머지가 찾기가 끝나는 약 3.05초 시점에 'Couldn't connect'(경로 없음)로 함께 끝났으며 그 뒤 이웃 상태 FAILED. 그래서 요청당 기다림은 길어야 3초, 고른 도착이면 평균 약 1.5초다. T 첫 녹화(case-f39-p-v4-53d3dd7b)에서 Apache 는 대상을 꺼 두지 않고 요청마다 연결을 시도해 AH00957 과 AH01114 한 쌍을 남기고 503 이었다(S 도 같은 Apache 2.4.58 과 같은 설정)",
+     "판정: 상주 부하의 접수번호 조회(로그인 없는 공개 경로) 비정상 비율 0.5 이상 3틱. 모든 부하 요청이 /petition/ 이라(websvr01 접근 로그 12-22 하루 실측) 설계 예상 비율은 약 1.0",
+     "부하와 시각(websvr01 접근 로그 12-22 시간별 실측): KST 07시 약 24, 08시 약 30, 09시 약 38, 10시 약 47 rps, 피크 16~17시 약 93 rps, 저점 05시 약 16 rps(명목의 95~103%). 시작 시각 창 KST 07:30 ~ 10:05 의 장애는 부하 반복 06:41 ~ 09:41(명목 21 ~ 43 rps) 위에서 돈다. 06:41 ~ 08:41 반복에서는 기다리는 요청이 작업자 150 에 닿지 않고, 09:41 반복(43 rps)에서는 잠깐 닿아 작업자 한도 줄(AH00484)이 섞일 수 있다(모의 sim_f39q.py: 작업자 대기 몫 최대 0.4%, 대기 포함 최대 약 3.5초, 부하기 시간 제한 10초 아래). 오류 로그 줄은 분당 약 2,500 ~ 5,200 이다. 바쁜 시간이면 작업자가 차 대기 포함 최대 약 5초(부하기 시간 제한 10초 아래)와 꼬리가 길어져 창을 아침으로 두었다",
+     "관측 근거: websvr01 auth.log 감시의 운영자 줄(awk 새 값), apache2 주 pid 바뀜, Apache 오류 로그 감시의 192.168.131.10:8080 오류(늦게 묶음으로 올 수 있음), 접근 로그 5xx, websvr01 에서 WAS 로 가는 연결 사라짐. 녹화 전이라 모두 설계 예상이다",
+     "미끼: 이 도메인의 웹 서버 설정 재적용 미끼는 같은 ProxyPass 줄의 timeout 만 바꾸는 무해한 변경이다(12-22 S 실측: awk 새 값 timeout=25, 같은 네 명령과 apache2 주 pid 바뀜). S 미끼 규칙(사용자 결정 2026-12-22, decoy-deployments.json)은 장애 경로를 root_cause 대상, 계기, scoring.accept 로만 보고 S WAS 미끼는 지금 없다. 이 시나리오는 websvr01 이 root_cause 대상이라 웹 서버 미끼가 경로 안이어서 같은 녹화에 가지 않는다",
+     "원본 사례: GitHub 2026-03-05(운영에 롤아웃한 Redis 인프라 갱신이 로드밸런서에 잘못된 설정을 넣어 내부 트래픽을 잘못된 호스트로 보냄, 로드밸런서 설정을 바로잡아 복구). F39-P 의 S 판이지만 녹화 시간대가 달라 S 문서 §2-4 조건 3 이 서지 않아 쌍으로 세지 않는다",
+     "대조: F94-R 은 같은 websvr01 의 같은 줄에서 균형기 인자만 바꾼 차단기 장애, F84-R, F80-Q, F87-R 은 같은 S 포털의 WAS, DB 쪽 원인이다"
+    ]
+   }
   }
  }
 }
