@@ -124,7 +124,8 @@ class StageTests(unittest.TestCase):
         # 2026-12-22: 128 → 129. F89-R 정식 승격(녹화 case-f89-r-v4-08ff22fd).
         # 2026-12-23: 129 → 130. F90-R 정식 승격(녹화 case-f90-r-v4-044b7d5e).
         # 2026-12-23: 130 → 131. F38-P 정식 승격(녹화 case-f38-p-v4-6ccf36e3).
-        self.assertEqual(stages.count("official"), 131)
+        # 2026-12-24: 131 → 132. F39-Q 정식 승격(녹화 case-f39-q-v4-01cfcd6f).
+        self.assertEqual(stages.count("official"), 132)
         # 2026-10-08: 후보 5종 중 F10-P, F15-R, F15-T2, F20-Q 를 폐기(정상 녹화 없음, 사용자 결정)해 F30-R 하나만 남았다.
         # 2026-10-08: 1 → 2. F32-R(food dispatch 배차 한도 설정 배포) 후보 추가.
         # 2026-10-08: 2 → 3. F33-R(food dispatches 인덱스 제거) 후보 추가.
@@ -334,7 +335,8 @@ class StageTests(unittest.TestCase):
         # 2026-12-23: 18 → 17. F90-R 정식 승격(녹화 case-f90-r-v4-044b7d5e).
         # 2026-12-23: 17 → 18. F39-Q(SMS 전용 민원 포털 웹 서버에서 운영자가 Apache 프록시 대상을 서버 없는 업무망 주소로 바꿔 포털 요청이 모두 503, F39-P 의 S 판) 후보 추가.
         # 2026-12-23: 18 → 17. F38-P 정식 승격(녹화 case-f38-p-v4-6ccf36e3).
-        self.assertEqual(stages.count("candidate"), 17)
+        # 2026-12-24: 17 → 16. F39-Q 정식 승격(녹화 case-f39-q-v4-01cfcd6f).
+        self.assertEqual(stages.count("candidate"), 16)
 
 
 class RecordingQueueTests(unittest.TestCase):

@@ -85,7 +85,7 @@ summary: 정식 시나리오(정상 녹화 1개 이상)를 비슷한 장애끼�
 
 맞는 말이 없으면 이 표에 한 줄 더한다. **결제 경로**(외부 결제 의존 + 결제 서비스 + DB 테이블(결제))는 따로 합쳐서도 센다: 서로 다른 부품이라도 "결제 쪽이 범인"이라는 같은 지름길을 만든다.
 
-## 3. 집계 (2026-12-23, 정식만, 주 묶음 기준)
+## 3. 집계 (2026-12-24, 정식만, 주 묶음 기준)
 
 | 묶음 | 정식 | 정식 비율 |
 |---|---|---|
@@ -95,7 +95,7 @@ summary: 정식 시나리오(정상 녹화 1개 이상)를 비슷한 장애끼�
 | D DB 잠금 | 18 | 14% |
 | E 처리 용량 초과 | 4 | 3% |
 | F 느린 쿼리 | 3 | 2% |
-| G 설정 오배포 | 19 | 15% |
+| G 설정 오배포 | 20 | 15% |
 | H 데이터가 조용히 틀어짐 | 2 | 2% |
 | I 인증 의존 실패 | 2 | 2% |
 | J 결함 있는 새 버전 배포 | 20 | 15% |
@@ -107,9 +107,9 @@ summary: 정식 시나리오(정상 녹화 1개 이상)를 비슷한 장애끼�
 | P 운영 작업의 대상 착오 | 16 | 12% |
 | Q 데이터 이전 뒤 부속 상태 어긋남 | 3 | 2% |
 
-서비스별 정식 (문제가 시작된 서비스): 쇼핑몰 40, 은행 37, 음식배달 38. 후보 17종은 집계에서 뺀다(§4-1).
+서비스별 정식 (문제가 시작된 서비스): 쇼핑몰 40, 은행 37, 음식배달 38. 후보 16종은 집계에서 뺀다(§4-1).
 
-서비스 열의 넷째 값은 **민원**(civil-petition, 전통 3계층 테스트베드, [설계](spec-testbed-vm-3tier.md))이다. 지금 정식 16(F72-H, F80-H, F84-R, F87-R, F86-R, F72-P, F39-P, F95-R, F98-R, F94-R, F85-R, F80-P, F88-R, F89-R, F90-R, F38-P), 후보 14(민원 7, 민원(S) 7). 원칙 2 의 서비스 균형은 이 도메인이 들어온 뒤로 v4 시작 뒤 생성분만 세어 1:1:1:1 로 본다(설계 GT0 결정 3 (다)). 이 장부의 위 숫자(옛 세 도메인)는 그 셈에 넣지 않는다.
+서비스 열의 넷째 값은 **민원**(civil-petition, 전통 3계층 테스트베드, [설계](spec-testbed-vm-3tier.md))이다. 지금 정식 17(F72-H, F80-H, F84-R, F87-R, F86-R, F72-P, F39-P, F95-R, F98-R, F94-R, F85-R, F80-P, F88-R, F89-R, F90-R, F38-P, F39-Q), 후보 13(민원 7, 민원(S) 6). 원칙 2 의 서비스 균형은 이 도메인이 들어온 뒤로 v4 시작 뒤 생성분만 세어 1:1:1:1 로 본다(설계 GT0 결정 3 (다)). 이 장부의 위 숫자(옛 세 도메인)는 그 셈에 넣지 않는다.
 
 SMS 전용 민원(civil-petition-sms, S 테스트베드, [설계](spec-testbed-sms-only.md))도 같은 앱이라 서비스 열의 넷째 값 **민원** 한 몫으로 센다(S 설계 GT0-S 결정 4 (가)). 다섯째 값을 만들지 않는다. 서비스 칸은 셋 가운데 하나로 적는다.
 
@@ -121,10 +121,10 @@ SMS 전용 민원(civil-petition-sms, S 테스트베드, [설계](spec-testbed-s
 
 쌍은 묶음과 정답 위치에도 1건으로 센다(같은 장애가 두 번 들어가 묶음 20% 상한에 두 배로 빨리 닿지 않게, 결정 4 의 근거). 쌍 조건 가운데 하나라도 어긋나 러너 실행 기록에 쌍 표시가 없으면 두 줄로 나눠 `민원` 과 `민원(S)` 로 적는다. 쌍 id 를 짓는 규칙과 정답지 두 장의 꼴은 생성 스킬이 정하므로 이 장부는 id 를 받기만 한다.
 
-해석: 현실에서 가장 흔한 변경(J 새 버전 배포, G 설정 배포)이 정식 39개뿐이고(J 20, G 19. 결함의 꼴이 한도 값과 키 선택인 F55-R(J+G)과 새 코드가 개발 프로필에만 있는 설정 키를 읽는 F58-R, F36-H, F37-H(J+G)는 계기이자 결함이 새 버전 코드라 주 묶음 J 로, 연결 누수 릴리스가 풀을 바닥낸 F51-H(J+E)와 이체마다 account 계좌 목록을 다시 읽는 릴리스가 account 처리 용량을 넘긴 F47-R(J+E)와 헬스 하위 경로를 끈 릴리스가 liveness 재시작을 되풀이시킨 F41-H(J+B)와 조회마다 스레드를 남기는 릴리스가 컨테이너 OOM 재시작을 되풀이시킨 F63-P(J+A)와 요청마다 스레드를 남기는 api 릴리스가 같은 OOM 재시작을 일으킨 F63-R(J+A)와 재조정 배치가 재고 행을 오래 잠가 checkout 을 막은 릴리스 F69-P(J+D)도 주 묶음 J 로, 피해 모양이 한도에 걸린 정상 요청인 F54-R, F54-P(G+A)는 주 묶음 G 로, 계기가 설정 배포인 F30-R, F32-H 는 주 묶음 L, F37-R 은 주 묶음 M, F44-R, F44-P 와 운영자의 방화벽 규칙 변경이 같은 노드 앱 파드의 DB 재연결을 끊은 F72-R(K+G)와 운영자가 라우터의 DB 포트 허용 목록에서 WAS 망을 빠뜨린 F72-P(K+G)는 주 묶음 K 로, 계기가 새 버전 배포인 F49-R, F49-H, F40-H, F49-P, F39-H, F75-R 는 주 묶음 L 로, 요청 경로 밖 소비자의 릴리스가 인가를 맡은 user-service 를 묻은 F16-P(I+J)는 주 묶음 I 로 센다) K 는 F44-R, F44-P, F72-R, F72-H, F72-P 다섯뿐, P 는 F48-R, F48-P, F51-R, F52-R, F53-R, F53-P, F35-H, F32-P, F56-R, F23-P, F51-P, F60-P, F35-P, F77-R, F80-H, F95-R 열여섯뿐이고, Q 는 F57-R, F57-P, F88-R 셋뿐이며 N은 0이다(K, N은 §5에 막힌 시도가 있다).
-B는 7개(5%), L은 10개(8%), A는 11개(8%), G는 19개(15%), P는 16개(12%), D는 18개(14%), J는 20개(15%)로 20%에 가깝다. 서비스는 은행(37), 음식배달(38) 순으로 채운다.
+해석: 현실에서 가장 흔한 변경(J 새 버전 배포, G 설정 배포)이 정식 40개뿐이고(J 20, G 20. 결함의 꼴이 한도 값과 키 선택인 F55-R(J+G)과 새 코드가 개발 프로필에만 있는 설정 키를 읽는 F58-R, F36-H, F37-H(J+G)는 계기이자 결함이 새 버전 코드라 주 묶음 J 로, 연결 누수 릴리스가 풀을 바닥낸 F51-H(J+E)와 이체마다 account 계좌 목록을 다시 읽는 릴리스가 account 처리 용량을 넘긴 F47-R(J+E)와 헬스 하위 경로를 끈 릴리스가 liveness 재시작을 되풀이시킨 F41-H(J+B)와 조회마다 스레드를 남기는 릴리스가 컨테이너 OOM 재시작을 되풀이시킨 F63-P(J+A)와 요청마다 스레드를 남기는 api 릴리스가 같은 OOM 재시작을 일으킨 F63-R(J+A)와 재조정 배치가 재고 행을 오래 잠가 checkout 을 막은 릴리스 F69-P(J+D)도 주 묶음 J 로, 피해 모양이 한도에 걸린 정상 요청인 F54-R, F54-P(G+A)는 주 묶음 G 로, 계기가 설정 배포인 F30-R, F32-H 는 주 묶음 L, F37-R 은 주 묶음 M, F44-R, F44-P 와 운영자의 방화벽 규칙 변경이 같은 노드 앱 파드의 DB 재연결을 끊은 F72-R(K+G)와 운영자가 라우터의 DB 포트 허용 목록에서 WAS 망을 빠뜨린 F72-P(K+G)는 주 묶음 K 로, 계기가 새 버전 배포인 F49-R, F49-H, F40-H, F49-P, F39-H, F75-R 는 주 묶음 L 로, 요청 경로 밖 소비자의 릴리스가 인가를 맡은 user-service 를 묻은 F16-P(I+J)는 주 묶음 I 로 센다) K 는 F44-R, F44-P, F72-R, F72-H, F72-P 다섯뿐, P 는 F48-R, F48-P, F51-R, F52-R, F53-R, F53-P, F35-H, F32-P, F56-R, F23-P, F51-P, F60-P, F35-P, F77-R, F80-H, F95-R 열여섯뿐이고, Q 는 F57-R, F57-P, F88-R 셋뿐이며 N은 0이다(K, N은 §5에 막힌 시도가 있다).
+B는 7개(5%), L은 10개(8%), A는 11개(8%), G는 20개(15%), P는 16개(12%), D는 18개(14%), J는 20개(15%)로 20%에 가깝다. 서비스는 은행(37), 음식배달(38) 순으로 채운다.
 
-정답 위치별 정식 (2-1 정의, 정식 131종):
+정답 위치별 정식 (2-1 정의, 정식 132종):
 
 | 정답 위치 | 정식 | 비율 |
 |---|---|---|
@@ -171,12 +171,12 @@ B는 7개(5%), L은 10개(8%), A는 11개(8%), G는 19개(15%), P는 16개(12%),
 | 캐시 | 1 | 1% |
 | 쿠버네티스 리소스 할당량 | 1 | 1% |
 | 민원 포털 앱 | 1 | 1% |
-| 민원 웹 서버 | 2 | 2% |
+| 민원 웹 서버 | 3 | 2% |
 | DB 테이블(민원 이력) | 1 | 1% |
 | DB 테이블(민원) | 1 | 1% |
 | **결제 경로 합계** | **15** | **11%** |
 
-결제 경로는 정식만으로 11%(11.45%, 15/131. DB 테이블(결제 로그) F67-R 을 후보 추가 때처럼 보수적으로 넣어 셈)라 상한(20%) 아래다. 결제 쪽이 정답인 후보는 당분간 만들지 않는다.
+결제 경로는 정식만으로 11%(11.36%, 15/132. DB 테이블(결제 로그) F67-R 을 후보 추가 때처럼 보수적으로 넣어 셈)라 상한(20%) 아래다. 결제 쪽이 정답인 후보는 당분간 만들지 않는다.
 
 ## 4. 시나리오별 분류
 
@@ -315,6 +315,7 @@ B는 7개(5%), L은 10개(8%), A는 11개(8%), G는 19개(15%), P는 16개(12%),
 | F89-R | 정식 | 민원 | O | DB 계정 | 민원 포털(VM 전통 3계층) DB 서버 db01 에서 운영자 sysop 이 DB 자격 증명 회전 작업의 '옛 계정 퇴역' 단계를 앱이 새 계정으로 옮기기 전에 실행: sudo -u postgres psql 로 앱 계정 petition_app 을 로그인 불가(ALTER ROLE petition_app NOLOGIN)로 바꾸고 그 계정의 남은 세션을 끊음(pg_terminate_backend, 재구성: 원본은 세션 처리 방법을 말하지 않음). 두 WAS 의 풀 연결이 'terminating connection due to administrator command' 로 끝나고 다시 맺는 연결마다 PostgreSQL 이 FATAL 'role "petition_app" is not permitted to log in' 으로 거절해, 운영자가 계정을 다시 LOGIN 으로 돌릴 때까지 DB 를 쓰는 포털 요청이 모두 몇 ms 안에 503 이다. PostgreSQL, db01, 망, WAS 는 멀쩡하다. 원본 Harness 2026-01-08(F35-R 과 같은 원본의 PostgreSQL, VM 판), 겉 증상 첫 줄은 F80-H(DB 멈춤)와 같고 정답이 다른 H 짝 |
 | F90-R | 정식 | 민원(S) | L | DB 테이블(민원) | SMS 전용 민원 포털(civil-petition-sms) DB 서버 dbsvr01 에서 운영자 sysop 이 다음 릴리스(민원 표 열 category 를 petition_type 으로 바꾸는 판)의 스키마 단계를 그 릴리스의 WAR 가 두 WAS 에 올라가기 전에 sudo -u postgres psql -X -d petition -c 'ALTER TABLE petition RENAME COLUMN category TO petition_type' 로 실행(재구성: 다음 릴리스가 있었는지와 왜 먼저 적용했는지는 데이터 밖). 지금 도는 WAR 가 그 열을 이름으로 부르는 두 문장, 접수번호 조회(여정 30%, 로그인 없음, SELECT p.category)와 민원 신청(8%, INSERT ... category)이 PostgreSQL 에서 'column p.category does not exist', 'column "category" of relation "petition" does not exist' 로 바로 거절되어 몇 ms 안에 503 과 앱 ERROR 'database access failed'. 내 목록, 공개 검색, 담당자 함과 처리, 통계, 로그인은 정상이고 DB 자원, 연결, 프로세스는 평시. 흔적은 dbsvr01 auth.log 감시의 운영자 sudo 줄(DDL 문장이 그대로 보임), PostgreSQL 로그 감시의 없는 열 ERROR, 두 WAS 앱 로그 ERROR, 접근 로그의 조회와 신청 경로 503. 약 10분 뒤 운영자가 열 이름을 되돌림. 원본 Onfido 2024-10-18(F36-R 과 같은 원본, 같은 기전, F36 의 R, P 칸이 차 새 사례군 F90) |
 | F38-P | 정식 | 민원 | G | DB 인스턴스 | 민원 포털(VM 전통 3계층) DB 서버 db01 에서 운영자 sysop 이 sudo -u postgres psql 로 인스턴스 설정 default_transaction_read_only 를 on 으로 써 넣고(ALTER SYSTEM SET default_transaction_read_only = on) 설정을 다시 읽힘(SELECT pg_reload_conf(), 재구성: 왜 인스턴스 전체에 걸었는지는 데이터 밖). 다시 읽기 뒤 모든 세션의 새 트랜잭션이 읽기 전용이 되어 두 WAS 풀 연결의 쓰기 문장이 'cannot execute INSERT in a read-only transaction', 'cannot execute SELECT FOR UPDATE in a read-only transaction' 으로 바로 거절되고 민원 신청(여정 8%)과 담당자 처리(11%, POST)가 몇 ms 안에 503 과 앱 ERROR 'database access failed'. 접수번호 조회, 내 목록, 공개 검색, 담당자 함, 통계, 로그인은 정상이고 PostgreSQL 프로세스, 연결, 자원은 평시. 흔적은 db01 auth.log 감시와 syslog 의 운영자 sudo 두 줄(설정 문장이 그대로 보임), PostgreSQL 로그 감시의 읽기 전용 ERROR, 두 WAS 앱 로그 ERROR, 접근 로그의 쓰기 경로 503. 약 10분 뒤 운영자가 ALTER SYSTEM RESET 과 다시 읽기로 되돌림. 원본 Vapi 2025-01-21(F38-R 과 같은 원본, 같은 기전의 PostgreSQL 판). R 성격 변형이나 F38 의 R 칸이 차 있어 P 로 둠(엔진, 관측, 흔적 통로가 달라 복제 아님) |
+| F39-Q | 정식 | 민원(S) | G | 민원 웹 서버 | SMS 전용 민원 포털(civil-petition-sms) 웹 서버 websvr01 에서 운영자 sysop 이 Apache 사이트 설정 /etc/apache2/sites-available/petition.conf 의 /petition/ 프록시 대상 줄(ProxyPass)을 WAS 두 대의 균형기(balancer://wascluster)에서 업무망의 서버 없는 주소 하나 http://192.168.131.10:8080/petition/(connectiontimeout=3 retry=30 timeout=30)로 바꿈(재구성, 왜 그 주소인지는 데이터 밖): sudo cp -p 백업, 옛 줄과 새 줄을 값으로 가진 sudo awk 로 고친 사본, sudo cp, sudo systemctl restart apache2. 그 주소는 websvr01 과 같은 업무망이라 websvr01 자신의 이웃 찾기(ARP)에 답이 없어 연결 시도가 길어야 3초 뒤 실패하고(2026-12-23 websvr01 실측: 찾기를 시작한 시도는 3초 상한, 그동안 온 시도는 찾기 끝에 'No route to host'), Apache 가 /petition/ 요청마다 그 주소로 연결을 시도해 실패한 뒤 503. 포털 요청 거의 모두 실패(부하 요청은 모두 /petition/), wassvr01, wassvr02, dbsvr01 은 멀쩡하고 요청을 받지 않음, 약 10분 뒤 운영자가 백업을 되돌려 재시작. F39-P(T, 정식)와 같은 원본, 같은 실행기 동작, 같은 꼴의 줄의 S 판이지만 녹화 시간대가 달라(F39-P 16:07 KST, F39-Q 시작 창 07:30 ~ 10:05) S 문서 §2-4 조건 3 이 서지 않아 쌍이 아니고 따로 센다. S 는 syslog 전달이 없어 변경 흔적이 auth.log 감시의 sudo 줄(awk 새 값)과 프로세스 표본의 apache2 주 pid 바뀜이다(GitHub 2026-03-05 재구성: 로드밸런서의 잘못된 설정이 트래픽을 잘못된 호스트로 보냄) |
 
 ## 4-1. 후보 (검증, 녹화 대기, 집계 제외)
 
@@ -339,7 +340,6 @@ B는 7개(5%), L은 10개(8%), A는 11개(8%), G는 19개(15%), P는 16개(12%),
 | F86-P | 후보 | 민원(S) | E+A | 내부 배치 작업 | SMS 전용 민원 포털(civil-petition-sms) DB 서버 dbsvr01 에서 옛 민원 이관 자료의 중복 대조 작업(이름 붙은 유닛 legacy-import-match, root 가 띄우고 psql 은 postgres 계정, application_name import-match)이 작업자 200 을 띄워 작업자마다 PostgreSQL 연결 하나를 쥔 채 민원 표 제목 전체 LIKE 세기를 psql \watch 1 로 되풀이하고 서버가 가득 차도 병렬 수를 줄이지 않음. 작업이 두 WAS 풀이 그때 쥐지 않은 연결 자리(max_connections 200, 슈퍼유저 예약 3 포함)를 다 차지하고 그 훑기가 dbsvr01 CPU 를 크게 더 씀. WAS 는 이미 열린 연결(평시 WAS 마다 표본당 약 5)만 쓰고 그 연결은 느려진 구절 검색에 붙잡혀, 빈 연결이 없을 때 온 요청은 풀의 새 연결이 PostgreSQL 에 바로 거절('sorry, too many clients already' 또는 'remaining connection slots are reserved for roles with the SUPERUSER attribute')되어 5xx(트랜잭션 밖 경로는 'database access failed' ERROR 와 503, 트랜잭션으로 도는 신청과 담당자 처리는 다른 5xx 일 수 있음), 모든 경로. F86-H(T)와 같은 실행기, 같은 승인 강도, 같은 시작 시각 창(KST 12:45~21:14)의 S 판이라 S 문서 §2-4 쌍 후보(두 녹화가 쌍 조건을 다 지키면 §3 에 1건으로 센다). S 는 syslog 전달이 없어 유닛 시작 줄이 119 에 가지 않고(syslog 파일 감시 패턴에 안 맞음), 원인 흔적은 프로세스 표본의 postgres 계정 psql 과 postgres 프로세스 급증(평시 postgres 표본당 16~20, postgres 계정 psql 7일 2표본), dbsvr01 CPU 사용률 상승, PostgreSQL 로그 감시의 앱 계정 연결 거절 FATAL(12-01 뒤 0줄), 두 WAS 앱 로그의 같은 거절 ERROR, websvr01 과 Tomcat 접근 로그의 여러 경로 5xx, WAS → dbsvr01:5432 연결이 풀 상한 쪽으로 늘지 않음. 원본 GitHub 2026-10-06(F86-H 와 같은 원본). F92-R(S, 내보내기 작업 뒤 표 잠금 대기열로 풀이 차 'Pool empty'), F87-R(S, 새 연결 FATAL 이지만 pg_hba 거절 문구와 wassvr02 만), F81-R(S, 같은 DB CPU 포화지만 운영자 색인 삭제와 앱 연결의 CPU)과 가르는 근거는 거절 문구, postgres 계정 psql 과 postgres 프로세스 급증, 운영자 줄 없음, 연결 표본. 사례군 F86 의 P(F86-R 과 일부만 비슷: 같은 DB 서버 위 이름 붙은 데이터 작업 뒤 포털 5xx, 기전과 테스트베드가 다름) |
 | F94-P | 후보 | 민원 | G | 민원 웹 서버 | 민원 포털(civil-petition, SMS + NMS) 웹 서버 web01 에서 운영자 sysop 이 Apache 사이트 설정 /etc/apache2/sites-available/petition.conf 의 /petition/ 균형기 줄(ProxyPass ... balancer://wascluster)의 인자를 빨리 실패하는 차단기 꼴로 바꿔, 구성원을 기다리는 timeout=30 자리에 failonstatus=404 와 forcerecovery=Off 를 넣고 apache2 를 재시작. 앱은 없는 접수번호 조회에 404 를 정상 결과로 내므로 404 를 낸 멀쩡한 WAS(was01, was02)가 retry 30초 동안 오류 상태로 빠지고, 두 WAS 가 함께 빠진 동안 Apache 가 되살리지도 기다리지도 않고 /petition/ 요청에 WAS 에 묻지 않고 바로 503('All workers are in error state')을 준다. 바쁜 시간일수록 둘 다 빠진 시간이 길다(모의: 허용 시각 09:00 ~ 23:00 에서 포털 요청 약 46 ~ 83%). WAS, DB, 라우터, 망, 앱 설정, WAR 는 그대로. F94-R(S, 정식)과 같은 장애, 같은 계약 꼴의 T 판(S 문서 §2-4 쌍 후보): T 는 운영자 줄과 apache2 유닛 줄이 syslog 전달로 오고 웹과 WAS 사이에 라우터가 있다(Spreedly 2022-03-28 서킷브레이커가 잘못된 설정으로 의도보다 낮은 문턱에서 작동해 멀쩡한 하류로 가는 요청을 503 으로 막은 장애. F64-R, F64-P, F94-R 과 같은 원본) |
 | F80-Q | 후보 | 민원(S) | P+B | DB 인스턴스 | SMS 전용 민원 포털(civil-petition-sms) DB 서버 dbsvr01 에서 운영자 sysop 이 점검 작업 중 로그인해 같은 서버의 작업 유닛(재구성은 30분마다 도는 표 통계 작업 pg-table-stats 로 가정, 의도는 데이터 밖)을 멈추려다 대상을 DB 유닛으로 적어 sudo systemctl stop postgresql@16-main 을 침. systemd 가 fast 종료로 열린 풀 연결을 'terminating connection due to administrator command' 로 끝내고 postmaster 가 끝나 5432 에 듣는 쪽이 없어, 두 WAS 가 새 연결 거부('Connection refused')로 몇 ms 안에 5xx, websvr01 이 그대로 돌려줌. dbsvr01 은 살아 있고(ICMP, 보고) 메모리, CPU 가 오르지 않으며 postgres 프로세스와 listen 수만 사라짐. 약 10분 뒤 운영자가 다시 켬(cleanup). F80-H(T, 정식)와 같은 원본(GitLab.com 2024-09-03), 같은 실행기 동작(vm.service stop), 같은 인자의 S 판(S 문서 §2-4 쌍 후보). S 는 syslog 를 보내지 않아 원인 쪽 흔적은 auth.log 감시의 sudo stop 줄, PostgreSQL FATAL, 프로세스 표본과 listen 수뿐 |
-| F39-Q | 후보 | 민원(S) | G | 민원 웹 서버 | SMS 전용 민원 포털(civil-petition-sms) 웹 서버 websvr01 에서 운영자 sysop 이 Apache 사이트 설정 /etc/apache2/sites-available/petition.conf 의 /petition/ 프록시 대상 줄(ProxyPass)을 WAS 두 대의 균형기(balancer://wascluster)에서 업무망의 서버 없는 주소 하나 http://192.168.131.10:8080/petition/(connectiontimeout=3 retry=30 timeout=30)로 바꿈(재구성, 왜 그 주소인지는 데이터 밖): sudo cp -p 백업, 옛 줄과 새 줄을 값으로 가진 sudo awk 로 고친 사본, sudo cp, sudo systemctl restart apache2. 그 주소는 websvr01 과 같은 업무망이라 websvr01 자신의 이웃 찾기(ARP)에 답이 없어 연결 시도가 길어야 3초 뒤 실패하고(2026-12-23 websvr01 실측: 찾기를 시작한 시도는 3초 상한, 그동안 온 시도는 찾기 끝에 'No route to host'), Apache 가 /petition/ 요청마다 그 주소로 연결을 시도해 실패한 뒤 503. 포털 요청 거의 모두 실패(부하 요청은 모두 /petition/), wassvr01, wassvr02, dbsvr01 은 멀쩡하고 요청을 받지 않음, 약 10분 뒤 운영자가 백업을 되돌려 재시작. F39-P(T, 정식)와 같은 원본, 같은 실행기 동작, 같은 꼴의 줄의 S 판이지만 녹화 시간대가 달라(F39-P 16:07 KST, F39-Q 시작 창 07:30 ~ 10:05) S 문서 §2-4 조건 3 이 서지 않아 쌍이 아니고 따로 센다. S 는 syslog 전달이 없어 변경 흔적이 auth.log 감시의 sudo 줄(awk 새 값)과 프로세스 표본의 apache2 주 pid 바뀜이다(GitHub 2026-03-05 재구성: 로드밸런서의 잘못된 설정이 트래픽을 잘못된 호스트로 보냄) |
 
 ## 5. 막힌 시도 (참고 자료, 집계 제외)
 
@@ -845,3 +845,4 @@ B는 7개(5%), L은 10개(8%), A는 11개(8%), G는 19개(15%), P는 16개(12%),
 - 2026-12-23: F39-Q(후보)를 §4-1에 추가. 민원(civil-petition-sms, S) 시나리오(2026-12-08 실행의 추가 반복 'S 대체 1': 사용자 요청으로 F81-R 을 이번 묶음에서 빼고 같은 S 에 대체 하나). F39-P(T, 정식)의 S 판: 같은 원본 GitHub 2026-03-05, 같은 실행기 동작 vm.service config, 같은 꼴의 ProxyPass 줄(대상 주소만 S 업무망의 서버 없는 192.168.131.10)이지만 녹화 시간대가 달라(F39-P 녹화 16:07 KST, F39-Q 시작 창 07:30 ~ 10:05, 작업자 한도와 오류 로그 꼬리를 줄이려 아침으로 둠) S 문서 §2-4 조건 3 이 서지 않아 쌍이 아니고 따로 센다(+1). 주 묶음 G(설정 오배포, 정식 + 후보 22 → 23, 148 중 16%, 변경 계기 예): F39-P 와 같은 배정 근거(운영자가 넣은 설정값, 곧 프록시 대상이 틀림. 의도한 서버의 의도한 파일과 줄이라 P 가 아니고, 코드, 배포, 자격 증명 변경이 없어 J, O 가 아니다). 정답 위치 민원 웹 서버(정식 + 후보 3 → 4, 3%, F39-P, F94-R, F94-P 와 같은 위치). S 정답이 dbsvr01 에 몰린 것(정식 + 후보 13 중 11)을 줄이려 웹 서버를 골랐다. 결제 경로 무관. 장부와 catalog 어긋남 없음.
 - 2026-12-23: `F38-P` 정식 승격(케이스 `case-f38-p-v4-6ccf36e3`). 민원(T) 정식(F72-H, F80-H, F86-R, F72-P, F39-P, F95-R, F85-R, F89-R 다음), 민원 열여섯째 정식. 큐 reason new(새 시나리오 첫 실행), 66 실행 F38-P-run-6ccf36e3(큐 cycle-1-540bd968, 캡처 2026-12-23 10:36 ~ 13:27 KST, 주입 12:47:14 KST, 실제 설정 sudo 줄 12:47:31 KST)를 검증 `~/dev/testbed-ops/verifications/2026-12-23-1359-F38-P-run-6ccf36e3.md` 가 녹화 가능으로 판정(must_support 7 모두 있음, must_rule_out 6 모두 배제, 미끼 은행 쿠버네티스 재시작 1건 도메인 밖 피해 없음, 인시던트 0). 묶음 G 18 → 19, 정답 위치 DB 인스턴스 6 → 7, 정식 131 로 다시 반올림(G 14% → 15%, 결제 경로 11.5% → 11.45%, 12% → 11%), 후보 17(민원 7, 민원(S) 7).
 - 2026-12-23: `F38-P` 정답지 문구 보정: 범인(db01 에서 운영자 SQL 세션이 인스턴스 설정 default_transaction_read_only 를 on 으로 써 넣고 다시 읽힘)과 인과 큰 방향(설정 → 모든 세션의 다음 트랜잭션이 읽기 전용 → 신청 INSERT, 처리 SELECT FOR UPDATE 거절 → 두 WAS 'database access failed' 와 쓰기 경로 503, 읽기, 연결, PostgreSQL 은 그대로)은 관측과 같아 사용자 결정(2026-12-09)대로 고쳤다. description 과 description_ko 의 풀 연결 수 괄호('about 2 per WAS since the database restart of 2026-12-08, about 5 before it', '2026-12-08 DB 재시작 뒤 WAS 마다 약 2, 그 전 약 5')가 이 녹화의 관측(db01 5432 ESTABLISHED 가 표본마다 WAS 주소마다 5)과 달라, 다음 녹화에서도 맞는 꼴('WAS 마다 연결 몇 개를 며칠씩 쥐고, 그 수는 DB 나 WAS 가 다시 뜰 때만 바뀐다')로 바꿨다. 다시 읽기 뒤 첫 읽기 전용 ERROR 까지가 설계의 '몇 초' 가 아니라 약 80ms 였던 것과 t1 대비 약 17초 늦은 실제 설정 줄은 story_ko.design_notes 끝의 첫 녹화 기록과 설계 시트 §9-4 에 남겼다(채점 칸 아님). 설계 시트 §1 은 이미 12-09 실측 약 5 를 적고 있어 그대로, 실행 매트릭스 행에는 연결 수가 없어 그대로. 근거 `~/dev/testbed-ops/verifications/2026-12-23-1359-F38-P-run-6ccf36e3.md`
+- 2026-12-24: `F39-Q` 정식 승격(케이스 `case-f39-q-v4-01cfcd6f`). 민원(S) 정식(F84-R, F87-R, F98-R, F94-R, F80-P, F88-R, F90-R 다음), 민원 열일곱째 정식. 큐 reason new(새 시나리오 첫 실행), 66 실행 F39-Q-run-01cfcd6f(큐 cycle-1-6bfd5a8b, cycle restart 없음, 캡처 2026-12-24 05:53 ~ 08:44 KST, 주입 08:04:03 KST, 운영자 sudo 줄 08:04:04 KST)를 검증 `~/dev/testbed-ops/verifications/2026-12-24-0856-F39-Q-run-01cfcd6f.md` 가 녹화 가능으로 판정(must_support 6 모두 있음, must_rule_out 6 모두 배제, 미끼 2건 모두 다른 도메인 쿠버네티스 재시작 피해 없음, 녹화 창 안 119 수집 공백 0, 인시던트 0)해 104 eval-cases 에 적재했다(split test, 검증 보고서는 answer/verification-report.md). 66 오토메이션 none, 거짓 DOWN 의심 아님(kube_controller_manager 단발 13건 (가) 제외). F39-P 와 쌍이 아니라(§4-1 추가 때 기록) 따로 센다. 묶음 G 19 → 20, 정답 위치 민원 웹 서버 2 → 3, 정식 132 로 다시 반올림(바뀐 비율 없음, 결제 경로 11.45% → 11.36%), 후보 16(민원 7, 민원(S) 6). 범인과 인과가 정답지와 같고 이야기 차이가 없어 정답지는 그대로.
