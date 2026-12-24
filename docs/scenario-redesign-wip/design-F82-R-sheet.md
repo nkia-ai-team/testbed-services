@@ -8,7 +8,7 @@ tags:
   - design
   - network
   - civil-petition
-summary: 민원 포털(SMS, NMS 전용 전통 3계층 테스트베드) 라우터 rt-core01 에서 운영자가 WAS 쪽 포트 ens20 송신에 1000 kbit/s(2026-12-09 상주 부하 올림 전 400) 속도 제한(tbf)을 거는데, 바쁜 시간 그 포트 트래픽(60초 평균 약 424 kbit/s)이 그보다 조금 많아 큐가 넘치고 패킷이 버려져, 웹의 요청과 DB 응답이 was01, was02 에 늦게 닿고 두 연결 풀이 차 포털 요청 대부분이 3초 넘게 걸리며 일부는 503, 500 이 되는 시나리오(Google Compute Engine 2015-03-07 재구성)의 설계 근거. 사용자와 정한 카드 C3.
+summary: 민원 포털(SMS, NMS 전용 전통 3계층 테스트베드) 라우터 rt-core01 에서 운영자가 WAS 쪽 포트 ens20 송신에 1100 kbit/s, latency 100ms(2026-12-24 고침. 그 전 1000 kbit/s 와 400ms, 2026-12-09 상주 부하 올림 전 400) 속도 제한(tbf)을 거는데, 바쁜 시간 그 포트 트래픽(2026-12 하순 60초 값 중앙 약 1,140~1,160 kbit/s)이 그보다 조금 많아 짧은 큐가 넘치고 패킷이 버려져, 웹의 요청과 DB 응답이 was01, was02 에 늦게 닿고 두 연결 풀이 상한까지 늘어 포털 요청 다수가 3초 넘게 걸리며 일부는 실패할 수 있는 시나리오(Google Compute Engine 2015-03-07 재구성)의 설계 근거. 사용자와 정한 카드 C3.
 ---
 
 # F82-R 설계 시트
@@ -19,6 +19,7 @@ summary: 민원 포털(SMS, NMS 전용 전통 3계층 테스트베드) 라우터
 - 주입 수단: 기존 실행기 `router.qdisc` 에 새 모드 `operator-rate`(운영자 경로, 부하 창 preflight)와 첫 계약. 기존 모드(rate, netem)의 동작과 파라미터는 그대로. 동반 부하 없음(상주 부하가 피해를 낸다)
 - ID: 같은 라우터의 F72 사례군(F72-R, F72-P, F72-H)은 "WAS 에서 DB 로 가는 길이 막힘"이고 R, P, H 가 다 찼다. 이 카드는 원본(Google 2015-03-07)과 기전(큐 넘침)이 새로워 새 사례군 F82 의 R 로 둔다. 이 실행의 다른 설계 세션과 번호가 겹칠 수 있다(지휘 세션이 rebase 때 확인).
 - 러너 변경: 새 관측 `loadgen.http_p95_ms`(러너 `LOADGEN_FIELDS` 한 줄, `observation_queries.json` 한 항목, 커밋 안 함, 러너 재빌드 필요, §12)
+- 강도 고침(2026-12-24, tb-master 승인 안 1): rate 1000 → 1100 kbit/s, latency 400 → 100ms. 12-24 실행이 입구 끊김으로 중단되고 평시가 올라 제한 1000 이 창 위로 거절돼서다. 로그인을 실제 꼴로 고친 모의와 판단은 §9-00 이 정본이고 아래 12-09 정정과 §9-0 은 기록이다. 근거 칸은 tc 명령 줄, 단위 실수 이야기, 피해 꼴만 고쳤다(범인, 묶음, 정답 위치, accept 그대로).
 - 새 평시 정정(2026-12-09, 상주 부하 올림 77bb1be 뒤): ens20 바쁜 시간 송신이 약 424 에서 약 1,050 kbit/s 로 늘어 제한값을 400 → 1000 kbit/s 로 옮겼다(바쁜 시간 비 약 1.05, preflight 창 102~112% 그대로). 새 부하 꼴(baseline + browse, 시나리오마다 가상 사용자 150)로 실제 커널 모의를 다시 돌린 결과와 판단은 §9-0 이 정본이고, §1, §4, §9-1 ~ §9-4 의 400 과 424 는 옛 평시 기록이다. 정답지 근거 칸은 같은 날 사용자 결정 규칙(방향과 문턱)대로 고쳤다.
 
 ## 1. 요약과 비유
@@ -67,7 +68,7 @@ summary: 민원 포털(SMS, NMS 전용 전통 3계층 테스트베드) 라우터
 
 ## 4. 인과 사슬 (코드와 인프라 위치)
 
-1. 계기(라우터): 운영자 sysop 이 운영자 단말 주소 192.168.127.5 에서 rt-core01(관리 192.168.127.2)에 ssh 로그인(키, pty)해 `sudo tc qdisc add dev ens20 root handle 1: tbf rate 400kbit burst 32kb latency 400ms` 를 친다(`scripts/scenarios/profiles/router_qdisc_executor.py:51-65` CONTRACTS["F82-R"], `:205-207` op_apply_script). 평시 하위 NIC 의 root qdisc 는 기본값(noqueue, 설계 결정 9)이다.
+1. 계기(라우터): 운영자 sysop 이 운영자 단말 주소 192.168.127.5 에서 rt-core01(관리 192.168.127.2)에 ssh 로그인(키, pty)해 `sudo tc qdisc add dev ens20 root handle 1: tbf rate 1100kbit burst 32kb latency 100ms` 를 친다(2026-12-24 값, 그 전 1000kbit 과 400ms, 처음 400kbit. `scripts/scenarios/profiles/router_qdisc_executor.py:51-68` CONTRACTS["F82-R"], `:208-210` op_apply_script). 평시 하위 NIC 의 root qdisc 는 기본값(noqueue, 설계 결정 9)이다.
 2. 큐: tbf 는 ens20 송신을 400 kbit/s(초당 50 KB)로 내보내고, 그보다 많이 들어오면 큐에 담는다. 큐 크기는 rate x latency + burst 다. 커널 값으로 rate 50,000 B/s, burst 32,768 B 라 상한 약 52,768 B 이고, 가득 찬 큐의 대기는 약 1.06초다(latency 400ms 만이 아니라 burst 분량이 더해진다). 그래서 글에서는 "최대 약 1초"로 적는다. 들어오는 양이 계속 많으면 큐가 차고 넘친 패킷을 버린다. 라우터 snmpd 의 ifOutDiscards 도우미(`civil-petition/deploy/router/ifdiscards.py:62` qdisc_shares, 대상 NIC 는 `civil-petition/deploy/render.py:492` 의 하위 NIC)가 이 버림을 ens20 의 송신 버림 카운터에 더한다(설계 결정 4).
 3. 무엇이 ens20 을 지나나: 라우터가 WAS 망(192.168.125.0/24)으로 보내는 것 전부. 웹의 프록시 요청(web01 → was01, was02 :8080), DB 응답(db01:5432 → WAS), WAS 로 가는 ACK, 관제 쪽 응답과 핑(10.250.0.1 → WAS). 바쁜 시간 60초 평균 약 424 kbit/s, 밤 약 100 kbit/s(§7 단계 4).
 4. 앱 쪽: 풀 `civil-petition/deploy/templates/was/petition-context.xml:9-15`(minIdle 5, maxActive 40, maxWait 3초, connectTimeout, loginTimeout 3초, socketTimeout 없음). 요청 하나는 ens20 을 몇 번 지난다(요청 도착, 질의 응답마다). 늦게 닿는 만큼 요청이 풀 연결을 오래 쥐고, 두 풀이 차면 빌리기가 3초 뒤 실패한다: 읽기 경로는 `ApiExceptionHandler.java:23-26`(DataAccessException → ERROR 'database access failed: ... Unable to fetch a connection in 3 seconds ...' 와 503), 신청과 처리는 트랜잭션 시작 실패라 Spring Boot 오류 페이지로 500. 3초 넘은 요청마다 `SlowRequestFilter.java:17-30` 이 'slow request method= uri= status= took_ms=' WARN 을 남긴다(풀 3초 실패도 took_ms 3000 넘어 WARN).
@@ -93,7 +94,7 @@ summary: 민원 포털(SMS, NMS 전용 전통 3계층 테스트베드) 라우터
 
 ## 7. SRE 가 데이터로 원인을 찾는 길 (합격 기준)
 
-알람과 AI 설정과 상관없이 119 에 쌓인 데이터만으로 간다. 장애 때 모양은 모두 "시험 실행에서 확인"(흔적 표의 router.qdisc 큐 계열 줄 r14 는 ens19 512kbit 가 넘치지 않아 버림, 지연이 안 남은 실측뿐). 평시 값은 2026-11-27 KST 조회(11-25 ~ 11-26 은 T4 시험 구간이라 평시에서 뺀다).
+알람과 AI 설정과 상관없이 119 에 쌓인 데이터만으로 간다. 이 표의 평시 값과 장애 때 모양(약 400k, 약 1초 같은 값)은 2026-11-27 옛 평시와 제한 400 의 기록이고, 지금 강도의 예상 값은 §8 표와 §9-00 이 정본이다. 장애 때 모양은 모두 "시험 실행에서 확인"(흔적 표의 router.qdisc 큐 계열 줄 r14 는 ens19 512kbit 가 넘치지 않아 버림, 지연이 안 남은 실측뿐). 평시 값은 2026-11-27 KST 조회(11-25 ~ 11-26 은 T4 시험 구간이라 평시에서 뺀다).
 
 | 단계 | 질문 | 어느 표, 칸, 대상 번호 | 평시 값(119 실조회) | 장애 때 모양 |
 |---|---|---|---|---|
@@ -124,18 +125,18 @@ WHERE toYYYYMM(received_at) >= 202611 AND received_at > now() - INTERVAL 7 DAY A
 
 ## 8. 관측 근거 요약과 감별
 
-- must_support(정답지 6개): 라우터 운영자 로그인과 `sudo tc qdisc add ... tbf rate 400kbit`, ens20 송신 버림(평시 7일 0), ens20 송신량이 제한 근처에 평평하게 붙고 포트는 up(trap 없음), WAS 두 대만 핑 지연, 두 WAS 느린 요청 WARN 과 풀 고갈 ERROR, 접근 로그 5xx.
+- must_support(정답지 6개, 2026-12-24 값): 라우터 운영자 로그인과 `sudo tc qdisc add ... tbf rate 1100kbit burst 32kb latency 100ms`, ens20 송신 버림(평시 0 에서 오름), ens20 송신량이 제한 근처에 평평하게 붙고 포트는 up(trap 없음), WAS 두 대만 핑 지연, 두 WAS 느린 요청 WARN(섞일 수 있는 DB 기다림 ERROR), db01 쪽 WAS 연결 증가와 섞일 수 있는 접근 로그 5xx.
 - must_rule_out(정답지 6개): 링크 장애(F72-H 꼴: 포트 up, 송신이 0 이 아님, 핑 응답), 접근 규칙 거부(F72-P 꼴: 명령이 tc, 차단 줄과 'Connection refused' 없음, 대부분 느리게 성공), DB 과부하나 느린 질의(db01 CPU, 핑 평시), WAS 자체 문제(CPU, java pid, 두 대 동시, 두 대 핑만), 웹 서버 문제, 라우터 자원 고갈(CPU 평시, 버림이 ens20 에만).
 - 같은 라우터 세 카드 가르기:
 
 | 근거 | F72-P(접근 규칙) | F72-H(링크 끊김) | F82-R(큐 넘침) |
 |---|---|---|---|
-| 운영자 줄 | `sudo nft -f /home/sysop/db-acl.nft` | 설정 변경 명령 없음 | `sudo tc qdisc add dev ens20 ... tbf rate 400kbit` |
+| 운영자 줄 | `sudo nft -f /home/sysop/db-acl.nft` | 설정 변경 명령 없음 | `sudo tc qdisc add dev ens20 ... tbf rate 1100kbit ... latency 100ms` |
 | 포트 상태 | ens21 up | ens21 down, linkDown trap | ens20 up, trap 없음 |
-| 버림 카운터(ifOutDiscards) | 0(거부는 nftables, 큐가 아님) | 0 | ens20 0 → 초당 약 10~15 |
-| 송신량 | ens21 거의 0 | ens21 멈춤 | ens20 약 400k 에 평평 |
-| 핑 | db01 정상 | db01 0(사라짐) | was01, was02 만 약 1초 |
-| 앱 오류 꼴 | 즉시 'Connection refused', 거의 전부 5xx | 3초 뒤 연결 시간 초과, 거의 전부 5xx | 대부분 3초 넘게 성공(WARN), 일부 풀 고갈 5xx |
+| 버림 카운터(ifOutDiscards) | 0(거부는 nftables, 큐가 아님) | 0 | ens20 평시 0 에서 오름(고친 모의 송신의 약 9~12%) |
+| 송신량 | ens21 거의 0 | ens21 멈춤 | ens20 약 1100k 에 평평 |
+| 핑 | db01 정상 | db01 0(사라짐) | was01, was02 만 크게 늦음(고친 모의 약 0.3초, 일부 빠짐) |
+| 앱 오류 꼴 | 즉시 'Connection refused', 거의 전부 5xx | 3초 뒤 연결 시간 초과, 거의 전부 5xx | 다수가 3초 넘게 성공(WARN), 일부 DB 기다림 5xx 나 10초 응답 없음이 섞일 수 있음 |
 | 라우터 kernel 줄 | '[DB ACL] ... DPT=5432' | 'Lost carrier' | 없음(tbf 는 줄을 남기지 않는다) |
 
 - contrast_with: F72-P, F72-H(위 표), F44-R, F44-P, F72-R(운영자 방화벽 K+G).
@@ -144,9 +145,63 @@ WHERE toYYYYMM(received_at) >= 202611 AND received_at > now() - INTERVAL 7 DAY A
 
 ## 9. 러너 판정과 강도, 피해 계산 (원칙 9)
 
-### 9-0. 새 평시(2026-12-09, 상주 부하 올림 77bb1be 뒤) 다시 계산: 제한 400 → 1000 kbit/s
+### 9-00. 2026-12-24 강도 고침(안 1): rate 1000 → 1100 kbit/s, latency 400 → 100ms
 
-아래 §9-1 ~ §9-4 는 옛 평시(baseline 만, 피크 30 rps, ens20 바쁜 시간 약 424 kbit/s)로 계산한 기록이다. 강도와 판정은 이 절이 정본이다.
+이 절이 강도와 판정의 정본이다. §9-0 은 2026-12-09 ~ 24 의 기록이다. tb-master 가 12-09 규칙(범인과 인과 방향이 그대로인 고침) 안에서 승인했다. 조사 전문은 `~/dev/testbed-ops/create-runs/handoff/f82r-intensity.md`, 이 고침의 보고는 `~/dev/testbed-ops/create-runs/handoff/f82r-fix.md`.
+
+- 무엇이 일어났나(12-24 19:15 KST 실행 `F82-R-run-5c0bc5bf`, 주입 직전 ens20 약 1,080~1,104 kbit/s, 제한 1000 의 108~110%): entry_status(마지막 신청 한 건의 상태, `loadgen_monitor.py` 122-125)가 9틱 중 3틱 0 이었고 2틱 연속에서 중단됐다. 큐 버림은 거의 없었고(60초 한 점 2/s) 피해는 큐 대기에서 났다: WAS 가 DB 새 연결을 맺을 때 DB 쪽 패킷(SYN-ACK, SCRAM 세 번, pgjdbc 초기 SET: WAS 판 확인 전)이 ens20 큐(가득 차면 약 0.66초)를 여러 번 지나 pgjdbc loginTimeout 3초를 넘겼다('Connection attempt timed out' 을 담은 줄이 119 로그 감시에 10:14~10:25Z was01 2,053줄, was02 1,504줄(스택 줄 포함), 'database access failed' ERROR 는 was01 1,004줄, was02 730줄). 503 이 쏟아지고 WAS 처리 시간이 늘어 web01 Apache 작업자 150 이 찼고(AH00484), 처리량 85 → 55 rps, p95 8.6~9.7초로 부하기 10초 상한 밑에 붙었다. §9-0 모의는 로그인을 연결 3초와 로그인 2왕복 3초로 따로 두어 이 사슬을 그리지 못했다.
+- 평시도 올랐다: ens20 16~18시 60초 값 중앙 약 1,136~1,163 kbit/s(12-21 ~ 24 나흘, 12-14 뒤 하루 약 0.5%). 제한 1000 이면 비 1.14~1.16 으로 preflight 상한 112% 위라 17:05 시도가 거절됐다.
+- 바꾼 것: `rate_kbit 1100`, `latency_ms 100`. `burst_kb 32`, `min_load_pct 102`, `max_load_pct 112`, 시작 창 KST 16:00~18:30, abort, success, must_rule_out, recovery 는 그대로. 운영자 명령은 `sudo tc qdisc add dev ens20 root handle 1: tbf rate 1100kbit burst 32kb latency 100ms`.
+- 큐: 상한 = rate x latency + burst = 137,500 x 0.1 + 32,768 ≈ 46.5 KB, 가득 찬 큐 대기 약 0.34초(전 약 0.66초). DB 새 연결 로그인은 DB 쪽 패킷 4번(SYN-ACK, AuthenticationSASL, SASLContinue, SASLFinal 부터 ReadyForQuery 까지)이고 pgjdbc 42.x 가 assumeMinServerVersion 없이 `SET extra_float_digits`, `SET application_name` 두 왕복을 더해 6번이다(42.7.5 바이트코드 `ConnectionFactoryImpl.runInitialQueries` 에서 확인, WAS 의 Ubuntu `libpostgresql-jdbc-java` 판은 창 밖 확인). 6 x 0.34 ≈ 2.0초 < 3초라 패킷이 버려져 재전송될 때만 로그인이 3초를 넘는다.
+- 정답지 이야기: "1 Gbps 를 단위 잘못 쳐 1000kbit" 는 1100 에 맞지 않아 beyond_data 의 예시를 "예전에 잰 바쁜 시간 송신량에 여유를 조금 얹어 상한을 정했는데 그 뒤 트래픽이 늘었음" 으로 바꿨다(의도는 데이터 밖이고 채점하지 않는다).
+
+#### 고친 모의
+
+경로 `/home/sjbang/tmp/claude-1008/s/308439890501/scratchpad/sim-F82-R-login/`(`emu.py`, `run2.sh`, `grid.sh`, `judge.py`, 결과 `out/*.judge`, 실행 기록 `grid.log`). §9-0 의 작업자 150 모의(`fix02/sim-F82-R-w150/`)를 옮겨 아래만 고쳤다.
+
+- 로그인: `Pool.create` 가 TCP 연결과 로그인 전체(Startup, SASLInitialResponse, 클라이언트 PBKDF2 10ms, SASLResponse, `EMU_LOGIN_SETS` 만큼의 SET 왕복)를 `asyncio.wait_for(..., 3)` 하나 안에 끝내야 한다(pgjdbc `Driver.connect` 의 `ConnectThread.getResult(loginTimeout)`, connectTimeout 3 은 그 안의 소켓 연결만). 실패는 풀 빌리기 시간 초과와 따로 센다(`login_fail`).
+- 주입 꼴: 제한 없이 60초 돌린 뒤(평시, 풀은 minIdle 5) tbf 를 넣고 10분(min_hold, 비 1.02, 1.06, 1.10 은 5분) 잰다. §9-0 은 처음부터 tbf 를 건 채 시작했다.
+- 판정 흉내(`judge.py`): request_p95_ms 는 끝난 시각 기준 30초 창의 모든 요청 p95(시간 초과는 10초로 들어감), 15초 틱, success 는 3틱 연속 3000ms 이상. entry_status 는 틱 시각까지 끝난 마지막 신청 한 건의 상태, abort 는 0 이 2틱 연속. 틱 위상을 0.1초씩 150번 밀어 주입부터 hold 안에 abort 가 한 번이라도 나는 위상 수를 센다.
+- 수요: 바이트 배율로 맞췄다(배율 0.78 에서 1,036 kbit/s, 0.90 에서 1,171 kbit/s 를 재 직선으로 풂). 표의 비는 주입 앞 60초의 실측 송신량 / 제한이다. 두 k6 시나리오 baseline 30, browse 60, 가상 사용자 상한 각 150, Apache 작업자 150, Tomcat 풀 40, maxWait 3초는 §9-0 그대로.
+
+| 점 | 주입 앞 송신(kbit/s), 비 | 측정 | 30초 창 p95(주입 1분 뒤부터, 최소 ~ 최대) | 첫 success | 5xx | 응답 없음(10초) | 신청 응답 없음 / 신청 | 틱 0 비율 | 10분 abort(위상) | 로그인 실패 / 성공 | 큐 버림 | 웹 → WAS 핑 평균, 빠짐 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 1100, 100ms, SET 없음(로그인 4번) | 1,124, 1.02 | 5분 | 4.14 ~ 4.44초 | 75초 | 4 | 177(0.7%) | 0 / 736 | 0 | 0 / 150 | 4 / 71 | 8.7% | 312ms, 3.0% |
+| 1100, 100ms | 1,170, 1.06 | 5분 | 4.35 ~ 4.69초 | 60초 | 1 | 212(0.8%) | 0 / 693 | 0 | 0 / 150 | 1 / 70 | 9.4% | 315ms, 2.7% |
+| 1100, 100ms | 1,205, 1.10 | 5분 | 4.68 ~ 4.88초 | 60초 | 3 | 188(0.8%) | 0 / 686 | 0 | 0 / 150 | 3 / 70 | 10.0% | 318ms, 2.5% |
+| 1100, 100ms(preflight 상한) | 1,230, 1.12 | 10분 | 4.78 ~ 5.22초 | 60초 | 5 | 390(0.8%) | 1 / 1,448 | 0.07% | 0 / 150 | 4 / 70 | 10.3% | 318ms, 2.2% |
+| 1100, 100ms(창 밖, 여유 확인) | 1,314, 1.20 | 10분 | 5.06 ~ 5.82초 | 45초 | 11 | 393(0.9%) | 3 / 1,428 | 0.18% | 0 / 150 | 4 / 70 | 11.6% | 318ms, 2.6% |
+| 옛 1000, 400ms(실제 재현 확인) | 1,089, 1.09 | 5분 | 4.93 ~ 5.06초 | 60초 | 1,700 | 0 | 0 / 632(신청 5xx 51) | 0 | 0 / 150 | 1,716 / 58 | 0.64% | 587ms, 0% |
+
+- 읽는 법(표의 TLS 없는 점): 새 강도에서는 DB 새 연결 로그인 실패가 10분에 4건 안팎이고(옛 강도 5분에 1,716건), 풀은 상한 40 까지 늘어 빌리기 실패가 거의 없다. 피해는 링크 처리 능력과 부하기 가상 사용자 상한이 정하는 평형 지연으로 나고(p95 4~5초), 큐가 짧아 버림이 송신의 약 9~12% 로 늘며, 같은 흐름에서 거듭 버려진 요청 약 1% 가 재전송 대기로 10초를 넘긴다.
+- 판정 (a) success: 선다. 모든 점에서 첫 1분 안에 서고(45 ~ 75초), 주입 1분 뒤 모든 틱이 3000ms 위다(창 아래 끝 1.02 에서도 최소 4.14초). 평가자 재현(`/home/sjbang/tmp/claude-1008/s/308439890501/scratchpad/sim-rev-f82r-MKL1/`)도 같고, 모의는 실제 피해를 작게 그리는 쪽이라 실제에서 더 확실하다.
+- 판정 (b) abort: 모의로 정할 수 없다. 모든 점에서 틱 위상 150개 중 abort 0 이지만, 같은 모의가 옛 강도(1000, 400ms, 비 1.09)에서도 abort 0 을 냈고 실제 실행은 이 조건으로 중단됐다(거짓 음성). 평가자가 요청 바이트를 옛 실행 실측만큼(1.41배) 올린 스트레스 점에서도 옛 강도와 새 강도가 거의 같았다(p95 약 7.0~7.3초 대 7.3~7.9초, 틱 0 비율 0.47% 대 1.1%, 둘 다 abort 0/150). 그래서 abort 위험은 첫 녹화가 직접 잰다. tb-master 가 이 위험을 알고 녹화를 정한다(2026-12-24 결정).
+- 이 모의는 녹화 창 안에 104 에서 `heavy.sh`(CPU 2코어, nice 19)로 하나씩 돌았다. 104 부하 평균 약 40 이었고, 지연이 부풀었다면 나쁜 쪽이다.
+- preflight 통과율(조사 `f82r-intensity.md` 안 1, 119 ens20 60초 값이 새 창 1,122 ~ 1,232 kbit/s 안에 든 비율, 12-21 ~ 24 나흘 30분별, 한 번 잰 값): 16:00 0.80~0.90, 16:30 0.83~1.00, 17:00 0.73~1.00, 17:30 0.76~0.93, 18:00 0.83~1.00, 18:30 0.41~0.48. 탐침이 preflight 와 arm 에서 두 번 돌아 실제는 대략 제곱(16:00 ~ 18:30 약 0.53~1.00)이다. 17:05 에 거절된 1,176 kbit/s 는 새 제한의 107% 로 창 안이다. 평시가 하루 약 0.5% 씩 오르면 16~18시 비(지금 약 1.04~1.06)가 상한 1.12 에 닿기까지 약 12일이다(그 뒤 다시 본다).
+- 첫 실행 확인 항목(§9-5 와 함께 본다): WAS 의 pgjdbc 판(초기 SET 두 왕복 여부)과 db01 의 ssl 값, 'Connection attempt timed out' 줄 수(모의 10분에 TLS 없이 약 4, TLS 로그인이면 약 130~190), ens20 ifOutDiscards 가 송신의 약 10% 꼴로 오르는지, 부하기 창 기록의 시간 초과 수(모의 약 1%), WAS 핑 빠짐. abort 위험은 모의로 정하지 못했으므로 이 실행의 entry_status 틱 기록과 부하기 창 기록이 그 답이다.
+
+#### 처리량 결손 조사(평가 1회차 차단 4 의 (가), 45분 한도)
+
+옛 실행은 링크 약 1,000 kbit/s 에 약 55 iteration/s 로, 요청당 바이트가 주입 앞보다 약 1.45배였다(결손 약 28%). 원인 후보 하나를 찾았고, 처리량은 맞췄지만 abort 꼬리는 맞추지 못했다.
+
+- 119 라우터 카운터(`nms.interface.if_in_octets`, `if_out_octets`, rt-core01, 60초, 12-24 19:05 ~ 19:28 KST, 조회 스크립트 `/home/sjbang/tmp/claude-1008/s/308439890501/scratchpad/nmsrun.py`): 주입 앞 ens20 송신 약 1,095, ens19 수신(웹 → 라우터) 약 1,540, ens21 수신(DB → 라우터) 약 720, ens21 송신(라우터 → DB) 약 235 kbit/s. 주입 중(19:17, 19:18) ens20 송신 999, 990 으로 제한에 붙었고, ens19 수신은 처리량을 따라 1,027, 1,100 으로 줄었는데 ens21 수신은 716, 705 로 그대로였고 ens21 송신은 380, 377 로 약 145 kbit/s 늘었다. 곧 요청이 약 36% 줄 때 DB → WAS 바이트는 줄지 않았고 WAS → DB 바이트는 늘었다. 결손은 웹 요청 쪽이 아니라 DB 쪽 바이트에 있다. 새 연결 시도(로그인)가 두 방향 바이트를 다 늘리는 꼴과 맞는다.
+- 로그인이 그만큼 무거운 까닭(근거 있는 추정): 같은 설치 코드(`civil-petition/deploy/steps/db.sh:28` pg_createcluster)로 만든 S 테스트베드 dbsvr01 에서 `ssl = on` 과 snakeoil 인증서를 확인했고(설계 시트 F98-R §11, 2026-12-11 읽기 접속), F87-R 녹화 PostgreSQL 로그에 'SSL encryption' 과 'no encryption' 두 꼴이 남아 PgJDBC 기본 sslmode=prefer 가 TLS 를 먼저 쓴다. T 테스트베드 db01 의 `ssl` 값은 녹화 창이라 읽지 못했다(창 밖 확인). TLS 면 새 연결 하나에 SSLRequest 와 TLS 1.3 핸드셰이크(인증서 포함 서버 비행 약 1.8 KB, 세션 티켓)가 더해져 DB 쪽 패킷이 큐를 약 8번 지나고 DB → WAS 바이트가 약 3 KB 가 된다(TLS 없이 약 1.5 KB).
+- 모의에 TLS 로그인을 넣어(`EMU_LOGIN_TLS=1`: SSLRequest → 'S', ClientHello 320 B → 서버 비행 1,800 B, 첫 SASL 응답에 티켓 520 B, `grid_tls.sh`, `out/tls_*.judge`) 다시 돌렸다.
+
+| 점(TLS 로그인, SET 두 왕복) | 주입 앞 kbit/s, 비 | 측정 | p95(1분 뒤 최소 ~ 최대) | 처리량(요청/초) | 비정상 | 응답 없음 | 신청 0 / 신청 | 틱 0 비율 | abort 위상 | 로그인 실패 / 성공 | 버림 |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| 옛 1000, 400ms | 1,089, 1.09 | 5분 | 6.95 ~ 7.13초 | 51.9 | 36% | 0 | 0 / 508(신청 5xx 182) | 0 | 0 / 150 | 5,192 / 40 | 0.62% |
+| 새 1100, 100ms | 1,229, 1.12 | 10분 | 4.78 ~ 5.30초 | 78.4 | 1.0% | 353 | 2 / 1,456 | 0.10% | 0 / 150 | 132 / 70 | 10.2% |
+| 새 1100, 100ms | 1,169, 1.06 | 10분 | 4.19 ~ 4.74초 | 82.8 | 0.9% | 278 | 1 / 1,395 | 0.15% | 0 / 150 | 188 / 70 | 8.7% |
+
+- 읽기: TLS 로그인을 넣으면 옛 강도에서 처리량(51.9, 실제 약 55)과 요청당 바이트(약 19 kbit, 실제 약 18), 비정상 비율(36%, 실제 조회 비정상 0.21~0.29)이 실제 꼴에 가까워진다. 처리량 결손의 원인이 로그인 폭주 바이트라는 설명과 맞는다. 같은 모의에서 새 강도는 로그인 실패가 10분에 132~188건(옛 강도 5분에 5,192건)으로 폭주하지 않고 처리량이 남는다.
+- 그래도 (가)는 서지 않았다: TLS 를 넣은 옛 강도 점도 신청 응답 없음 0, abort 0/150 으로 실제(9틱 중 3틱 0, 중단)를 그리지 못했다(p95 약 7초, 실제 8.6~9.7초). 모의의 꼬리 부족은 처리량 결손 말고 다른 데(웹 작업자 줄의 실제 꼴, 부하기 쪽 연결 처리 같은 모의 밖 몫)에도 있다. 그래서 abort 위험은 여전히 모의로 정할 수 없다.
+- 풀리지 않은 질문: (1) T 테스트베드 db01 의 `ssl` 값과 WAS 의 pgjdbc 판(창 밖 읽기 확인, 아래 명령). (2) 옛 실행에서 신청 한 건이 10초를 넘긴 꼬리가 어디서 났는지(부하기 창 기록의 시간 초과와 web01 작업자 줄). (3) 처리량 결손 약 28% 중 로그인 바이트로 설명되지 않는 몫이 있는지.
+- 창 밖 확인 명령(모두 읽기, `bash ~/.claude/skills/testbed-scenario-create/scripts/when-outside-recording.sh` 로 감싼다, 66 경유): db01 `grep -n -E '^[[:space:]]*#?[[:space:]]*ssl' /etc/postgresql/16/main/postgresql.conf`, was01 `dpkg -s libpostgresql-jdbc-java | grep Version`, 부하기 VM `sudo grep -n "2026-12-24T10:1[5-9]" /var/lib/k6/k6-civil-petition-windows.jsonl`, web01 `grep -r MaxRequestWorkers /etc/apache2/`.
+
+### 9-0. 새 평시(2026-12-09, 상주 부하 올림 77bb1be 뒤) 다시 계산: 제한 400 → 1000 kbit/s (기록, 2026-12-24 부터 §9-00 이 정본)
+
+아래 §9-1 ~ §9-4 는 옛 평시(baseline 만, 피크 30 rps, ens20 바쁜 시간 약 424 kbit/s)로 계산한 기록이다. 이 절은 2026-12-09 ~ 24 의 정본이었고, 2026-12-24 부터 강도와 판정은 §9-00 이 정본이다(이 절의 모의는 DB 로그인을 실제와 다르게 두어 신청 응답 없음 0 을 예측했으나 실제 실행은 중단됐다).
 
 - 무엇이 바뀌었나: 상주 부하에 로그인 없는 조회 k6 시나리오 browse(접수번호 조회 45, 공개 검색 35, 구절 검색 15, 통계 5, 저점 10 ~ 피크 60 rps)가 더해졌다(합계 15 ~ 90 rps). 조회 응답과 그 DB 응답이 ens20 을 지나므로 ens20 송신이 약 2.9배가 됐다. 119 실측(12-09 14:40~16:40 KST, `nms.interface.if_out_octets` 60초 값, 조회 스크립트 `/home/sjbang/tmp/claude-1008/s/481730496879/scratchpad/fix02/nms.py`, 결과 `router-nms.txt`): k6 14시 반복(baseline 28 + browse 57 = 85 rps) 중앙 1,016k, 15시 반복(30 + 59) 1,056k, 16시 반복(30 + 60) 1,053k. 12-08 같은 시각 중앙 364k. 60초 값에는 폴링 간격 흔들림으로 보이는 약 1.2배 튐(앞 분이 빈 뒤의 값)이 10% 남짓 섞인다.
 - 옛 제한 400 이면 바쁜 시간 비가 약 2.6 이라 preflight(102~112%)가 바쁜 시간 내내 거절하고, 대신 수요가 400 근처인 한가한 시각(밤과 아침, 합계 약 30 rps 안팎)에 통과해 버린다. 그 시각은 부하가 작아 평형 지연이 크고 원래 설계한 "바쁜 시간 트래픽보다 조금 작은 제한"이 아니다. 그래서 제한을 옮긴다.

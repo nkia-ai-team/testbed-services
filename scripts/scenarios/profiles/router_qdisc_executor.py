@@ -56,9 +56,12 @@ CONTRACTS: dict[str, dict[str, Any]] = {
         "device": "ens20",
         # 2026-12-09: 400 → 1000. 상주 부하 올림(testbed-services 77bb1be) 뒤 바쁜 시간 ens20 송신이 약 1,050 kbit/s
         # (옛 약 424) 라 가장 바쁜 시간의 수요/제한 비를 다시 약 1.05 에 둔다(설계 시트 F82-R §9-0).
-        "rate_kbit": 1000,
+        # 2026-12-24: rate 1000 → 1100, latency 400 → 100(tb-master 승인 안 1, 설계 시트 F82-R §9-00). 평시가 올라
+        # (16~18시 약 1,140~1,160) 1000 이면 창 위로 거절되고, 가득 찬 큐 대기 약 0.66초가 DB 새 연결 로그인(DB 쪽 패킷
+        # 여러 번)을 pgjdbc loginTimeout 3초 밖으로 밀어 입구가 끊겼다(run F82-R-run-5c0bc5bf). 큐 대기를 약 0.34초로 줄인다.
+        "rate_kbit": 1100,
         "burst_kb": 32,
-        "latency_ms": 400,
+        "latency_ms": 100,
         "min_load_pct": 102,
         "max_load_pct": 112,
     },
