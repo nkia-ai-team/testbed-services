@@ -3,7 +3,7 @@
   "id": "F92-R",
   "slug": "f92-r-petition-sms-migration-lock-queue",
   "readiness": "ready",
-  "stage": "candidate",
+  "stage": "official",
   "authoritative_sources": {
     "catalog": "scripts/scenarios/catalog.json",
     "execution_matrix": "docs/spec-scenario-execution-matrix.md"
