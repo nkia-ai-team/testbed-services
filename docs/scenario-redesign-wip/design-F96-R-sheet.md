@@ -23,7 +23,7 @@ summary: SMS 전용 민원 포털(civil-petition-sms) DB 서버 dbsvr01 에서 �
 
 SMS 전용 민원 포털은 웹(websvr01), WAS 두 대(wassvr01, wassvr02), DB(dbsvr01) VM 이 한 업무망(192.168.131.0/24)에 있는 전통 3계층이고 SMS 에이전트로만 관제된다(syslog 전달, 라우터, NMS, DPM 없음). 부서 표 `department`(300행, 부서 이름)는 앱이 쓰지 않고 읽기만 하며, 그것을 가리키는 외래 키가 셋 있다(`petition.dept_id`, `app_user.dept_id`, `stats_dept_monthly.dept_id`). 지금 WAR 가 이 표를 부르는 문장은 둘이다: 접수번호 조회(`findByReceipt`, 부서 이름을 `JOIN department d`)와 부서별 통계(`departmentStats`, `JOIN department d`).
 
-운영자 sysop 이 dbsvr01 에서 다른 DB 에 돌리려던 부서 개편 마이그레이션의 첫 단계를 운영 포털 DB 에 친다(재구성, 어느 DB 를 뜻했는지는 데이터 밖): `sudo -u postgres psql -X -d petition -c "DROP TABLE department CASCADE"`. 표와 외래 키 셋이 한 번에 사라진다. 그 뒤 조회와 통계 문장마다 PostgreSQL 이 'relation "department" does not exist' 로 거절하고 앱이 몇 ms 안에 503 을 낸다. 민원 신청은 부서 번호만 넣고 그것을 확인하던 외래 키가 함께 사라져 계속 들어가고, 내 목록, 검색, 담당자 처리, 로그인은 그 표를 부르지 않는다. 약 10분 뒤 운영자가 변경 전에 떠 둔 사본으로 표를 되살리면 다음 요청부터 정상이다.
+운영자 sysop 이 dbsvr01 에서 다른 DB 에 돌리려던 부서 개편 마이그레이션의 첫 단계를 운영 포털 DB 에 친다(재구성, 어느 DB 를 뜻했는지는 데이터 밖): `sudo -u postgres psql -X -d petition -c 'DROP TABLE department CASCADE'`. 표와 외래 키 셋이 한 번에 사라진다. 그 뒤 조회와 통계 문장마다 PostgreSQL 이 'relation "department" does not exist' 로 거절하고 앱이 몇 ms 안에 503 을 낸다. 민원 신청은 부서 번호만 넣고 그것을 확인하던 외래 키가 함께 사라져 계속 들어가고, 내 목록, 검색, 담당자 처리, 로그인은 그 표를 부르지 않는다. 약 10분 뒤 운영자가 변경 전에 떠 둔 사본으로 표를 되살리면 다음 요청부터 정상이다.
 
 비유: 민원실 서류함을 정리하는 직원이 연습용 사무실에서 하려던 "부서 명단 서랍 비우기" 를 실제 민원실 서랍에 해 버렸다. 접수번호로 민원을 찾으면 담당 부서 이름을 명단에서 찾아 붙여야 하는데 명단이 없어 창구가 답을 못 하고, 명단이 필요 없는 접수와 목록 업무는 그대로 된다.
 
@@ -215,6 +215,8 @@ FROM (SELECT timestamp, remote_addr, remote_port, count() over (partition by tim
 6. DROP 이 바로 끝났는가: dbsvr01 서버 로그(로컬)의 'LOG: statement: DROP TABLE department CASCADE' 시각과 첫 없는 relation ERROR 시각의 차이. 몇 초를 넘으면 사람이 본다.
 7. 신청 비정상 비율이 장애 중 약 0 인지(외래 키가 함께 사라져 INSERT 가 되는지).
 8. cleanup 뒤 외래 키 셋이 검증된 채 돌아오고(실행기 state default) 다음 조회부터 200 인지, 검증에 걸린 시간.
+
+첫 녹화 결과(2026-12-24, F96-R-run-e7eedee1, 검증 `~/dev/testbed-ops/verifications/2026-12-24-1347-F96-R-run-e7eedee1.md`, 정식 승격 때 기록): 1번 운영자 sudo 줄은 `COMMAND=/usr/bin/psql -X -d petition -c 'DROP TABLE department CASCADE'`(작은따옴표, `USER=postgres`, TTY 있음)로 와서 §1, 정답지 description 과 injection_summary, 실행 매트릭스 행의 큰따옴표 표기를 작은따옴표로 맞췄다. cleanup 의 psql -f 줄도 왔다. 2번 사본은 되살림 psql -f 가 그 경로를 읽어 써진 것만 간접 확인(지워졌는지는 미확인). 3번 5xx 는 모두 조회와 부서 통계 두 경로의 503, 신청 5xx 0, 분당 1,921 ~ 2,062줄로 밀림 없음. 4번 실패 하나에 앱 로그 감시 줄 3줄, 두 WAS petition.log 감시가 64MB 뒤처짐 상한에 걸려 본문 약 03:51 ~ 03:58:31 UTC 를 건너뜀(건너뜀 WARN 각 1줄, 장애 첫 2분과 끝 25초는 남음). 5번 감시 둘(0fb375aa, d2063720)이 모두 119 에 줄을 보내 정답지 must_support 3, 4 와 distinguishing_evidence, root_cause.mechanism 의 '첫 실행에서 전달을 확인한다' 조건을 뺐다(범인과 인과는 그대로, 장부 §6). 6번 sudo DROP 줄 뒤 첫 없는 relation ERROR 까지 약 0.08초(서버 로컬 LOG 줄과는 대조하지 않음). 7번 신청 비정상 비율 장애 내내 0. 8번 되살린 뒤 다음 요청부터 200(외래 키 검증 상태는 119 에 없어 미확인).
 
 ## 10. 설계 원칙 §5 점검표
 
