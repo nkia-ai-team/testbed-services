@@ -3,7 +3,7 @@
   "id": "F96-H",
   "slug": "f96-h-civil-petition-sms-department-privileges-reconciled-away",
   "readiness": "ready",
-  "stage": "candidate",
+  "stage": "official",
   "authoritative_sources": {
     "catalog": "scripts/scenarios/catalog.json",
     "execution_matrix": "docs/spec-scenario-execution-matrix.md"
