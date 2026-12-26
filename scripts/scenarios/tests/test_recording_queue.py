@@ -129,7 +129,8 @@ class StageTests(unittest.TestCase):
         # 2026-12-25: 133 → 134. F92-R 정식 승격(녹화 case-f92-r-v4-7a221c2e).
         # 2026-12-25: 134 → 135. F97-R 정식 승격(녹화 case-f97-r-v4-63f448ec).
         # 2026-12-26: 135 → 136. F96-H 정식 승격(녹화 case-f96-h-v4-d1f543d5).
-        self.assertEqual(stages.count("official"), 136)
+        # 2026-12-26: 136 → 137. F88-P 정식 승격(녹화 case-f88-p-v4-28051f9b).
+        self.assertEqual(stages.count("official"), 137)
         # 2026-10-08: 후보 5종 중 F10-P, F15-R, F15-T2, F20-Q 를 폐기(정상 녹화 없음, 사용자 결정)해 F30-R 하나만 남았다.
         # 2026-10-08: 1 → 2. F32-R(food dispatch 배차 한도 설정 배포) 후보 추가.
         # 2026-10-08: 2 → 3. F33-R(food dispatches 인덱스 제거) 후보 추가.
@@ -344,7 +345,8 @@ class StageTests(unittest.TestCase):
         # 2026-12-25: 15 → 14. F92-R 정식 승격(녹화 case-f92-r-v4-7a221c2e).
         # 2026-12-25: 14 → 13. F97-R 정식 승격(녹화 case-f97-r-v4-63f448ec).
         # 2026-12-26: 13 → 12. F96-H 정식 승격(녹화 case-f96-h-v4-d1f543d5).
-        self.assertEqual(stages.count("candidate"), 12)
+        # 2026-12-26: 12 → 11. F88-P 정식 승격(녹화 case-f88-p-v4-28051f9b).
+        self.assertEqual(stages.count("candidate"), 11)
 
 
 class RecordingQueueTests(unittest.TestCase):

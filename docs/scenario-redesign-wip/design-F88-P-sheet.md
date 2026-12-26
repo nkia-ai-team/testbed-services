@@ -30,6 +30,8 @@ summary: 민원 포털(civil-petition, SMS + NMS 테스트베드) DB 서버 db01
 sudo -u postgres psql -X -d petition -c "SELECT pg_catalog.setval('public.petition_petition_id_seq', <가장 최근 petition_id - 100000>, true)"
 ```
 
+sudo 는 이 명령을 auth.log 와 syslog 의 COMMAND 줄에 `COMMAND=/usr/bin/psql -X -d petition -c 'SELECT pg_catalog.setval(\'public.petition_petition_id_seq\', <숫자>, true)'` 로 적는다(문장을 작은따옴표로 감싸고 안쪽 작은따옴표마다 앞에 백슬래시, 2026-12-26 첫 녹화 실측).
+
 그 순간부터 민원 생성기는 가장 최근 키보다 약 10만 뒤에 서서, 새 민원마다 이미 있는 키를 내준다. PostgreSQL 이 `duplicate key value violates unique constraint "petition_pkey"`(23505)로 INSERT 를 거절하고 트랜잭션이 되돌려져 앱이 'database access failed' ERROR 와 503 을 몇 ms 안에 낸다. 담당자 처리와 읽기는 같은 연결로 그대로 성공한다. 약 10분 뒤 운영자가 생성기를 원래 값(적어도 가장 최근 키)으로 다시 세우면 다음 신청부터 성공한다.
 
 비유: 민원실 접수 번호표 기계를 어제 아침 숫자로 되돌려 놓았다. 새로 오는 민원인마다 이미 접수 대장에 있는 번호를 받아, 창구는 "이미 있는 번호" 라며 접수를 받지 못한다. 이미 접수된 민원을 처리하는 담당자 창구와 조회 창구는 번호표 기계를 쓰지 않아 멀쩡하다.
@@ -105,7 +107,7 @@ sudo -u postgres psql -X -d petition -c "SELECT pg_catalog.setval('public.petiti
 - 계기(trigger_target_id): 근본과 같은 곳(db01 의 운영 작업)이라 비운다.
 - 부분 점수(partial): 증상을 낸 was01, was02, web01(서버 대상 번호 포함).
 - 원칙 6: INSERT 를 거절한 PostgreSQL 은 제약을 지켰을 뿐이고 오류를 낸 WAS 와 웹은 피해자다. 앱 코드, 설정, 부하는 평시 그대로다. 고쳐야 재발이 막히는 곳은 표 데이터와 어긋난 생성기 상태를 만든 운영자의 시퀀스 되돌림이다. 원본 사후 보고가 지목한 층위("the state of sequences would not be copied")와 같다.
-- 원칙 5: 정답은 관제 데이터로 나온다(ERROR 문구가 '민원 표 기본 키 중복' 을 말하고, 같은 때 운영자 sudo 줄이 그 표의 시퀀스에 setval 을 담는다). 생성기가 정확히 몇 키 뒤에 섰는지, 왜 그 덤프를 썼는지는 데이터 밖이라 beyond_data 에 둔다.
+- 원칙 5: 정답은 관제 데이터로 나온다(ERROR 문구가 '민원 표 기본 키 중복' 을 말하고, 같은 때 운영자 sudo 줄이 그 표의 시퀀스에 setval 을 담는다). 가장 최근 키 자체와 왜 그 덤프를 썼는지는 데이터 밖이라 beyond_data 에 둔다(생성기가 대략 몇 키 뒤에 섰는지는 주입과 cleanup 의 두 sudo 줄이 담은 setval 값으로 읽힌다, 2026-12-26 첫 녹화).
 
 ## 6. 감지, 피해 판정, RCA 증거
 
@@ -125,7 +127,7 @@ sudo -u postgres psql -X -d petition -c "SELECT pg_catalog.setval('public.petiti
 | 2. 어느 층이 실패하나 | was01, was02 앱 로그 감시 `5aad9fbb-…`, `e466fa3e-…`(ERROR) | 녹화가 없던 12-09 ERROR 0줄, WARN 은 was02 의 밤 배치 느린 요청 하루 2줄 안팎. 두 감시 모두 12-10, 12-11 에 ERROR 1만 5천 ~ 3만 9천 줄을 보냈다(전달 확인) | 'database access failed: org.postgresql.util.PSQLException: ERROR: duplicate key value violates unique constraint "petition_pkey"' 가 두 서버에서(예외 줄도 'Exception' 으로 함께 걸림) |
 | 3. DB 가 왜 거절하나 | db01 PostgreSQL 로그 감시 `17a5d386-…`(ERROR) | 12-09, 12-12 0줄. 12-08 ERROR 2(운영자 조회 오타), 12-10 FATAL 16(DB 멈춤 녹화의 'terminating connection due to administrator command', 'the database system is shutting down'), 12-11 FATAL 1('connection to client lost'): 이 감시의 119 전달이 12-10, 12-11 에도 확인된다 | 'petition_app@petition ERROR:  duplicate key value violates unique constraint "petition_pkey"' 가 신청을 따라(DETAIL 'Key (petition_id)=(N) already exists.' 와 STATEMENT 줄은 패턴 밖) |
 | 4. DB 가 죽거나 끊었나 | 같은 감시의 FATAL, `syslog_local` hostname db01(systemd 줄), `process_snapshot`, `host_connections` target db01 local_port 5432 | 녹화 없는 시각 FATAL 0. WAS 주소마다 ESTABLISHED 표본당 5 ~ 7.7(12-11 08시 ~ 12-12 04시 KST 시간별 평균, 최대 12) | 그대로(FATAL 없음, 연결 그대로, 풀 상한 40 쪽으로 늘지 않음). F89-R(연결 끊김, FATAL), F80-H(프로세스 사라짐)와 가르는 핵심 |
-| 5. 누가 무엇을 바꿨나 | db01 auth.log 감시 `0f14cf70-…`(WARN, sudo COMMAND), `syslog_local` hostname db01 app_name sudo | auth.log 감시 하루 187 ~ 263줄(12-08 ~ 12-11 KST), 그 가운데 psql 이 보이는 줄 0 ~ 26. syslog db01 sudo COMMAND 줄 하루 10 ~ 58, psql 줄 0 ~ 25, setval 을 담은 줄 0(12-08 ~ 12-11). 운영자 평시 꼴은 systemctl status, PostgreSQL 로그 tail, 행 수 세기 조회("COMMAND=/usr/bin/psql -d petition -XAtc 'SET log_min_duration_statement=-1; SELECT count(*) ...'", 12-09). 날마다 흔들려 정답지는 녹화 앞 구간 대비로 쓴다 | "sysop : TTY=pts/N ; PWD=/home/sysop ; USER=postgres ; COMMAND=/usr/bin/psql -X -d petition -c 'SELECT pg_catalog.setval(...public.petition_petition_id_seq..., <숫자>, true)'"(빈칸 든 인자를 작은따옴표로 감싸는 꼴, 안쪽 따옴표 꼴은 첫 실행에서 확인), 앞에 운영자 ssh 로그인 |
+| 5. 누가 무엇을 바꿨나 | db01 auth.log 감시 `0f14cf70-…`(WARN, sudo COMMAND), `syslog_local` hostname db01 app_name sudo | auth.log 감시 하루 187 ~ 263줄(12-08 ~ 12-11 KST), 그 가운데 psql 이 보이는 줄 0 ~ 26. syslog db01 sudo COMMAND 줄 하루 10 ~ 58, psql 줄 0 ~ 25, setval 을 담은 줄 0(12-08 ~ 12-11). 운영자 평시 꼴은 systemctl status, PostgreSQL 로그 tail, 행 수 세기 조회("COMMAND=/usr/bin/psql -d petition -XAtc 'SET log_min_duration_statement=-1; SELECT count(*) ...'", 12-09). 날마다 흔들려 정답지는 녹화 앞 구간 대비로 쓴다 | "sysop : TTY=pts/N ; PWD=/home/sysop ; USER=postgres ; COMMAND=/usr/bin/psql -X -d petition -c 'SELECT pg_catalog.setval(\'public.petition_petition_id_seq\', <숫자>, true)'"(빈칸 든 인자를 작은따옴표로 감싸고 안쪽 작은따옴표마다 앞에 백슬래시를 붙이는 꼴, 2026-12-26 첫 녹화 실측), 앞에 운영자 ssh 로그인 |
 | 6. 무엇이 되고 무엇이 안 되나 | 1 과 같은 접근 로그 감시의 경로별 5xx | 0 근처 | 신청만 5xx, 담당자 처리 POST 와 읽기는 이어지지 않음. 이것이 같은 db01 의 F38-P, F97-R(신청과 처리 모두 실패)과 가르는 근거다 |
 
 평시 잡음과 겹치는 말을 피한다: db01 에는 평시에도 운영자 로그인과 sudo psql 줄이 있다(점검 조회). 그래서 정답지는 "운영자 줄이 없다" 가 아니라 "setval 을 담은 줄" 로, "ERROR 가 없다" 가 아니라 "pre_window 에 없던 꼴" 로 쓴다. web01 5xx 도 평시에 한 줄씩 날 수 있어(WAS 재시작 순간 502) "신청 경로에 몰린다", "다른 경로에 이어지지 않는다" 로 쓴다. 러너 미끼(T 의 웹 설정 재적용이나 WAS WAR 재배포, 다른 도메인 재배포)가 녹화 중 다른 서버에 운영자 줄과 재시작 줄을 남길 수 있어, 정답지의 WAS 배제 문장은 "두 WAS 가 모두 신청만 실패하고 오류가 DB 쪽 기본 키 위반, DB 쪽 되돌림 줄 뒤 회복" 으로 쓴다. 라우터의 평시 짧은 거짓 DOWN 이 있어 망 배제는 "ens21 이 내려간 채로 있지 않음" 과 "같은 경로의 처리와 읽기 성공" 으로 쓴다. cleanup 은 운영자 세션이 되면 운영자 sudo setval 줄을 하나 더 남기고(세션이 실패했거나 가드가 되돌렸으면 sudo 줄이 없다, 정답지 must_support 7 이 조건으로 씀) ERROR, FATAL 은 남기지 않는다(root 가 되돌리는 길은 setpriv 라 sudo 줄도 남기지 않는다).
@@ -190,6 +192,8 @@ entry_status 는 부하기의 마지막 신청 상태이고(`scripts/scenarios/p
 4. 접근 로그 5xx 가 신청 경로에 몰리고 담당자 처리 POST 와 읽기 경로 5xx 가 평시 수준인지, 신청 비정상 비율이 1.0 근처인지.
 5. 연결 표본(WAS → 5432)과 postgres 프로세스가 그대로인지, PostgreSQL 로그 감시에 FATAL 이 없는지.
 6. cleanup 뒤 생성기가 가장 최근 키 앞에 서고 다음 신청부터 200 인지.
+
+첫 녹화 결과(2026-12-26, F88-P-run-28051f9b, 검증 `~/dev/testbed-ops/verifications/2026-12-26-1012-F88-P-run-28051f9b.md`, 정식 승격 때 기록): 여섯 항목과 운영자 세션 바로 끝남이 모두 설계대로 닫혔다. 1번 운영자 sudo 줄은 `COMMAND=/usr/bin/psql -X -d petition -c 'SELECT pg_catalog.setval(\'public.petition_petition_id_seq\', <숫자>, true)'`(USER=postgres, TTY 있음, 주입과 cleanup 두 줄 같은 꼴, 숫자 차 100,001)로 와서 §1, §7 과 정답지 must_support 1, 7, distinguishing_evidence, root_cause.mechanism(영문과 _ko)을 그 꼴로 맞췄다. 2번 PG 로그 감시 ERROR 전달 확인(505줄, DETAIL, STATEMENT 줄 없음)이라 accept 의 17a5d386 과 must_support 2 는 그대로다. 3번 실패 1건에 감시 줄 3줄, 분당 최대 114줄로 밀림 없음. 4번 5xx 는 신청 경로뿐(다른 경로 0), 5번 신청 비정상 비율 장애 중 1.0, 6번 cleanup 값이 주입 값 + 100,001 이고 cleanup 뒤 본문 시각 오류 줄 0. 운영자 세션은 sudo 줄 뒤 0.05 ~ 0.06초에 닫혔다(pager 수정 7af1c69). 두 sudo 줄의 숫자로 되돌린 키 수가 대략 읽혀 beyond_data 를 다듬었다. 강도 단 적용 기록 t1 은 preflight 15초 표본 때문에 setval 줄보다 약 17초 이르다.
 
 ### 9-5. 녹화 대기 큐를 hold 로 넣은 까닭
 
