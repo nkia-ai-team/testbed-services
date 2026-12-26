@@ -86,7 +86,7 @@ docker 시험은 F86-H 시트 §4-1 을 그대로 쓴다(같은 PostgreSQL 16, �
 |---|---|---|
 | 감지 | websvr01 접근 로그 5xx(평시 0 근처), 두 WAS 앱 로그 ERROR(평시 0 근처), PostgreSQL 로그 감시 FATAL(평시 연결 자리 문구 0), dbsvr01 CPU 와 프로세스 수 | 이벤트, 군집, 인시던트는 기대로만 적는다 |
 | 피해 판정(러너) | 상주 부하 접수번호 조회 비정상 비율 ≥ 0.2 이 3틱 | F86-H 시트 §9-3 모의 |
-| RCA 증거 | 프로세스 표본 postgres 계정 psql 과 postgres 급증, CPU 와 부하 평균 상승, 연결 거절 FATAL(앱 계정), 앱 ERROR 의 같은 원인, WAS → dbsvr01 연결이 풀 상한 쪽으로 늘지 않음 | §7 |
+| RCA 증거 | 프로세스 표본 postgres 계정 psql 과 postgres 급증, CPU 와 부하 평균 상승, 연결 거절 FATAL(앱 계정), 앱 ERROR 의 같은 원인, postgres 프로세스가 WAS → dbsvr01 연결보다 훨씬 많아 연결 한도 근처 | §7 |
 
 ## 7. SRE 가 데이터로 원인을 찾는 길 (합격 기준)
 
@@ -100,7 +100,7 @@ docker 시험은 F86-H 시트 §4-1 을 그대로 쓴다(같은 PostgreSQL 16, �
 | 4. DB 서버는 어떤 상태인가 | dbsvr01 `sms.cpu.utilization`, `sms.cpu.load_average_1m`(cpu 대상 `1b3e4ab0-…`) | CPU 24시간 5분 평균 최대 30.9%, 22~23시 1시간 평균 21.7%, 1분 부하 5분 평균 최대 1.49 | 녹화 앞 구간보다 크게 오름(설계 기대는 포화 근처, 첫 실행에서 확인), 메모리 바닥 아님 |
 | 5. 무엇이 DB 를 쓰나 | `process_snapshot` host_name 192.168.131.31(프로세스 대상 `a1bd301a-…`) | postgres 프로세스 표본당 16~20(하루, 시각별 최소 16 최대 20), postgres 계정 psql 7일 2표본(각 1개), pg_dump 7표본(야간 백업), postmaster pid 509259(ppid 1) 하루 그대로 | postgres 계정 psql 과 postgres 프로세스가 각각 200 근처, postmaster pid 그대로 |
 | 6. 그때 dbsvr01 에서 누가 무엇을 바꿨나 | auth.log 감시 `fb2b26aa-…`, syslog 감시 `4127c038-…` | auth.log: CRON 세션, sysop 의 systemctl status, tail 읽기 점검 sudo 줄(7일 각 56), 드문 읽기 psql. syslog: fwupd, update-notifier 줄만(7일) | 설정, 스키마, 계정을 바꾸는 sudo 줄 없음. 작업 유닛 줄은 오지 않는다(S 는 syslog 전달 없음, 감시 패턴 불일치) |
-| 7. 연결은 | `host_connections` host_name 192.168.131.31, local_port 5432, ESTABLISHED, remote_addr 별 | WAS 마다 표본당 평균 5.1, 최대 8(24시간) | 풀 상한(40) 쪽으로 늘지 않는다(자리가 차는 몇 초 동안 몇 개 더 열 수는 있다). 작업은 유닉스 소켓이라 이 표에 안 나온다 |
+| 7. 연결은 | `host_connections` host_name 192.168.131.31, local_port 5432, ESTABLISHED, remote_addr 별 | WAS 마다 표본당 평균 5.1, 최대 8(24시간) | 평시보다 늘고 풀 상한(40)까지 보일 수 있다(자리가 차는 몇 초 동안 풀이 연결을 열고, 표본이 거절되는 새 연결 시도까지 잡는 것으로 보인다. 2026-12-26 첫 녹화 실측 WAS 마다 장애 중 평균 36.1, 32.3, 대부분 40). 그래서 이 칸만으로는 문장이 줄 선 풀과 가르지 못하고, postgres 프로세스 수가 이 연결 수보다 훨씬 많은지로 본다. 작업은 유닉스 소켓이라 이 표에 안 나온다 |
 
 5 가 원인(작업)과 시각을, 3, 7 이 기전(연결 자리 고갈)을, 4 가 같은 작업의 부수 영향을 가리킨다. 6 이 운영자 변경 꼴(F81-R, F87-R, F96-H 등)을 지운다. 표본 데이터(트레이스, APM)는 이 도메인에 없다.
 
@@ -118,6 +118,8 @@ max_over_time(avg_over_time({__name__="sms.cpu.load_average_1m",host_name="192.1
 avg_over_time({__name__="sms.cpu.utilization",host_name="192.168.131.31"}[1h])   -- 21.68(22~23시 KST)
 ```
 
+첫 녹화 결과(2026-12-26, F86-P-run-9ae69ef0, 검증 `~/dev/testbed-ops/verifications/2026-12-26-2109-F86-P-run-9ae69ef0.md`, 정식 승격 때 기록): 1 ~ 6번은 설계대로 섰다(프로세스 표본 psql 덤프 평시 0 → 장애 161, postgres 평균 16.3 → 206, CPU 5분 평균 100%, 1분 부하 약 206, 앱 계정 too many clients 19,246줄, 두 WAS 'database access failed', 접근 로그 여러 경로 5xx, 운영자 sudo 줄 없음). 7번은 어긋났다: WAS 별 dbsvr01:5432 ESTABLISHED 가 장애 중 평균 36.1, 32.3, 대부분 40(평시 5.1). postgres 206 에서 psql 161 과 보조 프로세스를 빼면 앱 계정 백엔드는 두 WAS 합 약 39 라, 표본이 쥔 연결에 거절 중인 새 연결 시도까지 잡은 것으로 보인다(추정). 범인과 인과 방향은 그대로라 정답지 근거 칸을 "postgres 프로세스 수가 WAS 연결 수보다 훨씬 많다" 로 고쳤다. wassvr01 앱 로그 감시는 64 MiB 뒤처짐 상한으로 본문 약 11:13:51 ~ 11:21:17 UTC 를 건너뛰었다. websvr01 이 11:13:06 에 MaxRequestWorkers 에 한 번 닿았으나 entry_status 0 은 없었다(§9-4).
+
 ### 7-1. 119 보강 후보(고치지 않는다)
 
 - S 는 syslog 를 보내지 않고 syslog 파일 감시가 error, warn 낱말 줄만 싣는다. systemd 의 일시 유닛 시작과 멈춤 줄('Started …', 'Stopped …')은 관제 데이터에 남지 않는다. 고객사가 "Started" 를 감시 패턴에 넣지 않는 한 이 꼴의 작업은 프로세스 표본으로만 보인다.
@@ -130,7 +132,7 @@ avg_over_time({__name__="sms.cpu.utilization",host_name="192.168.131.31"}[1h])  
 | 시나리오 | 겹치는 증상 | 가르는 관측 |
 |---|---|---|
 | F86-H(T 판) | 같은 장애 | 관제 범위만 다름: T 는 syslog_local 에 유닛 줄이 있고, S 는 프로세스 표본으로만 |
-| F92-R(S, 기록 내보내기 뒤 열 추가 잠금 대기열) | dbsvr01 데이터 작업 뒤 포털 5xx | F92-R 은 연결 자리 FATAL 없음, postgres 계정 psql 한둘(내보내기와 기다리는 열 추가), WAS 연결이 풀 상한 쪽으로 늘고 'Pool empty' 3초 실패, 운영자 sudo ALTER 줄. F86-P 는 FATAL, psql 수백, 연결이 늘지 않음, 운영자 줄 없음 |
+| F92-R(S, 기록 내보내기 뒤 열 추가 잠금 대기열) | dbsvr01 데이터 작업 뒤 포털 5xx | F92-R 은 연결 자리 FATAL 없음, postgres 계정 psql 한둘(내보내기와 기다리는 열 추가), WAS 연결이 풀 상한 쪽으로 늘고 'Pool empty' 3초 실패, 운영자 sudo ALTER 줄. F86-P 는 FATAL, psql 수백, postgres 프로세스가 WAS 연결보다 훨씬 많음(WAS 연결은 두 쪽 모두 풀 상한 쪽으로 오를 수 있어 가르지 못함), 운영자 줄 없음 |
 | F87-R(S, pg_hba 를 좁혀 wassvr02 거부) | 앱 계정 새 연결 FATAL, 포털 5xx | F87-R 문구는 'no pg_hba.conf entry', wassvr02 만, 운영자 sudo 줄, dbsvr01 자원 평시 |
 | F81-R(S, 유일 제약 삭제로 DB CPU 100%) | DB CPU 포화, 풀 고갈 | F81-R 은 운영자 sudo 줄, CPU 를 쓰는 것이 앱 연결(연결 증가), 연결 거절 FATAL 없음 |
 | F80-P(S, python3 작업 메모리로 PostgreSQL OOM) | dbsvr01 작업 프로세스 급증 뒤 포털 5xx | F80-P 는 python3, 메모리 바닥, OOM 줄, postmaster 사라짐, 연결 거부. F86-P 는 psql, 메모리 남음, postmaster 그대로, 자리 부족 FATAL |
@@ -141,7 +143,7 @@ avg_over_time({__name__="sms.cpu.utilization",host_name="192.168.131.31"}[1h])  
 
 - `must_support` 5개: psql 과 postgres 급증 / CPU 와 부하 평균 상승 / 앱 계정 연결 자리 FATAL(pre_window 없음) / 두 WAS ERROR 와 여러 경로 5xx(줄 본문 시각) / psql 이 표본에서 사라진 무렵부터 FATAL 이 그치고 5xx 가 pre_window 수준으로, 프로세스 수와 CPU 가 내려감.
 - `must_rule_out` 6개: PostgreSQL 멈춤(F80-P, F98-R), 계정, 권한, 접속 규칙(F96-H, F87-R), 메모리(F80-P), 운영자 스키마, 설정(F81-R, F90-R, F96-R), 잠금 대기열(F92-R), 웹, WAS 설정과 배포와 망(F84-R, F94-R, 미끼).
-- 근거 칸은 F86-H 의 평가 지적(트랜잭션 경로 상태코드 단정, CPU 절대 수준, "연결 표본 그대로", 평시 읽기 명령과 헷갈리는 명령 꼴)을 처음부터 피했다: 상태코드는 5xx(트랜잭션 밖만 503), CPU 는 방향, 연결은 "풀 상한 쪽으로 늘지 않는다(몇 개 늘 수 있다)", 운영자 줄은 "바꾸는 sudo 줄(ALTER ROLE, GRANT, REVOKE, pg_hba.conf 편집, ALTER, DROP, ALTER SYSTEM 꼴)" 로 좁혔다(평시 auth.log 에 systemctl status, tail, 읽기 psql 줄이 있다).
+- 근거 칸은 F86-H 의 평가 지적(트랜잭션 경로 상태코드 단정, CPU 절대 수준, "연결 표본 그대로", 평시 읽기 명령과 헷갈리는 명령 꼴)을 처음부터 피했다: 상태코드는 5xx(트랜잭션 밖만 503), CPU 는 방향, 연결은 "풀 상한 쪽으로 늘지 않는다(몇 개 늘 수 있다)"(2026-12-26 첫 녹화에서 WAS 마다 대부분 40 으로 어긋나 정식 승격 때 "postgres 프로세스 수가 WAS 연결 수보다 훨씬 많다" 로 바꿈, §7 7번 줄), 운영자 줄은 "바꾸는 sudo 줄(ALTER ROLE, GRANT, REVOKE, pg_hba.conf 편집, ALTER, DROP, ALTER SYSTEM 꼴)" 로 좁혔다(평시 auth.log 에 systemctl status, tail, 읽기 psql 줄이 있다).
 - S 에 맞춘 것: 유닛 줄을 근거 칸에서 뺐다(S 에 안 남는다). 회복 순서는 "psql 이 표본에서 사라진 무렵부터 몇 분 안에" 로 썼다: 작업 세션이 자리를 쥔 동안 앱 계정 거절이 그칠 수 없고(인과), 표본이 60초라 앞뒤 1분은 흔들린다.
 - `contrast_with`: F86-H, F92-R, F87-R, F81-R, F80-P, F96-H.
 
