@@ -169,8 +169,12 @@ class TimingContracts(unittest.TestCase):
 # watch tail still fits in the 30-minute cool-down (design sheet §9-2).
 # F86-H (2026-12-21): 21:14, so that the fault and its recovery check (about 26m45s from the injection, the loadgen
 # rerun gate's span) end before the 21:41 load iteration lowers the rate under 75% of the day's shape (design sheet §9-2).
-# F86-P (2026-12-21): 21:14, F86-H's window on S (same job, same load shape; S iteration xx:41:16, the cap still ends the
-# recovery check before 21:41:16).
+# F86-H (2026-12-26, two recordings at the same level): 21:14 -> 20:14. The share of failed lookups follows the load (tick
+# median 0.14 at 85%, 0.23 at 100%), so the fault and its recovery check now end before the 20:41 iteration lowers the
+# rate under 85% of the day's shape (design sheet §14).
+# F86-P (2026-12-21): 21:14, the window F86-H had on T until 2026-12-26 (same job, same load shape; S iteration xx:41:16,
+# the cap still ends the recovery check before 21:41:16). F86-H's window is 13:45-20:14 since 2026-12-26 and F86-P keeps
+# 21:14 (tb-master decision 2026-12-26: the pair comparison purpose was dropped, so the pair windows may differ).
 # F94-P (2026-12-22): 23:00, so that the fault (at most 20m) and its recovery check end inside the 22:41 load iteration (50% of
 # the day's shape) and every start sits at 25% or more of the day's shape, where the breaker trips fast enough (design
 # sheet §9-2; F94-R's queue note window KST 09-23 on S).
@@ -187,7 +191,7 @@ class TimingContracts(unittest.TestCase):
 # Cap 06:37 - 20m (max_injection_duration) - 10m (recovery timeout) - 2m margin; the run has no long probe.
 EXPECTED_START_CAPS = {"F72-H": "06:05", "F81-R": "06:40", "F86-R": "06:14", "F92-R": "07:00", "F97-R": "23:39",
                        "F98-R": "23:39", "F88-P": "23:39", "F90-R": "23:39", "F96-R": "23:39",
-                       "F96-H": "10:00", "F86-H": "21:14", "F86-P": "21:14", "F94-P": "23:00",
+                       "F96-H": "10:00", "F86-H": "20:14", "F86-P": "21:14", "F94-P": "23:00",
                        "F80-Q": "23:39", "F39-Q": "10:05"}
 # Start-time floor (2026-12-10): the start of each allowed fault interval (queue note, design sheet): F92-R 05:10 (sheet
 # §9-2, after the 02:20-05:00 archive batch), F81-R 05:40 (sheet §0, after the 4 am k6 iteration that ends about 05:37),
@@ -199,7 +203,10 @@ EXPECTED_START_CAPS = {"F72-H": "06:05", "F81-R": "06:40", "F86-R": "06:14", "F9
 # F96-H (2026-12-12): 05:00, the end of the night batches (window 05:00-10:00 with the cap above).
 # F86-H (2026-12-21): 12:45, after the 12:41 load iteration whose rate (75% of the day's shape) lets the job's slot fill
 # fail lookups over the success threshold (design sheet §9-2, §9-3).
-# F86-P (2026-12-21): 12:45, F86-H's floor on S (after the 12:41:16 iteration).
+# F86-H (2026-12-26): 12:45 -> 13:45, after the 13:41 iteration (85% of the day's shape), the lowest rate a recording has
+# shown to keep failed lookups over the success threshold 0.1 (design sheet §14).
+# F86-P (2026-12-21): 12:45, the floor F86-H had on T until 2026-12-26 (after the 12:41:16 iteration on S). F86-H's floor
+# is 13:45 since 2026-12-26 and F86-P keeps 12:45 (tb-master decision 2026-12-26: the pair comparison purpose was dropped).
 # F94-P (2026-12-22): 09:00, after the 08:41 load iteration (25% of the day's shape, baseline 11 + read 23 rps).
 # F39-Q (2026-12-23): 07:30, after the night jobs and the dawn recording window other scenarios use (05:10-07:20), as
 # F80-Q; the damage does not depend on the load (every /petition/ request goes to the address with no server).
@@ -213,7 +220,7 @@ EXPECTED_START_CAPS = {"F72-H": "06:05", "F81-R": "06:40", "F86-R": "06:14", "F9
 # iteration start, and the operator loadgen rerun gate (2 min margins) holds an injection that would contain it.
 EXPECTED_START_FLOORS = {"F72-H": "05:40", "F81-R": "05:40", "F86-R": "05:40", "F92-R": "05:10", "F97-R": "05:00",
                          "F98-R": "05:00", "F88-P": "05:00", "F90-R": "05:00", "F96-R": "05:00",
-                         "F96-H": "05:00", "F86-H": "12:45", "F86-P": "12:45", "F94-P": "09:00",
+                         "F96-H": "05:00", "F86-H": "13:45", "F86-P": "12:45", "F94-P": "09:00",
                          "F80-Q": "07:30", "F39-Q": "07:30"}
 KST = timezone(timedelta(hours=9))
 
