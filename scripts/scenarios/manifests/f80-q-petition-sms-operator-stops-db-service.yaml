@@ -3,7 +3,7 @@
   "id": "F80-Q",
   "slug": "f80-q-petition-sms-operator-stops-db-service",
   "readiness": "ready",
-  "stage": "candidate",
+  "stage": "official",
   "authoritative_sources": {
     "catalog": "scripts/scenarios/catalog.json",
     "execution_matrix": "docs/spec-scenario-execution-matrix.md"
