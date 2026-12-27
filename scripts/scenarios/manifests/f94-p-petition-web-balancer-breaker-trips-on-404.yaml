@@ -3,7 +3,7 @@
   "id": "F94-P",
   "slug": "f94-p-petition-web-balancer-breaker-trips-on-404",
   "readiness": "ready",
-  "stage": "candidate",
+  "stage": "official",
   "authoritative_sources": {
     "catalog": "scripts/scenarios/catalog.json",
     "execution_matrix": "docs/spec-scenario-execution-matrix.md"
