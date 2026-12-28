@@ -149,6 +149,10 @@ WHERE toYYYYMM(received_at) >= 202611 AND received_at > now() - INTERVAL 7 DAY A
 
 이 절이 강도와 판정의 정본이다. §9-0 은 2026-12-09 ~ 24 의 기록이다. tb-master 가 12-09 규칙(범인과 인과 방향이 그대로인 고침) 안에서 승인했다. 조사 전문은 `~/dev/testbed-ops/create-runs/handoff/f82r-intensity.md`, 이 고침의 보고는 `~/dev/testbed-ops/create-runs/handoff/f82r-fix.md`.
 
+- 2026-12-28 사용자 결정(tb-master 전달): preflight 탐침 6초 → 60초(`router_qdisc_executor.py` PROBE_SECONDS). 제한 1100 kbit/s, latency 100ms, burst 32kb, 창 102~112% 는 그대로. 근거(tb-master 실측): 119 ens20 if_out_octets 60초 값이 12-22~27 16:00~18:30 KST 중앙 1,148~1,164 kbit/s(오르는 중), 1100 기준 창 안 비율 86~94%. 12-25 17:06 탐침은 1,102 kbit/s(제한의 100%, 창 아래)로 거절했지만 그때 SNMP 60초 값은 1,110~1,224 로 대부분 창 안이었다. 거절 원인은 6초 tx_bytes 차이 한 번의 잡음이다. 창을 60초 값으로 정했으니 탐침도 같은 잣대로 맞춘다. 범인, 인과 방향, 정답 위치는 그대로. 탐침은 preflight 와 run(arm 앞 check) 두 번 돌고, run 의 applied_at 은 탐침 앞에 찍혀 실제 tc 가 들어가는 시각보다 약 60초 이르다(전 약 6초). 정답지 injection_summary(영문, 해시 대상)와 _ko, story_ko 의 '6초' 를 '60초' 로 고쳤다(장부 §6). 보고 `~/dev/testbed-ops/create-runs/handoff/f82r-probe.md`.
+- 2026-12-28 t0: 녹화 t0(applied_at)는 run 호출 앞에 찍히고 실제 tc 는 run 안 탐침 뒤에 들어가므로, t0 뒤 약 60초는 탐침 시간이라 평시다(전 약 6초). applied_at 을 옮기는 실행기 변경은 하지 않는다(사용자, tb-master 결정). 검증의 주입 시작은 §9-5 대로 syslog 의 tc COMMAND 줄 시각으로 잡는다.
+- 2026-12-28 §6-2 예외: `docs/spec-testbed-vm-3tier.md` §6-2 프로세스 표본 행의 '원격 호출 하나를 10초 안에' 를 F82-R 60초 탐침만 이번에 예외로 인정한다(사용자 결정 12-28 11:3x KST). 근거 셋: (a) rt-core01 은 nms/snmp(인터페이스, CPU, 메모리, 망)만 수집하고 프로세스 수집은 0 이다(평가 review-f82rp-a 확인: process_snapshot 7일 라우터 행 0건, sms.process 호스트에 라우터 없음). (b) sudo syslog 줄 수는 6초 때와 같다(탐침 길이는 stdin 의 set -- 줄로만 간다). (c) 선례: vmdb 탐침 15초(F92-R 등), 30초(F86-R PIN_PROBE_SECONDS). §6-2 문서는 고치지 않는다. 짧은 호출 두 번(읽기, 러너 쪽 대기, 다시 읽기) 꼴은 범위 밖이다. 라우터에 프로세스 수집을 붙이면 이 예외를 다시 본다.
+
 - 무엇이 일어났나(12-24 19:15 KST 실행 `F82-R-run-5c0bc5bf`, 주입 직전 ens20 약 1,080~1,104 kbit/s, 제한 1000 의 108~110%): entry_status(마지막 신청 한 건의 상태, `loadgen_monitor.py` 122-125)가 9틱 중 3틱 0 이었고 2틱 연속에서 중단됐다. 큐 버림은 거의 없었고(60초 한 점 2/s) 피해는 큐 대기에서 났다: WAS 가 DB 새 연결을 맺을 때 DB 쪽 패킷(SYN-ACK, SCRAM 세 번, pgjdbc 초기 SET: WAS 판 확인 전)이 ens20 큐(가득 차면 약 0.66초)를 여러 번 지나 pgjdbc loginTimeout 3초를 넘겼다('Connection attempt timed out' 을 담은 줄이 119 로그 감시에 10:14~10:25Z was01 2,053줄, was02 1,504줄(스택 줄 포함), 'database access failed' ERROR 는 was01 1,004줄, was02 730줄). 503 이 쏟아지고 WAS 처리 시간이 늘어 web01 Apache 작업자 150 이 찼고(AH00484), 처리량 85 → 55 rps, p95 8.6~9.7초로 부하기 10초 상한 밑에 붙었다. §9-0 모의는 로그인을 연결 3초와 로그인 2왕복 3초로 따로 두어 이 사슬을 그리지 못했다.
 - 평시도 올랐다: ens20 16~18시 60초 값 중앙 약 1,136~1,163 kbit/s(12-21 ~ 24 나흘, 12-14 뒤 하루 약 0.5%). 제한 1000 이면 비 1.14~1.16 으로 preflight 상한 112% 위라 17:05 시도가 거절됐다.
 - 바꾼 것: `rate_kbit 1100`, `latency_ms 100`. `burst_kb 32`, `min_load_pct 102`, `max_load_pct 112`, 시작 창 KST 16:00~18:30, abort, success, must_rule_out, recovery 는 그대로. 운영자 명령은 `sudo tc qdisc add dev ens20 root handle 1: tbf rate 1100kbit burst 32kb latency 100ms`.
@@ -298,8 +302,10 @@ WHERE toYYYYMM(received_at) >= 202611 AND received_at > now() - INTERVAL 7 DAY A
 - 시각(예상, §9 계산): t0 운영자 로그인과 tc(몇 초) → 몇십 초 안에 큐 넘침과 풀 참 → 3틱 뒤 success → t0 + 10분 cleanup 운영자 로그인과 `tc qdisc del` → 몇 초 안에 밀린 것이 빠지고 p95 회복.
 - 안전: 바꾸는 것은 ens20 root qdisc 하나(실행기가 하위 NIC 만 허용, 상향 ens18 과 관리 ens22 거절). 관리 NIC 로 하는 cleanup 은 막히지 않는다. 라우터 자기 되돌림 가드(U8)가 운영자 명령보다 먼저 걸린다(되돌림은 ens20 의 handle 1: tbf root 만 지움, 남의 root 는 안 건드림).
 
-### 9-5. 첫 실행 확인 항목 (아직 실측 없음)
+### 9-5. 첫 실행 확인 항목 (2026-11-27 기록, 지금 강도와 탐침은 §9-00)
 
+- (2026-12-28 검증 메모) 주입 시작 = 라우터 syslog 의 sudo tc COMMAND 줄 시각. t0(applied_at) 뒤 약 60초는 탐침 시간이라 평시이므로 must_support 3(주입 동안 if_out_octets 평평) 등은 그 줄 시각부터 읽는다.
+- (2026-12-28) 첫 실행 기록에서 preflight 와 arm 이 각각 약 60초 걸렸는지 본다.
 - (새 평시, §9-0) preflight 가 적는 ens20 kbit/s 와 % 가 제한 1000 의 창 안인지, 그때 p95 가 모의대로 4~5초인지. 5xx 와 풀 빌리기 실패 ERROR 가 실제로 나는지(모의는 비 1.05 에서 0), db01 쪽 WAS 출발 5432 연결이 늘어나는지(연결 표본), browse 반복 건너뜀과 달성 rps.
 
 - 3초 설정이 두 WAS 에 적용됐는지(옛 10초면 풀 기다림이 부하기 시간 제한과 같아져 응답 없음이 늘고 중단 위험).
@@ -345,7 +351,7 @@ WHERE toYYYYMM(received_at) >= 202611 AND received_at > now() - INTERVAL 7 DAY A
 
 ## 12. 이번에 바꾼 부분 (지휘 세션 검토)
 
-1. `router_qdisc_executor.py`: 새 모드 `operator-rate`(파라미터 host, node, mode, device, rate_kbit, burst_kb, latency_ms, min_load_pct, max_load_pct). 운영자 경로(`vm.operator_dispatch`, OPERATOR_FUNCTIONS), preflight 의 송신량 창 검사(`/proc/net/dev` tx 바이트 6초), 가드 되돌림은 handle 1: tbf root 만, cleanup 은 운영자 `tc qdisc del` 뒤 root 가 남은 것. 기존 모드(rate, netem)는 그대로(기존 시험 통과). 첫 계약 F82-R. `registry/profiles.json` router.qdisc 를 live_supported true, 같은 계약으로.
+1. `router_qdisc_executor.py`: 새 모드 `operator-rate`(파라미터 host, node, mode, device, rate_kbit, burst_kb, latency_ms, min_load_pct, max_load_pct). 운영자 경로(`vm.operator_dispatch`, OPERATOR_FUNCTIONS), preflight 의 송신량 창 검사(`/proc/net/dev` tx 바이트 6초(2026-12-28 부터 60초, §9-00)), 가드 되돌림은 handle 1: tbf root 만, cleanup 은 운영자 `tc qdisc del` 뒤 root 가 남은 것. 기존 모드(rate, netem)는 그대로(기존 시험 통과). 첫 계약 F82-R. `registry/profiles.json` router.qdisc 를 live_supported true, 같은 계약으로.
 2. 시험(`tests/test_ready_profile_executors.py`): `test_router_rate_limit_goes_the_operator_way_inside_its_load_window`(실제 커널 이름공간의 veth 와 UDP 흐름으로 창 아래, 위 거절과 통과, 운영자 로그인과 sudo 줄, 멱등, 운영자 cleanup, 운영자 없는 cleanup, 가드 되돌림, 남의 root 보존), `test_router_rate_limit_parameters`. NodeGuardTests 의 router.qdisc 견본을 USED_NODE_SAMPLES 로 옮김, 시험 도구 시험의 "계약 없음" 단정을 "계약은 F82-R 뿐"으로. 라이브 프로파일 목록, 개수 핀, 끝 순서 고정 목록.
 3. `generate-manifests.py`: router.qdisc 의 preflight 를 network-oob-recovery 로.
 4. 새 관측 `loadgen.http_p95_ms`: testbed-services `registry/queries.json` 와 러너 `backend/app/observation_queries.json`(selector `http.p95.ms`), 러너 `backend/app/live_probes.py` LOADGEN_FIELDS 에 `http_p95_ms`. 부하 모니터는 이미 civil-petition 에서 `--http-summary` 로 `http_p95_ms` 를 싣는다(`civil-petition/deploy/templates/loadgen/loadgen.service`). 러너 저장소는 커밋하지 않았고 러너 재빌드가 필요하다.

@@ -27,7 +27,7 @@ through the operator path (design 6-1 change cause, 6-2 Q35). The operator logs 
 qdisc on the NIC with `sudo tc qdisc add dev <nic> root handle 1: tbf rate <r>kbit burst <b>kb latency <l>ms`; the sudo
 COMMAND= line (TTY=pts/N) in the router's syslog is the change's own trace, and the queue's overflow drops reach the
 NIC's ifOutDiscards through the router's helper (decision 4). Preflight measures what the NIC sends now (its transmit
-byte counter over a few seconds) and refuses unless that is between the contract's percents of the limit (principle 9):
+byte counter over 60 seconds) and refuses unless that is between the contract's percents of the limit (principle 9):
 below, the limit holds every packet and nobody notices; far above, the queue stalls the link the way a cut cable does
 and the portal's requests wait out the load generator instead of failing in the application. The guard is armed
 before the operator types (its undo deletes exactly a tbf root with handle 1:); cleanup has the operator delete the
@@ -70,8 +70,8 @@ KEYS = {"host", "node", "device", "kind", "delay_ms", "jitter_ms", "loss_percent
 ROOT_HANDLE = "1a7e"
 OPERATOR_KEYS = {"host", "node", "mode", "device", "rate_kbit", "burst_kb", "latency_ms", "min_load_pct", "max_load_pct"}
 MODES = ("operator-rate",)
-# Seconds the preflight reads the NIC's transmit counter (a remote call stays within the 10 s of design 6-2).
-PROBE_SECONDS = 6
+# Seconds the preflight reads the NIC's transmit counter: the 60 s span of the SNMP value the load window was set from.
+PROBE_SECONDS = 60  # 2026-12-28 user decision, was 6 (one 6 s difference was noise; design sheet F82-R §9-00)
 
 
 def check_operator_rate(p: dict[str, Any]) -> list[str]:

@@ -6136,6 +6136,12 @@ kill $server
                  ">/dev/null 2>&1 &")
         shell = vm_sandbox.NetnsShell(self.tmp, self.env, setup)
         call = lambda action, p=params: vm_sandbox.runner_call(router, "router.qdisc", p, action, self.env, shell=shell)  # noqa: E731
+        # The contract's probe is 60 s since 2026-12-28 (test_router_rate_limit_parameters pins it). Six probes of 60 s
+        # would pass runner_call's 120 s bound only one at a time and make this test six minutes; the window logic and
+        # every path below are the same at the old 6 s, so the probe is 6 s here.
+        probe = unittest.mock.patch.object(router, "PROBE_SECONDS", 6)
+        probe.start()
+        self.addCleanup(probe.stop)
         try:
             vm_sandbox.master(self.tmp, "192.168.127.2")
             rc, _, err = call("preflight", dict(params, min_load_pct=400))
@@ -6202,6 +6208,10 @@ kill $server
         contract = router.CONTRACTS["F82-R"]
         self.assertEqual(router.check_parameters(contract)[0], "ens20")
         self.assertEqual(router.check_parameters(contract)[-1], str(router.PROBE_SECONDS))
+        # 2026-12-28 user decision: the preflight reads ens20 for 60 s, the span of the SNMP 60 s value the 102~112 %
+        # window was set from (a single 6 s difference refused 1102 kbit/s on 12-25 while the SNMP 60 s values sat inside).
+        self.assertEqual(router.PROBE_SECONDS, 60)
+        self.assertEqual(router.check_parameters(contract)[-1], "60")
         # The raw mode's parameters and arguments are as before.
         self.assertEqual(router.check_parameters(self.params("router.qdisc")),
                          ["ens20", "rate", "0", "0", "0", "2000", "32", "50"])
