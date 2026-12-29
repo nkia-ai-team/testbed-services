@@ -6150,12 +6150,36 @@ kill $server
             rc, _, err = call("preflight", dict(params, rate_kbit=64, max_load_pct=100))
             self.assertEqual(rc, 1)
             self.assertIn("would stall the link now", err)
+            started = time.monotonic()
             rc, _, err = call("preflight")
             self.assertEqual(rc, 0, err)
+            # Preflight reads the counter for the whole probe (outside the runner's coordinator lock).
+            self.assertGreaterEqual(time.monotonic() - started, router.PROBE_SECONDS)
             self.assertRegex(err, r"ens20 sends \d+ kbit/s now, \d+ % of the 300 kbit/s limit \(window 100 to 400 %\)")
             self.assertFalse([l for l in vm_sandbox.logged(self.tmp, "ssh-log") if l.startswith("login ")])
-            rc, _, err = call("run")
+            # Run's arm still checks the operator's home before it arms (only the probe is left out): without it run is
+            # refused, nothing is armed and the operator never logs in.
+            home = Path(self.env["OPS_HOME"])
+            home.rename(home.with_name(home.name + ".away"))
+            try:
+                rc, _, err = call("run")
+            finally:
+                home.with_name(home.name + ".away").rename(home)
+            self.assertEqual(rc, 1, err)
+            self.assertIn("no home for sysop", err)
+            self.assertFalse((Path(self.env["OPSJOB_STATE_ROOT"]) / "queue-ens20.undo").exists())
+            self.assertNotIn("tbf", shell.run("tc qdisc show dev ens20 root\n")[1])
+            self.assertFalse([l for l in vm_sandbox.logged(self.tmp, "ssh-log") if l.startswith("login ")])
+            # Run's arm does not read it again (2026-12-29): run holds the runner's coordinator lock and the lease is
+            # 30 s; the arm's 60 s probe expired it and the cleanup that followed was refused (F82-R-run-48c2c1cf).
+            # At the contract's real 60 s a probing arm would take a minute; run must end well inside the lease.
+            with unittest.mock.patch.object(router, "PROBE_SECONDS", 60):
+                started = time.monotonic()
+                rc, _, err = call("run")
+                elapsed = time.monotonic() - started
             self.assertEqual(rc, 0, err)
+            self.assertLess(elapsed, 30, err)
+            self.assertNotIn("kbit/s now", err)
             logins = [l for l in vm_sandbox.logged(self.tmp, "ssh-log") if l.startswith("login ")]
             self.assertEqual(len(logins), 1)
             self.assertTrue(logins[0].startswith("login sysop@192.168.127.2 bind=192.168.122.21 tty=yes "), logins[0])
