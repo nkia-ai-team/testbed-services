@@ -49,7 +49,8 @@
       "requested_by": "testbed-scenario-create",
       "requested_at": "2026-11-27",
       "attempts": 0,
-      "status": "waiting"
+      "status": "hold",
+      "hold_reason": "12-30 첫 실행 settling 중 entry-unreachable abort, 둘째 101%, 셋째 76% 탐침 거절. 원인 자료 5가지 뒤 사용자 결정 대기"
     },
     {
       "scenario_id": "F83-R",
