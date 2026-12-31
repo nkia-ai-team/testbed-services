@@ -534,7 +534,7 @@ def file_specs(inventory: dict, host: dict) -> list[FileSpec]:
         specs += LLDPD_FILES
     if role != "router":
         specs += NON_ROUTER_FILES
-    specs += ROLE_FILES[role]
+    specs += ROLE_FILES[role] + ROLE_EXTRA_FILES.get(role, ())
     if role in SERVER_ROLES:
         specs += SMS_AGENT_FILES
     if host.get("batch"):
@@ -934,6 +934,14 @@ def hypervisor_commands(inventory: dict, direction: str) -> list[str]:
             "printf '%s %s %s %s\\n' \"$b\" \"${d:--}\" \"$(ip -6 -o addr show dev $b 2>/dev/null | wc -l)\" \"${m:--}\"; done"
         ]
     raise InventoryError(f"모르는 방향 {direction}")
+
+
+# 역할 파일 가운데 뒤에 더한 것(2026-12-31). ROLE_FILES 안에 줄을 넣으면 그 뒤 줄 번호가 밀려 정답지의 code_anchor
+# (render.py:450, 463-464, 492 등)가 어긋나므로 여기 따로 두고 file_specs 가 역할 파일 바로 뒤에 붙인다.
+ROLE_EXTRA_FILES = {
+    # Ubuntu 패키지 파일을 같은 자리에서 덮는다(작업자 상한 400, 틀 머리 주석). os-base 가 apache2 를 먼저 깐다.
+    "web": (FileSpec("web", "/etc/apache2/mods-available/mpm_event.conf", "web/mpm_event.conf"),),
+}
 
 
 def pair_expected(t_inv: dict, s_inv: dict) -> dict:

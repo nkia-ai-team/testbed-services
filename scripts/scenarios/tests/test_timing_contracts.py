@@ -189,10 +189,14 @@ class TimingContracts(unittest.TestCase):
 # to the seed receipt numbers, which the archive batch has moved, and the lookup 404s keep lookups-recovered from passing.
 # The 5 am load (6 + 11 rps) has no forced abort in the design sheet §9-6 model even with 20 held connections per WAS.
 # Cap 06:37 - 20m (max_injection_duration) - 10m (recovery timeout) - 2m margin; the run has no long probe.
+# F82-R (2026-12-31, user decision via tb-master): 18:20, so that a start at the cap plus settle and min_hold 10m ends
+# before the 17 o'clock load iteration gives way to the 18 o'clock one (T loadgen journal 2026-12-29..31: xx:42:4x-5x),
+# and before the 18:30 slot where the executor's 102-112 % load window passed only 0.41-0.48 of the time (design sheet
+# §9-00, §9-000). A refused probe restarts the cycle; past the cap the queue pauses instead of trying again at 19:30.
 EXPECTED_START_CAPS = {"F72-H": "06:05", "F81-R": "06:40", "F86-R": "06:14", "F92-R": "07:00", "F97-R": "23:39",
                        "F98-R": "23:39", "F88-P": "23:39", "F90-R": "23:39", "F96-R": "23:39",
                        "F96-H": "10:00", "F86-H": "20:14", "F86-P": "21:14", "F94-P": "23:00",
-                       "F80-Q": "23:39", "F39-Q": "10:05"}
+                       "F80-Q": "23:39", "F39-Q": "10:05", "F82-R": "18:20"}
 # Start-time floor (2026-12-10): the start of each allowed fault interval (queue note, design sheet): F92-R 05:10 (sheet
 # §9-2, after the 02:20-05:00 archive batch), F81-R 05:40 (sheet §0, after the 4 am k6 iteration that ends about 05:37),
 # F86-R 05:40 (sheet §9 injection 05:40-06:15).
@@ -218,10 +222,12 @@ EXPECTED_START_CAPS = {"F72-H": "06:05", "F81-R": "06:40", "F86-R": "06:14", "F9
 # (civil-petition-sms: F81-R, F92-R), 0-1 s later each run. The xx:37 derivations above are the phase before that and
 # the pinned values are unchanged (existing scenario entries): the 05:40 floors now sit about 1 min before the 5 am
 # iteration start, and the operator loadgen rerun gate (2 min margins) holds an injection that would contain it.
+# F82-R (2026-12-31): 16:00, the start of the busy hours where ens20's 60 s send rate falls inside the executor's
+# 102-112 % window of the 1100 kbit/s limit (design sheet §9-00 pass rates 16:00-18:00).
 EXPECTED_START_FLOORS = {"F72-H": "05:40", "F81-R": "05:40", "F86-R": "05:40", "F92-R": "05:10", "F97-R": "05:00",
                          "F98-R": "05:00", "F88-P": "05:00", "F90-R": "05:00", "F96-R": "05:00",
                          "F96-H": "05:00", "F86-H": "13:45", "F86-P": "12:45", "F94-P": "09:00",
-                         "F80-Q": "07:30", "F39-Q": "07:30"}
+                         "F80-Q": "07:30", "F39-Q": "07:30", "F82-R": "16:00"}
 KST = timezone(timedelta(hours=9))
 
 

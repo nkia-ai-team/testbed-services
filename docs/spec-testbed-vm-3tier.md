@@ -148,7 +148,7 @@ Q7 을 원천별로 나눈 이유: v1 은 "러너 계정 로그인, `bash -s`, �
 
 | 계층 | 소프트웨어 | 실행 | 로그(119 로 가는 경로) |
 |---|---|---|---|
-| 웹 | Apache httpd 2.4 event MPM, mod_proxy_balancer 로 was01, was02 에 고정 세션(sticky) 분배, 정적 파일 제공 | `apache2.service` | access_log, error_log 파일(SMS 로그 감시), 데몬 메시지(rsyslog) |
+| 웹 | Apache httpd 2.4 event MPM(작업자 상한 MaxRequestWorkers 400, httpd 기본값. Ubuntu 패키지 값 150 이 상주 부하기 가상 사용자 상한 합 300 보다 작아 2026-12-31 사용자 결정으로 올림, `deploy/templates/web/mpm_event.conf`), mod_proxy_balancer 로 was01, was02 에 고정 세션(sticky) 분배, 정적 파일 제공 | `apache2.service` | access_log, error_log 파일(SMS 로그 감시), 데몬 메시지(rsyslog) |
 | WAS | Tomcat 10.1(Ubuntu 패키지 `tomcat10`), Java 17, Spring 6 WAR 하나, JNDI 데이터소스(Tomcat JDBC 풀), 두 WAS 사이 로그인 세션 복제(Tomcat 클러스터, 업무망 고정 멤버, 2026-12-08) | `tomcat10.service` | catalina.out, 앱 로그 파일(logback, 파일), 접근 로그(SMS 로그 감시), systemd 메시지(rsyslog) |
 | DB | PostgreSQL 16(Ubuntu 패키지), 데이터 디렉터리는 데이터 디스크 | `postgresql@16-main.service` | 서버 로그 파일(SMS 로그 감시), systemd 메시지(rsyslog). DPM 이 없으므로 세션, SQL 단위 사실은 119 에 가지 않는다 |
 | 배치 | 야간 통계 집계, 보존 건수 상한을 넘은 민원 보관 이동(was02 의 systemd 타이머가 앱의 관리 엔드포인트를 부름, 아래 데이터 크기), DB 야간 논리 백업(db01 systemd 타이머, 7일 보존) | systemd 타이머 | 배치 로그 파일, journal |

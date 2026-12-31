@@ -932,6 +932,29 @@ kill "$hv" "$srv"
         self.assertIn('jvmRoute="was02"', server)
         self.assertIn('autoDeploy="false"', server)
 
+    def test_web_workers_exceed_the_resident_load_virtual_users(self) -> None:
+        # 웹 서버 작업자 상한이 상주 부하기 가상 사용자 상한의 합보다 작으면, 길이 느려질 때 바쁜 요청이 작업자를 다
+        # 채우고 mpm_event 가 쉬던 keep-alive 연결을 닫아 k6 의 POST 가 EOF(상태 0)가 된다(2026-12-24, 12-30 관측,
+        # 2026-12-31 사용자 결정 MaxRequestWorkers 400). T 와 S 가 같은 값이다(쌍 조건).
+        unit = (DEPLOY / "templates" / "loadgen" / "loadgen.service").read_text()
+        max_vus = int(re.search(r"^Environment=MAX_VUS=(\d+)$", unit, re.M).group(1))
+        script = (DOMAIN / "loadgen" / "script.js").read_text()
+        k6_scenarios = script.count("maxVUs: MAX_VUS,")
+        self.assertEqual(k6_scenarios, 2)
+        for path, host in ((T_INV, "web01"), (S_INV, "websvr01")):
+            with self.subTest(host=host):
+                conf = file_of(bundles(path)[host], "/etc/apache2/mods-available/mpm_event.conf")
+                body = conf[conf.index("<IfModule mpm_event_module>"):conf.index("</IfModule>")]
+                values = {k: int(v) for k, v in re.findall(r"^\s+(\w+)\s+(\d+)$", body, re.M)}
+                self.assertEqual(values["MaxRequestWorkers"], 400)
+                self.assertGreater(values["MaxRequestWorkers"], k6_scenarios * max_vus)
+                self.assertLessEqual(values["MaxRequestWorkers"], values["ServerLimit"] * values["ThreadsPerChild"])
+                # ServerLimit 이 httpd 기본값이라 graceful 재시작으로 반영된다(VM 반영 계획).
+                self.assertEqual(values["ServerLimit"], 16)
+        web = (DEPLOY / "steps" / "web.sh").read_text()
+        self.assertIn("grep -w mpm_event_module >/dev/null || fail", web)
+        self.assertLess(web.index("place_files web"), web.index("restart_enabled apache2"))
+
     def test_loadgen_spreads_departments_across_hourly_runs(self) -> None:
         # 매시 같은 시드로 k6 를 다시 띄우면 부서별 신청과 담당자 위치가 매시 같아 열린 건이 끝없이 쌓였다(v4 SESREP).
         loadgen = REPO / "civil-petition" / "loadgen"
