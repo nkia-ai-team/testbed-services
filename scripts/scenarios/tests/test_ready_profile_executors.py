@@ -10587,7 +10587,7 @@ class SmsVmExecutorTests(unittest.TestCase):
         self.assertIn("would not fill the cores", err)
         self.assertFalse([l for l in vm_sandbox.logged(self.tmp, "ssh-log") if l.startswith("login ")])
         # The busiest hours (2026-12-09 resident load): about a thousand reads in the probe window fill the cores, but the
-        # requests waiting out the pool would hold every web server worker and the runner would abort. Refused too.
+        # hour is busier than the early-morning band worked out for the change. Refused too.
         env["FAKE_IDX_STEP"] = "1000"
         rc, _, err = call("preflight")
         self.assertEqual(rc, 1)
