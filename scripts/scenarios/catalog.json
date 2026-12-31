@@ -1863,7 +1863,7 @@
         "router.qdisc"
       ],
       "readiness": "ready",
-      "stage": "candidate",
+      "stage": "official",
       "load_mode": "fixed",
       "injection_location": "civil-petition rt-core01",
       "prerequisite": ""
