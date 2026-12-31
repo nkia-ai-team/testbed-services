@@ -843,11 +843,11 @@ op_remove_script() {
 # process sample, db01's CPU (xz) and the application's side (connections, its own log lines). Row lock waits are LOG
 # level and stay in db01's local server log.
 #
-# Preflight measures whether the pin will hurt and whether the run would end in the runner's mandatory abort
-# (principle 9): the row set must hold at least the contract's rows now (the rows the staff actions pick), and the
-# portal must not read through the row set's traffic index more often than the contract's rate (the receipt lookups
-# grow with the whole resident load). Above it the requests that wait out a full pool hold every web server worker and
-# the submissions the runner watches time out at the client, so the run is refused at a busier hour.
+# Preflight measures whether the pin will hurt (principle 9): the row set must hold at least the contract's rows now
+# (the rows the staff actions pick), and the portal must not read through the row set's traffic index more often than
+# the contract's rate (the receipt lookups grow with the whole resident load). The rate keeps the run to the KST 4 and
+# 5 o'clock values simulated 2026-12-10 at 150 web server workers (from the 7 o'clock value all were held and the run
+# aborted). The web server has 400 workers since 2026-12-31; the rate stays, and the same model fills them at no hour.
 PIN_ROWSETS = {
     "open-petitions": {
         "select": "SELECT petition_id, receipt_no, dept_id, status, created_at, updated_at FROM petition "
